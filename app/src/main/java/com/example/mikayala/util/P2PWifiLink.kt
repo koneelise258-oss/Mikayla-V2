@@ -91,7 +91,9 @@ object P2PWifiLink {
     }
 
     fun stopHotspot() {
-        try { reservation?.close() } catch (_: Exception) {}
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try { reservation?.close() } catch (_: Exception) {}
+        }
         reservation = null
     }
 
