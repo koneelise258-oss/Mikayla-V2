@@ -318,7 +318,8 @@ fun OnboardingScreen(
                                     isJoiningLoading = false
                                     val backendLabel = if (repository.isFirebaseMode()) "Firebase" else "Supabase"
                                     if (joined) {
-                                        repository.updatePartnerProfile(joinName.ifEmpty { "Partenaire" }, "En ligne", "")
+                                        // (Avant : MON nom était enregistré comme nom du partenaire, ce qui écrasait
+                                        // le pseudo de la personne qui avait créé l'espace.)
                                         Toast.makeText(context, "Espace rejoint via $backendLabel", Toast.LENGTH_SHORT).show()
                                         onCompleteOnboarding()
                                     } else {

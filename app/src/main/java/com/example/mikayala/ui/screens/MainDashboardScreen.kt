@@ -81,6 +81,24 @@ fun MainDashboardScreen(
     // Décroché depuis la notification : l'appel démarre sans second appui
     var callAutoAccept by remember { mutableStateOf(false) }
     val callScope = rememberCoroutineScope()
+    // Fond de conversation : accessible directement depuis le menu ⋮ de la discussion
+    val chatWallpaperLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            val saved = try {
+                val dest = java.io.File(context.filesDir, "chat_wallpaper.jpg")
+                context.contentResolver.openInputStream(uri)?.use { input -> dest.outputStream().use { out -> input.copyTo(out) } }
+                android.net.Uri.fromFile(dest).toString() + "?v=" + System.currentTimeMillis()
+            } catch (e: Exception) { null }
+            if (saved != null) {
+                repository.updateWallpaper("custom_image", saved)
+                Toast.makeText(context, "Fond de conversation appliqué", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(context, "Impossible de lire cette photo", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
     // Appel sortant : prévient réellement le partenaire (sonnerie) avant d'afficher l'écran d'appel.
     // Avant, les boutons de l'en-tête affichaient l'écran sans rien envoyer.
     val startOutgoingCall: (Boolean) -> Unit = { isVideo ->
@@ -108,9 +126,11 @@ fun MainDashboardScreen(
     ) { isGranted ->
         if (isGranted) {
             val isVideo = pendingIntentExtras?.getBoolean("IS_VIDEO", false) ?: false
+            val callId = pendingIntentExtras?.getString("CALL_ID") ?: ""
             callIsIncoming = true
             callAutoAccept = true
             activeCallState = Pair(true, isVideo)
+            callScope.launch { repository.acceptIncomingCall(callId) }
         } else {
             Toast.makeText(context, "Permission microphone requise pour décrocher l'appel", Toast.LENGTH_SHORT).show()
         }
@@ -143,6 +163,8 @@ fun MainDashboardScreen(
                     callIsIncoming = true
                     callAutoAccept = true
                     activeCallState = Pair(true, isVideo)
+                    val callId = extras.getString("CALL_ID") ?: ""
+                    callScope.launch { repository.acceptIncomingCall(callId) }
                 } else {
                     recordAudioLauncher.launch(Manifest.permission.RECORD_AUDIO)
                 }
@@ -176,6 +198,8 @@ fun MainDashboardScreen(
                         callAutoAccept = false
                         activeCallState = incomingCall
                     }
+                    // Si l'appelant raccroche avant qu'on décroche, l'écran d'appel se ferme tout seul
+                    // (il surveille l'état de l'appel).
                 } catch (_: Exception) {}
                 kotlinx.coroutines.delay(3000)
             }
@@ -441,6 +465,22 @@ fun MainDashboardScreen(
                                                 leadingIcon = { Icon(Icons.Rounded.Timer, contentDescription = null, tint = c.secondary, modifier = Modifier.size(18.dp)) },
                                                 onClick = { menuOpen = false; showDisappearingDialog = true }
                                             )
+                                            DropdownMenuItem(
+                                                text = { Text("Fond d'écran", color = c.textPrimary) },
+                                                leadingIcon = { Icon(Icons.Rounded.Wallpaper, contentDescription = null, tint = c.accent, modifier = Modifier.size(18.dp)) },
+                                                onClick = {
+                                                    menuOpen = false
+                                                    chatWallpaperLauncher.launch(
+                                                        androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                                    )
+                                                }
+                                            )
+                                            if (userSettings.chatTheme == "custom_image") {
+                                                DropdownMenuItem(
+                                                    text = { Text("Fond d'écran par défaut", color = c.textPrimary) },
+                                                    onClick = { menuOpen = false; repository.updateWallpaper("twilight", "") }
+                                                )
+                                            }
                                             DropdownMenuItem(
                                                 text = { Text(if (showNavBarInChat) "Plein écran" else "Afficher les onglets", color = c.textPrimary) },
                                                 leadingIcon = { Icon(if (showNavBarInChat) Icons.Rounded.Fullscreen else Icons.Rounded.FullscreenExit, contentDescription = null, tint = c.textSecondary, modifier = Modifier.size(18.dp)) },
@@ -799,14 +839,15 @@ fun MainDashboardScreen(
                             repository.declineIncomingCall(id.orEmpty())
                         }
                     },
-                    onEndCall = { duration ->
-                        // Appel sortant déjà inscrit à l'historique au lancement : on n'ajoute que les appels reçus
-                        if (incoming) repository.addCallLog(isVideo = isVideo, durationSeconds = duration)
+                    onEndCall = { duration, outcome, id ->
+                        // Historique : appel reçu (décroché, refusé ou manqué). L'appel sortant est
+                        // complété par endOutgoingCall (historique + bulle dans le chat + appel manqué).
+                        if (incoming) repository.logIncomingCall(id.orEmpty(), isVideo, duration, outcome)
                         activeCallState = null
                         callAutoAccept = false
                         repository.clearActiveCallIds()
                         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
-                            if (!incoming) repository.endOutgoingCall(duration)
+                            if (!incoming) repository.endOutgoingCall(duration, outcome)
                         }
                     }
                 )

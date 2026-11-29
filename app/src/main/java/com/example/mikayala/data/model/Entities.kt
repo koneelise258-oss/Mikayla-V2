@@ -15,7 +15,8 @@ data class CoupleSpaceEntity(
     val partner2Avatar: String = "",
     val partner1Status: String = "En ligne",
     val partner2Status: String = "En ligne",
-    val anniversaryDate: Long = System.currentTimeMillis(),
+    // 0 = date pas encore connue (évite un compteur qui repart de zéro à chaque ouverture)
+    val anniversaryDate: Long = 0L,
     val loveQuote: String = "Chaque seconde à tes côtés est magique.",
     val themePreference: String = "twilight",
     val createdAt: Long = System.currentTimeMillis()
@@ -271,7 +272,9 @@ data class CallLogEntity(
     val isIncoming: Boolean = false,
     val isMissed: Boolean = false,
     val durationSeconds: Int = 0,
-    val timestamp: Long = System.currentTimeMillis()
+    val timestamp: Long = System.currentTimeMillis(),
+    /** ringing / accepted / declined / cancelled / ended / no_answer */
+    val status: String = ""
 )
 
 @Immutable

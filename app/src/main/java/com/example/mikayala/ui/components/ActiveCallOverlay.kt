@@ -90,7 +90,7 @@ fun ActiveCallOverlay(
     resolveCallId: suspend () -> String? = { null },
     signaling: CallSignaling? = null,
     onDecline: (callId: String?) -> Unit = {},
-    onEndCall: (durationSeconds: Int) -> Unit
+    onEndCall: (durationSeconds: Int, outcome: String, callId: String?) -> Unit
 ) {
     val context = LocalContext.current
     val latestOnEnd by rememberUpdatedState(onEndCall)
@@ -100,10 +100,10 @@ fun ActiveCallOverlay(
     var call by remember { mutableStateOf<WebRtcCall?>(null) }
     var closing by remember { mutableStateOf(false) }
 
-    fun close(duration: Int) {
+    fun close(duration: Int, outcome: String) {
         if (closing) return
         closing = true
-        latestOnEnd(duration)
+        latestOnEnd(duration, outcome, callId)
     }
 
     // Appel réduit : petite fenêtre flottante, le reste de l'application reste utilisable
@@ -123,7 +123,7 @@ fun ActiveCallOverlay(
         if (callId == null) {
             Toast.makeText(context, "Appel impossible : vérifiez la connexion", Toast.LENGTH_LONG).show()
             delay(800)
-            close(0)
+            close(0, "failed")
         }
     }
 
@@ -135,7 +135,7 @@ fun ActiveCallOverlay(
             delay(2000)
             val status = signaling.fetch(id)?.optString("status").orEmpty()
             if (status.isNotEmpty() && status != "ringing") {
-                close(0)
+                close(0, "missed")
                 break
             }
         }
@@ -156,7 +156,7 @@ fun ActiveCallOverlay(
             Toast.makeText(context, "Autorise le micro pour pouvoir appeler", Toast.LENGTH_LONG).show()
             call?.hangUp() ?: run {
                 if (isIncoming) onDecline(callId)
-                close(0)
+                close(0, if (isIncoming) "missed" else "cancelled")
             }
         }
     }
@@ -203,8 +203,18 @@ fun ActiveCallOverlay(
             if (reason.isNotBlank() && reason != "Appel terminé") {
                 Toast.makeText(context, reason, Toast.LENGTH_SHORT).show()
             }
+            val duration = currentCall?.durationSeconds() ?: seconds
+            // Comment l'appel s'est terminé : sert à l'historique, à la bulle du chat et à l'appel manqué
+            val outcome = when {
+                reason == "Appel refusé" -> "declined"
+                reason == "Pas de réponse" -> "no_answer"
+                (currentCall?.connectedAt ?: 0L) > 0L -> "ended"
+                state == WebRtcCall.State.FAILED -> "failed"
+                isIncoming -> "ended"
+                else -> "cancelled"
+            }
             delay(600)
-            close(currentCall?.durationSeconds() ?: seconds)
+            close(duration, outcome)
         }
     }
 
@@ -230,7 +240,7 @@ fun ActiveCallOverlay(
             onExpand = { minimized = false },
             onHangUp = {
                 val c = currentCall
-                if (c != null) c.hangUp() else close(0)
+                if (c != null) c.hangUp() else close(0, if (isIncoming) "missed" else "cancelled")
             }
         )
         return
@@ -334,7 +344,7 @@ fun ActiveCallOverlay(
                 Row(horizontalArrangement = Arrangement.spacedBy(72.dp)) {
                     RoundCallButton(Icons.Rounded.CallEnd, "Refuser", Color(0xFFE5484D)) {
                         onDecline(callId)
-                        close(0)
+                        close(0, "declined")
                     }
                     RoundCallButton(if (isVideo) Icons.Rounded.Videocam else Icons.Rounded.Call, "Décrocher", Color(0xFF2FB463)) {
                         accepted = true
@@ -360,7 +370,7 @@ fun ActiveCallOverlay(
                 Spacer(Modifier.height(28.dp))
                 RoundCallButton(Icons.Rounded.CallEnd, "Raccrocher", Color(0xFFE5484D)) {
                     val c = currentCall
-                    if (c != null) c.hangUp() else close(0)
+                    if (c != null) c.hangUp() else close(0, if (isIncoming) "missed" else "cancelled")
                 }
             }
         }

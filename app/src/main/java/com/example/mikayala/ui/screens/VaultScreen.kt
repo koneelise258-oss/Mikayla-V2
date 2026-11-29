@@ -43,6 +43,38 @@ import java.util.*
 fun VaultScreen(
     repository: MikayalaRepository
 ) {
+    // Coffre protégé par son propre code : redemandé à chaque retour sur l'onglet
+    val context = LocalContext.current
+    var unlocked by remember { mutableStateOf(!com.example.mikayala.util.VaultLock.hasPin(context)) }
+    var showPinSettings by remember { mutableStateOf(false) }
+    if (!unlocked) {
+        com.example.mikayala.ui.components.VaultUnlockScreen(onUnlocked = { unlocked = true })
+        return
+    }
+    if (showPinSettings) {
+        com.example.mikayala.ui.components.VaultPinSettingsDialog(onDismiss = { showPinSettings = false })
+    }
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.End
+        ) {
+            TextButton(onClick = { showPinSettings = true }) {
+                Text(
+                    if (com.example.mikayala.util.VaultLock.hasPin(context)) "🔒 Code du coffre" else "🔓 Protéger par un code",
+                    fontSize = 13.sp,
+                    color = MikayalaColors.secondary
+                )
+            }
+        }
+        Box(modifier = Modifier.weight(1f)) { VaultContent(repository) }
+    }
+}
+
+@Composable
+private fun VaultContent(
+    repository: MikayalaRepository
+) {
     val context = LocalContext.current
     val vaultItems by repository.allVaultItems.collectAsState()
     val vaultScreenScope = rememberCoroutineScope()

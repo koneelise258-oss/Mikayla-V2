@@ -46,6 +46,8 @@
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <!-- Android 13+ : créer / rejoindre le réseau Wi-Fi local de la liaison P2P (comme Xender) -->
+    <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES" android:usesPermissionFlags="neverForLocation" tools:targetApi="33" />
 
     <application
         android:name=".MikayalaApplication"
@@ -278,6 +280,11 @@
         <!-- Receiver pour les rappels locaux planifiés de cycle et calendrier -->
         <receiver
             android:name=".services.CycleAndCalendarReceiver"
+            android:exported="false" />
+
+        <!-- Compteur Love Time épinglé : mise à jour du nombre de jours à chaque nouveau jour -->
+        <receiver
+            android:name=".util.LoveTimeReceiver"
             android:exported="false" />
 
         <receiver

@@ -372,7 +372,26 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
             if (type in CallEventGate.TERMINAL_CALL_TYPES) {
                 CallEventGate.shared.markCallTerminated(callIdForEvent)
                 NotificationHelper.dismissIncomingCallNotification(applicationContext)
+                // L'appelant a raccroché sans qu'on décroche : c'est un APPEL MANQUÉ (avant : la
+                // sonnerie disparaissait simplement, sans aucune trace).
+                if (type == "call_cancelled" && !currentUid.isNullOrEmpty() &&
+                    com.example.mikayala.util.NotificationPrefs.isTypeEnabled(applicationContext, "missed_call") &&
+                    com.example.mikayala.util.MissedCallTracker.markNotified(applicationContext, callIdForEvent)
+                ) {
+                    NotificationHelper.createNotificationChannels(applicationContext)
+                    val privacy = com.example.mikayala.util.NotificationPrefs.privacyMode(applicationContext)
+                    NotificationHelper.showMissedCallNotification(
+                        context = applicationContext,
+                        callerName = resolveCallerName(privacy, data["callerName"] ?: "Mon Amour"),
+                        isVideo = data["callType"] == "video",
+                        callId = callIdForEvent
+                    )
+                }
                 if (type != "call_declined") return
+            }
+            if (type == "call" && com.example.mikayala.util.MissedCallTracker.wasHandled(applicationContext, callIdForEvent)) {
+                Log.d("FCM_MSG", "Appel déjà refusé/décroché ici : sonnerie ignorée")
+                return
             }
             if (type == "call" && !CallEventGate.shared.shouldRing(callIdForEvent)) {
                 Log.d("FCM_MSG", "Appel déjà terminé : sonnerie ignorée")
@@ -463,7 +482,8 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
                             context = applicationContext,
                             senderName = displayedTitle,
                             messageText = displayedText,
-                            messageId = messageId
+                            messageId = messageId,
+                            coupleId = coupleId
                         )
                     }
 

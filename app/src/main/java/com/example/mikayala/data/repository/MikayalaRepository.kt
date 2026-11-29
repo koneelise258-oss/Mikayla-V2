@@ -51,6 +51,18 @@ class MikayalaRepository(private val context: Context) {
         }
     }
 
+    /** Aperçu lisible dans la notification pour les types spéciaux (jeu, position, document…). */
+    private fun pushPreviewFor(type: String, content: String): String = when (type.lowercase()) {
+        "text", "chat_message" -> content
+        "location" -> "📍 Position partagée"
+        "document", "file" -> "📄 Document"
+        "sticker" -> "Autocollant"
+        "tictactoe", "morpion" -> "🎮 Partie de morpion"
+        "wheel", "roue" -> "🎡 Roue de l'amour"
+        "scratch", "scratch_card" -> "🎁 Carte à gratter"
+        else -> if (content.isNotBlank() && content.length < 200 && !content.trimStart().startsWith("{")) content else "Nouveau message"
+    }
+
     /** Types acceptés par l'Edge Function send-fcm ; tout autre type (document, jeux, position…) devient chat_message. */
     private val PUSH_TYPES = setOf(
         "chat_message", "call", "missed_call", "audio", "image", "video", "vault_add", "game", "game_turn",
@@ -269,6 +281,9 @@ class MikayalaRepository(private val context: Context) {
 
     private val _callLogs = MutableStateFlow<List<CallLogEntity>>(emptyList())
     val allCallLogs: StateFlow<List<CallLogEntity>> = _callLogs.asStateFlow()
+    private val _currentCallStatus = MutableStateFlow("")
+    /** Statut serveur de l'appel en cours (sortant ou décroché) : ringing, accepted, declined, cancelled, ended. */
+    val currentCallStatus: StateFlow<String> = _currentCallStatus.asStateFlow()
 
     private val _quizItems = MutableStateFlow<List<QuizItemEntity>>(emptyList())
     val allQuizItems: StateFlow<List<QuizItemEntity>> = _quizItems.asStateFlow()
@@ -444,9 +459,21 @@ class MikayalaRepository(private val context: Context) {
                     )
                 }
             }
+            // Love Time : date d'anniversaire et citation mises en cache (le compteur ne repart plus de zéro)
+            val cachedAnniversary = prefs.getLong(KEY_LOVE_ANNIVERSARY, 0L)
+            val cachedQuote = prefs.getString(KEY_LOVE_QUOTE, "") ?: ""
+            if (cachedAnniversary > 0L || cachedQuote.isNotBlank()) {
+                _coupleSpace.update {
+                    it.copy(
+                        anniversaryDate = if (cachedAnniversary > 0L) cachedAnniversary else it.anniversaryDate,
+                        loveQuote = cachedQuote.ifBlank { it.loveQuote }
+                    )
+                }
+            }
             // Load local message cache (P2P + offline messages)
             loadLocalMessagesCache()
             loadLocalVaultCache()
+            loadLocalCallLogs()
         }
 
         // Bind P2P socket receiver to store incoming P2P messages locally
@@ -1035,6 +1062,7 @@ class MikayalaRepository(private val context: Context) {
             anniversaryDate = if (space.anniversaryDate > 0L) space.anniversaryDate else _coupleSpace.value.anniversaryDate,
             loveQuote = space.loveQuote.ifBlank { _coupleSpace.value.loveQuote }
         )
+        cacheLoveTime(_coupleSpace.value.anniversaryDate, _coupleSpace.value.loveQuote)
         _userSettings.update {
             it.copy(
                 coupleId = space.id,
@@ -1191,36 +1219,22 @@ class MikayalaRepository(private val context: Context) {
                                 Log.w("FirebaseSync", "Game decode error (${g.kind}): ${e.message}")
                             }
                         }
-                        if (coupons.isNotEmpty()) _coupons.value = coupons
-                        if (buckets.isNotEmpty()) _bucketList.value = buckets
-                        if (quizzes.isNotEmpty()) _quizItems.value = quizzes
-                        if (dilemmas.isNotEmpty()) _dilemmas.value = dilemmas
-                        if (truths.isNotEmpty()) _truthOrDare.value = truths
-                        if (milestones.isNotEmpty()) _milestones.value = milestones
-                        if (capsules.isNotEmpty()) _loveCapsules.value = capsules
+                        // Liste serveur = vérité partagée : une suppression faite par le partenaire disparaît aussi ici
+                        // (avant, une catégorie vidée gardait ses anciens éléments locaux).
+                        if (items.isEmpty()) return@collect
+                        _coupons.value = coupons
+                        _bucketList.value = buckets
+                        _quizItems.value = quizzes
+                        _dilemmas.value = dilemmas
+                        _truthOrDare.value = truths
+                        _milestones.value = milestones
+                        _loveCapsules.value = capsules
                     }
             }
             launch {
                 firebaseRepository.observeCallSignals(coupleId, uid)
                     .catch { Log.w("FirebaseSync", "Calls observer stopped: ${it.message}") }
-                    .collect { signals ->
-                        val incoming = signals.firstOrNull { it.status == "ringing" && it.callerUid != uid }
-                        if (incoming != null) {
-                            activeFirebaseIncomingCall = Pair(true, incoming.isVideo)
-                            if (incoming.id != lastIncomingFirebaseSignalId) {
-                                lastIncomingFirebaseSignalId = incoming.id
-                                com.example.mikayala.util.NotificationHelper.showIncomingCallNotification(
-                                    context,
-                                    incoming.callerName.ifBlank { _userSettings.value.partnerNickname.ifBlank { "Partenaire" } },
-                                    incoming.isVideo,
-                                    incoming.id
-                                )
-                            }
-                        } else if (activeFirebaseIncomingCall != null || lastIncomingFirebaseSignalId.isNotBlank()) {
-                            activeFirebaseIncomingCall = null
-                            com.example.mikayala.util.NotificationHelper.dismissIncomingCallNotification(context)
-                        }
-                    }
+                    .collect { signals -> handleFirebaseCallSignals(signals, uid) }
             }
         }
     }
@@ -1987,7 +2001,7 @@ class MikayalaRepository(private val context: Context) {
         Log.d("MikayalaRepository", "[MIKAYALA_MESSAGE] Message added locally: id=$messageUuid status=$initialStatus hasNetwork=$hasNetwork hasP2P=$hasP2P")
 
         // If connected via P2P Direct, send over P2P socket
-        if (hasP2P) {
+        if (hasP2P && type != "call_event") {
             com.example.mikayala.util.P2PSocketManager.sendMessageWithId(context, messageUuid, content)
             // Sans Internet : à publier sur Supabase dès le retour du réseau
             if (!hasNetwork) markP2PUnsynced(messageUuid)
@@ -2020,8 +2034,12 @@ class MikayalaRepository(private val context: Context) {
                         _messages.update { cur -> cur.map { if (it.id == messageUuid) it.copy(status = "failed") else it } }
                         _actionErrors.tryEmit("Envoi Firebase échoué : ${res.exceptionOrNull()?.message ?: "erreur réseau"}")
                     } else {
-                        val pushType = if (type == "text") "chat_message" else type
-                        notifyPartnerAfterInsert(pushType, content, messageUuid)
+                        // Seuls ces types sont acceptés par le serveur de notifications : les autres
+                        // (jeux, position, document…) étaient refusés et n'arrivaient jamais.
+                        if (type != "call_event") {
+                            val pushType = if (type in setOf("audio", "image", "video")) type else "chat_message"
+                            notifyPartnerAfterInsert(pushType, pushPreviewFor(type, content), messageUuid)
+                        }
                     }
                     return@launch
                 }
@@ -2031,7 +2049,7 @@ class MikayalaRepository(private val context: Context) {
                     _messages.update { cur -> cur.map {
                         if (it.id == messageUuid && (it.status == "pending" || it.status == "failed")) it.copy(status = "sent") else it
                     } }
-                    notifyPartnerAfterInsert("chat_message", pendingMsg.content, messageUuid)
+                    if (type != "call_event") notifyPartnerAfterInsert("chat_message", pushPreviewFor(type, pendingMsg.content), messageUuid)
                 } else {
                     // Avant : le message restait affiché « envoyé » (statut initial "sent") alors qu'il
                     // n'était pas sur le serveur, et la synchronisation ne le renvoyait jamais → perdu.
@@ -3332,19 +3350,220 @@ class MikayalaRepository(private val context: Context) {
     }
 
     // --- Calls Actions ---
-    fun addCallLog(isVideo: Boolean, durationSeconds: Int) {
-        val couple = _coupleSpace.value
-        val partnerName = if (couple.partner2Name.isNotBlank()) couple.partner2Name else "Partenaire"
+    // Historique d'appels : enregistré sur le téléphone (avant : uniquement en mémoire, effacé à la
+    // fermeture) et, en mode Firebase, reconstruit depuis call_signals (visible sur les deux téléphones).
+
+    fun addCallLog(
+        isVideo: Boolean,
+        durationSeconds: Int,
+        isIncoming: Boolean = false,
+        isMissed: Boolean = false,
+        status: String = "",
+        id: String = ""
+    ) {
+        val partnerName = _userSettings.value.partnerNickname.ifBlank {
+            _coupleSpace.value.partner2Name.ifBlank { "Partenaire" }
+        }
         val newCall = CallLogEntity(
-            id = "call_" + UUID.randomUUID().toString().take(8),
+            id = id.ifBlank { "call_" + UUID.randomUUID().toString().take(8) },
             partnerName = partnerName,
             isVideo = isVideo,
-            isIncoming = false,
-            isMissed = false,
+            isIncoming = isIncoming,
+            isMissed = isMissed,
             durationSeconds = durationSeconds,
-            timestamp = System.currentTimeMillis()
+            timestamp = System.currentTimeMillis(),
+            status = status
         )
-        _callLogs.value = listOf(newCall) + _callLogs.value
+        mergeCallLogs(listOf(newCall))
+    }
+
+    /** Fusionne par identifiant (la version la plus récente gagne), trie et enregistre. */
+    private fun mergeCallLogs(incoming: List<CallLogEntity>) {
+        if (incoming.isEmpty()) return
+        _callLogs.update { cur ->
+            val byId = LinkedHashMap<String, CallLogEntity>()
+            for (c in cur) byId[c.id] = c
+            for (c in incoming) {
+                val old = byId[c.id]
+                byId[c.id] = if (old == null) c else c.copy(timestamp = minOf(old.timestamp, c.timestamp))
+            }
+            byId.values.sortedByDescending { it.timestamp }.take(MAX_CALL_LOGS)
+        }
+        saveLocalCallLogs()
+    }
+
+    private fun saveLocalCallLogs() {
+        try {
+            val arr = JSONArray()
+            for (c in _callLogs.value) {
+                arr.put(JSONObject().apply {
+                    put("id", c.id)
+                    put("partnerName", c.partnerName)
+                    put("isVideo", c.isVideo)
+                    put("isIncoming", c.isIncoming)
+                    put("isMissed", c.isMissed)
+                    put("durationSeconds", c.durationSeconds)
+                    put("timestamp", c.timestamp)
+                    put("status", c.status)
+                })
+            }
+            prefs.edit().putString(KEY_CALL_LOGS, arr.toString()).apply()
+        } catch (e: Exception) {
+            Log.w("MikayalaRepository", "saveLocalCallLogs: ${e.message}")
+        }
+    }
+
+    private fun loadLocalCallLogs() {
+        try {
+            val raw = prefs.getString(KEY_CALL_LOGS, null) ?: return
+            val arr = JSONArray(raw)
+            val list = ArrayList<CallLogEntity>(arr.length())
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                list.add(
+                    CallLogEntity(
+                        id = o.optString("id"),
+                        partnerName = o.optString("partnerName", "Partenaire"),
+                        isVideo = o.optBoolean("isVideo"),
+                        isIncoming = o.optBoolean("isIncoming"),
+                        isMissed = o.optBoolean("isMissed"),
+                        durationSeconds = o.optInt("durationSeconds"),
+                        timestamp = o.optLong("timestamp", System.currentTimeMillis()),
+                        status = o.optString("status", "")
+                    )
+                )
+            }
+            _callLogs.value = list.filter { it.id.isNotBlank() }.sortedByDescending { it.timestamp }
+        } catch (e: Exception) {
+            Log.w("MikayalaRepository", "loadLocalCallLogs: ${e.message}")
+        }
+    }
+
+    fun clearCallLogs() {
+        _callLogs.value = emptyList()
+        prefs.edit().remove(KEY_CALL_LOGS).apply()
+    }
+
+    /** Traite la liste des signaux d'appel Firestore (historique, appel entrant, appel manqué). */
+    private fun handleFirebaseCallSignals(signals: List<com.example.mikayala.data.firebase.FirebaseCallSignal>, uid: String) {
+        val now = System.currentTimeMillis()
+        val partnerLabel = _userSettings.value.partnerNickname.ifBlank { "Partenaire" }
+        fun tsOf(s: com.example.mikayala.data.firebase.FirebaseCallSignal) = s.createdAt?.toDate()?.time ?: now
+
+        // 1. Historique partagé
+        mergeCallLogs(signals.map { s ->
+            val ts = tsOf(s)
+            val incoming = s.callerUid != uid
+            val staleRinging = s.status == "ringing" && now - ts > CALL_RING_TIMEOUT_MS
+            CallLogEntity(
+                id = s.id,
+                partnerName = partnerLabel,
+                isVideo = s.isVideo,
+                isIncoming = incoming,
+                isMissed = incoming && (s.status == "cancelled" || staleRinging),
+                durationSeconds = s.durationSeconds.toInt(),
+                timestamp = ts,
+                status = if (staleRinging) "no_answer" else s.status
+            )
+        })
+
+        // 2. Statut de l'appel en cours (réponse du partenaire)
+        val currentId = lastOutgoingCallId.ifBlank { currentIncomingCallId }
+        if (currentId.isNotBlank()) {
+            signals.firstOrNull { it.id == currentId }?.let { _currentCallStatus.value = it.status }
+        }
+
+        // 3. Appel entrant : uniquement s'il sonne VRAIMENT (un vieux signal "ringing" resté
+        //    bloqué après un arrêt brutal de l'appelant ne doit plus faire sonner à chaque ouverture)
+        val incoming = signals
+            .filter { it.status == "ringing" && it.callerUid != uid && now - tsOf(it) < CALL_RING_TIMEOUT_MS }
+            .maxByOrNull { tsOf(it) }
+        if (incoming != null && incoming.id != currentIncomingCallId) {
+            activeFirebaseIncomingCall = Pair(true, incoming.isVideo)
+            if (incoming.id != lastIncomingFirebaseSignalId) {
+                lastIncomingFirebaseSignalId = incoming.id
+                com.example.mikayala.util.NotificationHelper.showIncomingCallNotification(
+                    context,
+                    incoming.callerName.ifBlank { partnerLabel },
+                    incoming.isVideo,
+                    incoming.id
+                )
+            }
+        } else if (activeFirebaseIncomingCall != null) {
+            activeFirebaseIncomingCall = null
+            com.example.mikayala.util.NotificationHelper.dismissIncomingCallNotification(context)
+        }
+
+        // 4. Appel manqué : notification (une seule fois par appel, même si le push est aussi arrivé)
+        for (s in signals) {
+            if (s.callerUid == uid || s.id == currentIncomingCallId) continue
+            val ts = tsOf(s)
+            val missed = s.status == "cancelled" || (s.status == "ringing" && now - ts > CALL_RING_TIMEOUT_MS)
+            if (missed && now - ts < MISSED_CALL_NOTIFY_WINDOW_MS &&
+                com.example.mikayala.util.MissedCallTracker.markNotified(context, s.id)
+            ) {
+                com.example.mikayala.util.NotificationHelper.showMissedCallNotification(
+                    context, s.callerName.ifBlank { partnerLabel }, s.isVideo, s.id
+                )
+            }
+        }
+    }
+
+    /** Le partenaire appelle et on décroche : l'appelant voit « connecté ». */
+    suspend fun acceptIncomingCall(explicitCallId: String = "") {
+        val couple = _coupleSpace.value
+        val target = explicitCallId.ifBlank { lastIncomingFirebaseSignalId }
+        activeFirebaseIncomingCall = null
+        com.example.mikayala.util.NotificationHelper.dismissIncomingCallNotification(context)
+        if (target.isBlank()) return
+        currentIncomingCallId = target
+        _currentCallStatus.value = "accepted"
+        com.example.mikayala.util.MissedCallTracker.markNotified(context, target)
+        if (isFirebaseMode()) {
+            if (couple.id.isNotBlank()) firebaseRepository.updateCallSignalStatus(couple.id, target, "accepted", 0)
+        } else {
+            supabaseService.updateCallStatus(target, "accepted")
+        }
+    }
+
+    /** Fin d'un appel reçu (décroché) : statut "ended" + durée, enregistré dans l'historique. */
+    suspend fun endIncomingCall(durationSeconds: Int, isVideo: Boolean) {
+        val target = currentIncomingCallId
+        currentIncomingCallId = ""
+        _currentCallStatus.value = ""
+        addCallLog(isVideo, durationSeconds, isIncoming = true, status = "ended", id = target)
+        if (target.isBlank()) return
+        val couple = _coupleSpace.value
+        if (isFirebaseMode()) {
+            if (couple.id.isNotBlank()) firebaseRepository.updateCallSignalStatus(couple.id, target, "ended", durationSeconds)
+        } else {
+            supabaseService.updateCallStatus(target, "ended")
+        }
+    }
+
+    /**
+     * Historique d'un appel REÇU, d'après la fin affichée par l'écran d'appel :
+     * declined (j'ai refusé), missed (pas décroché), ended / failed / autre (décroché).
+     */
+    fun logIncomingCall(callId: String, isVideo: Boolean, durationSeconds: Int, outcome: String) {
+        // Décroché ou refusé ici : pas de notification « appel manqué » ensuite pour cet appel
+        if (callId.isNotBlank() && outcome != "missed") com.example.mikayala.util.MissedCallTracker.markNotified(context, callId)
+        when (outcome) {
+            "declined" -> addCallLog(isVideo, 0, isIncoming = true, status = "declined", id = callId)
+            "missed" -> addCallLog(isVideo, 0, isIncoming = true, isMissed = true, status = "missed", id = callId)
+            else -> addCallLog(isVideo, durationSeconds, isIncoming = true, status = "ended", id = callId)
+        }
+    }
+
+    /**
+     * Bulle « appel » dans la conversation (comme WhatsApp). Écrite par l'APPELANT uniquement, pour
+     * éviter les doublons. Format : call|missed|declined|ended + |video ou voice + |durée.
+     */
+    private fun postCallEventMessage(kind: String, isVideo: Boolean, durationSeconds: Int) {
+        sendMessage(
+            content = "call|$kind|${if (isVideo) "video" else "voice"}|$durationSeconds",
+            type = "call_event"
+        )
     }
 
     // --- Pairing Actions ---
@@ -3444,12 +3663,16 @@ class MikayalaRepository(private val context: Context) {
         )
         prefs.edit().putString("partner_name", nickname).putString("partner_custom_nickname", nickname).apply()
         if (isFirebaseMode()) {
+            // Le surnom du partenaire reste LOCAL (comme un nom de contact) : avant, il écrasait le
+            // pseudo que le partenaire avait choisi pour lui-même sur le serveur.
             val couple = _coupleSpace.value
             val myUserId = getCurrentUserId()
-            if (couple.id.isNotBlank() && myUserId.isNotBlank()) {
-                val fieldName = if (myUserId == couple.partner1Id) "partner2Name" else "partner1Name"
-                repositoryScope.launch {
-                    firebaseRepository.updateCoupleProfileAndMeta(couple.id, mapOf(fieldName to nickname))
+            val partnerUid = if (myUserId == couple.partner1Id) couple.partner2Id else couple.partner1Id
+            if (partnerUid.isNotBlank()) {
+                prefs.edit().apply {
+                    if (nickname.isBlank()) remove("partner_custom_nickname_$partnerUid")
+                    else putString("partner_custom_nickname_$partnerUid", nickname.trim())
+                    apply()
                 }
             }
             return
@@ -3717,8 +3940,10 @@ class MikayalaRepository(private val context: Context) {
 
     // --- Love Time & Customization Actions ---
     fun updateLoveTimeSettings(anniversaryDate: Long, partner1Name: String, partner2Name: String, loveQuote: String) {
+        val safeAnniversary = if (anniversaryDate > 0L) anniversaryDate else _coupleSpace.value.anniversaryDate
+        cacheLoveTime(safeAnniversary, loveQuote)
         _coupleSpace.value = _coupleSpace.value.copy(
-            anniversaryDate = anniversaryDate,
+            anniversaryDate = safeAnniversary,
             partner1Name = partner1Name,
             partner2Name = partner2Name,
             loveQuote = loveQuote
@@ -3732,10 +3957,23 @@ class MikayalaRepository(private val context: Context) {
             repositoryScope.launch {
                 firebaseRepository.updateCoupleProfileAndMeta(
                     cid,
-                    mapOf("anniversaryDate" to anniversaryDate, "loveQuote" to loveQuote)
+                    if (safeAnniversary > 0L) mapOf("anniversaryDate" to safeAnniversary, "loveQuote" to loveQuote)
+                    else mapOf("loveQuote" to loveQuote)
                 )
             }
         }
+    }
+
+    private fun cacheLoveTime(anniversaryDate: Long, loveQuote: String) {
+        val changed = anniversaryDate > 0L && prefs.getLong(KEY_LOVE_ANNIVERSARY, 0L) != anniversaryDate
+        if (!changed && (loveQuote.isBlank() || prefs.getString(KEY_LOVE_QUOTE, "") == loveQuote)) return
+        prefs.edit().apply {
+            if (anniversaryDate > 0L) putLong(KEY_LOVE_ANNIVERSARY, anniversaryDate)
+            if (loveQuote.isNotBlank()) putString(KEY_LOVE_QUOTE, loveQuote)
+            apply()
+        }
+        // Le compteur épinglé dans la barre de notification suit la date
+        if (changed) com.example.mikayala.util.LoveTimeNotifier.refresh(context)
     }
 
     fun addMilestone(title: String, daysTarget: Long, icon: String = "🏆") {
@@ -4832,6 +5070,13 @@ class MikayalaRepository(private val context: Context) {
             }
 
         const val FULL_WINDOW = 500
+        private const val KEY_CALL_LOGS = "call_logs_cache_v1"
+        private const val KEY_LOVE_ANNIVERSARY = "love_anniversary_ms"
+        private const val KEY_LOVE_QUOTE = "love_quote"
+        private const val MAX_CALL_LOGS = 150
+        /** Au-delà, un appel qui « sonne » encore est considéré comme sans réponse. */
+        const val CALL_RING_TIMEOUT_MS = 50_000L
+        private const val MISSED_CALL_NOTIFY_WINDOW_MS = 30 * 60_000L
         const val OLDER_PAGE = 100
         private const val FULL_SYNC_EVERY_MS = 60_000L
         private const val PROFILES_SYNC_EVERY_MS = 60_000L
@@ -5169,14 +5414,52 @@ class MikayalaRepository(private val context: Context) {
     }
 
     @Volatile private var lastOutgoingCallId: String = ""
+    @Volatile private var lastOutgoingIsVideo: Boolean = false
 
-    /** Termine l'appel sortant : "cancelled" (+ push d'annulation) si personne n'a décroché, sinon "ended". */
-    suspend fun endOutgoingCall(durationSeconds: Int) {
+    /**
+     * Termine l'appel sortant : "cancelled" (+ push d'annulation, que le partenaire affiche comme
+     * appel manqué) si personne n'a décroché, sinon "ended". Ajoute aussi la bulle d'appel dans le chat.
+     */
+    suspend fun endOutgoingCall(durationSeconds: Int, outcome: String = "") {
         val callId = lastOutgoingCallId
         if (callId.isBlank()) return
         lastOutgoingCallId = ""
-        val answered = durationSeconds > 0
-        val status = if (answered) "ended" else "cancelled"
+        val partnerStatus = _currentCallStatus.value
+        _currentCallStatus.value = ""
+        // outcome vient de l'écran d'appel (moteur WebRTC) : declined, no_answer, ended, cancelled, failed.
+        // Avant, en mode Supabase, un appel REFUSÉ était pris pour « sans réponse » : le statut serveur
+        // était écrasé et celui qui avait refusé recevait en plus une notification d'appel manqué.
+        val declined = outcome == "declined" || partnerStatus == "declined"
+        val failed = outcome == "failed"
+        val answered = !declined && (outcome == "ended" || durationSeconds > 0 ||
+            partnerStatus == "accepted" || partnerStatus == "ended")
+        val status = when {
+            declined -> "declined"
+            answered || failed -> "ended"
+            outcome == "no_answer" -> "missed"
+            else -> "cancelled"
+        }
+        addCallLog(
+            lastOutgoingIsVideo, durationSeconds, isIncoming = false,
+            status = when {
+                failed && !answered -> "failed"
+                status == "cancelled" || status == "missed" -> "no_answer"
+                else -> status
+            },
+            id = callId
+        )
+        if (!failed || answered) {
+            postCallEventMessage(
+                kind = when (status) { "declined" -> "declined"; "ended" -> "ended"; else -> "missed" },
+                isVideo = lastOutgoingIsVideo,
+                durationSeconds = durationSeconds
+            )
+        }
+        if (declined) return
+        if (failed && !answered) {
+            if (!isFirebaseMode()) supabaseService.updateCallStatus(callId, "ended")
+            return
+        }
         val couple = _coupleSpace.value
         val (_, partnerId) = resolveCoupleMembers()
         if (isFirebaseMode()) {
@@ -5192,7 +5475,12 @@ class MikayalaRepository(private val context: Context) {
                         type = "call_cancelled",
                         title = "Mikayala",
                         body = "",
-                        extraData = mapOf("callId" to callId, "coupleId" to cid),
+                        extraData = mapOf(
+                            "callId" to callId,
+                            "coupleId" to cid,
+                            "callerName" to _userSettings.value.displayName.ifBlank { "Mon Amour" },
+                            "callType" to if (lastOutgoingIsVideo) "video" else "voice"
+                        ),
                         hidePreview = false
                     )
                 }
@@ -5207,7 +5495,12 @@ class MikayalaRepository(private val context: Context) {
                 type = "call_cancelled",
                 title = "Mikayala",
                 body = "",
-                extraData = mapOf("callId" to callId, "coupleId" to couple.id),
+                extraData = mapOf(
+                    "callId" to callId,
+                    "coupleId" to couple.id,
+                    "callerName" to _userSettings.value.displayName.ifBlank { "Mon Amour" },
+                    "callType" to if (lastOutgoingIsVideo) "video" else "voice"
+                ),
                 hidePreview = false
             )
         }
@@ -5219,7 +5512,8 @@ class MikayalaRepository(private val context: Context) {
         if (!couple.isPaired || couple.id.isBlank()) return null
         val coupleId = couple.id
         val pairingCode = couple.pairingCode
-        addCallLog(isVideo, 0)
+        lastOutgoingIsVideo = isVideo
+        _currentCallStatus.value = "ringing"
         val myName = if (couple.partner1Name.isNotEmpty()) couple.partner1Name else "Moi"
         if (isFirebaseMode()) {
             val signalId = "call_${UUID.randomUUID().toString().take(12)}"
@@ -5227,6 +5521,7 @@ class MikayalaRepository(private val context: Context) {
             val res = firebaseRepository.createCallSignal(signalId, coupleId, members, myName, isVideo)
             if (res.isSuccess) {
                 lastOutgoingCallId = signalId
+                addCallLog(isVideo, 0, isIncoming = false, status = "ringing", id = signalId)
                 val (_, partnerId) = resolveCoupleMembers()
                 if (partnerId.isNotBlank()) {
                     repositoryScope.launch {
@@ -5255,6 +5550,7 @@ class MikayalaRepository(private val context: Context) {
         if (res != null) {
             val callId = res.optString("id")
             lastOutgoingCallId = callId
+            addCallLog(isVideo, 0, isIncoming = false, status = "ringing", id = callId)
             val (_, partnerId) = resolveCoupleMembers()
             if (partnerId.isNotBlank()) {
                 repositoryScope.launch {
@@ -5342,6 +5638,7 @@ class MikayalaRepository(private val context: Context) {
         if (isFirebaseMode()) {
             val targetId = explicitCallId.ifBlank { lastIncomingFirebaseSignalId }
             activeFirebaseIncomingCall = null
+            if (targetId.isNotBlank()) com.example.mikayala.util.MissedCallTracker.markNotified(context, targetId)
             if (targetId.isNotBlank() && couple.id.isNotBlank()) {
                 firebaseRepository.updateCallSignalStatus(couple.id, targetId, "declined", 0)
                 val (_, partnerId) = resolveCoupleMembers()

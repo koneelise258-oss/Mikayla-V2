@@ -12,6 +12,7 @@ class BootReceiver : BroadcastReceiver() {
         if (intent.action != Intent.ACTION_BOOT_COMPLETED && intent.action != "android.intent.action.MY_PACKAGE_REPLACED") return
         try {
             MikayalaRepository.getInstance(context.applicationContext).rescheduleAllReminders()
+            com.example.mikayala.util.LoveTimeNotifier.refresh(context.applicationContext)
         } catch (e: Exception) {
             Log.w("BootReceiver", "Reprogrammation des rappels impossible : ${e.message}")
         }

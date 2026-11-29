@@ -243,8 +243,8 @@ class WebRtcCall(
             delay(1000)
             if (!signaling.update(callId, JSONObject().put("offer_sdp", sdp))) throw IllegalStateException("offre non enregistrée")
         }
-        // Attente de la réponse (60 s de sonnerie)
-        val deadline = System.currentTimeMillis() + 60_000L
+        // Attente de la réponse (45 s de sonnerie, puis « Pas de réponse » → appel manqué chez le partenaire)
+        val deadline = System.currentTimeMillis() + RING_TIMEOUT_MS
         while (!finished && System.currentTimeMillis() < deadline) {
             val row = signaling.fetch(callId)
             val status = row?.optString("status").orEmpty()
@@ -484,5 +484,6 @@ class WebRtcCall(
     companion object {
         private const val TAG = "MikayalaCall"
         val END_STATUSES = setOf("ended", "declined", "cancelled", "missed")
+        const val RING_TIMEOUT_MS = 45_000L
     }
 }

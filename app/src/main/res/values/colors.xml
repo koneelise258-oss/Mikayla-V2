@@ -3,14 +3,14 @@
     <!-- Fond de l'écran de démarrage (identique au thème sombre par défaut pour une transition fluide) -->
     <color name="mikayala_splash_background">#FF0F0B1A</color>
     <!-- Fonds des icônes adaptatives (le premier plan PNG est plein cadre ; ces couleurs servent de secours) -->
-    <color name="ic_launcher_bg_main">#FFFFFFFF</color>
-    <color name="ic_launcher_bg_a">#FFC94FB8</color>
-    <color name="ic_launcher_bg_b">#FFC94FB8</color>
-    <color name="ic_launcher_bg_c">#FFFFFFFF</color>
-    <color name="ic_launcher_bg_d">#FFFAF7F2</color>
-    <color name="ic_launcher_bg_e">#FFFFFFFF</color>
-    <color name="ic_launcher_bg_f">#FFEF6670</color>
-    <color name="ic_launcher_bg_n1">#FFC850C0</color>
-    <color name="ic_launcher_bg_n2">#FF0F1730</color>
-    <color name="ic_launcher_bg_n3">#FFC94FB8</color>
+    <color name="ic_launcher_bg_main">#FF040308</color>
+    <color name="ic_launcher_bg_a">#FF040308</color>
+    <color name="ic_launcher_bg_b">#FF000000</color>
+    <color name="ic_launcher_bg_c">#FF000000</color>
+    <color name="ic_launcher_bg_d">#FF0C0E25</color>
+    <color name="ic_launcher_bg_e">#FF020604</color>
+    <color name="ic_launcher_bg_f">#FF000000</color>
+    <color name="ic_launcher_bg_n1">#FF000000</color>
+    <color name="ic_launcher_bg_n2">#FF000000</color>
+    <color name="ic_launcher_bg_n3">#FF000000</color>
 </resources>
