@@ -20,9 +20,44 @@ class DirectReplyReceiver : BroadcastReceiver() {
         const val KEY_TEXT_REPLY = "key_text_reply"
         const val NOTIFICATION_ID_KEY = "notification_id"
         const val CHANNEL_NOTIFS_ID = "mikayala_general_notifs"
+        const val ACTION_REPLY = "com.example.mikayala.ACTION_REPLY"
+        const val ACTION_MARK_READ = "com.example.mikayala.ACTION_MARK_READ"
+
+        /** Accusé « lu » (deux traits bleus) pour les messages affichés dans la notification. */
+        suspend fun markNotificationMessagesRead(context: Context) {
+            val lines = com.example.mikayala.util.NotificationHelper.pendingChatLines(context)
+            com.example.mikayala.util.NotificationHelper.clearChatNotifications(context)
+            val byCouple = lines.filter { it.coupleId.isNotBlank() && !it.id.startsWith("msg_") }.groupBy { it.coupleId }
+            if (byCouple.isEmpty()) return
+            val repository = MikayalaRepository.getInstance(context.applicationContext)
+            if (!repository.userSettings.value.readReceiptsEnabled) return
+            for ((coupleId, group) in byCouple) {
+                val ids = group.map { it.id }
+                try {
+                    if (repository.isFirebaseMode()) {
+                        val svc = com.example.mikayala.data.firebase.FirebaseService.getInstance(context.applicationContext)
+                        svc.awaitSessionReady(5_000L)
+                        svc.markMessagesReadIds(coupleId, ids)
+                    } else {
+                        val svc = com.example.mikayala.data.SupabaseService.getInstance()
+                        svc.awaitSessionReady()
+                        svc.markMessagesReadIds(coupleId, ids)
+                    }
+                } catch (e: Exception) {
+                    Log.w("DirectReplyReceiver", "Accusé de lecture impossible : ${e.message}")
+                }
+            }
+        }
     }
 
     override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == ACTION_MARK_READ) {
+            val pending = goAsync()
+            CoroutineScope(Dispatchers.IO).launch {
+                try { markNotificationMessagesRead(context) } finally { pending.finish() }
+            }
+            return
+        }
         val remoteInput = RemoteInput.getResultsFromIntent(intent)
         if (remoteInput != null) {
             val replyText = remoteInput.getCharSequence(KEY_TEXT_REPLY)?.toString()
@@ -43,6 +78,8 @@ class DirectReplyReceiver : BroadcastReceiver() {
                         } else {
                             com.example.mikayala.data.SupabaseService.getInstance().awaitSessionReady()
                         }
+                        // Répondre = avoir lu (comme WhatsApp)
+                        markNotificationMessagesRead(context)
                         repository.sendMessage(replyText)
                         // Attendre la confirmation réelle du serveur (le message reste sinon en attente
                         // et sera renvoyé automatiquement à la prochaine ouverture)

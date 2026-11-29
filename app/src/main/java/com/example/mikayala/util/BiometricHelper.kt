@@ -15,7 +15,10 @@ object BiometricHelper {
      * Vérifie si la biométrie (empreinte digitale ou reconnaissance faciale) est disponible.
      */
     fun isBiometricAvailable(context: Context): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return false
+        // Android 6, 7 et 8 : lecteur d'empreinte via FingerprintManager (avant : refusé d'office)
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+            return legacyFingerprintManager(context)?.isHardwareDetected == true
+        }
         val pm = context.packageManager
         val hasFingerprint = pm.hasSystemFeature(PackageManager.FEATURE_FINGERPRINT)
         val hasFace = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -115,7 +118,73 @@ object BiometricHelper {
                 onError("Impossible de lancer la biométrie")
             }
         } else {
-            onError("Biométrie non supportée sur cette version d'Android")
+            authenticateLegacy(context, onSuccess, onError)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun legacyFingerprintManager(context: Context): android.hardware.fingerprint.FingerprintManager? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            try {
+                context.getSystemService(android.hardware.fingerprint.FingerprintManager::class.java)
+            } catch (_: Exception) { null }
+        } else null
+
+    /**
+     * Android 6 à 8 (API 23–27) : BiometricPrompt n'existe pas encore. On utilise le lecteur
+     * d'empreinte directement, avec une petite fenêtre « Touchez le capteur ».
+     */
+    @Suppress("DEPRECATION")
+    private fun authenticateLegacy(context: Context, onSuccess: () -> Unit, onError: (String) -> Unit) {
+        val fm = legacyFingerprintManager(context)
+        if (fm == null || !fm.isHardwareDetected) {
+            onError("Aucun lecteur d'empreinte sur ce téléphone")
+            return
+        }
+        if (!fm.hasEnrolledFingerprints()) {
+            onError("Aucune empreinte enregistrée : ajoutez-en une dans les paramètres du téléphone")
+            return
+        }
+        val activity = findActivity(context)
+        val cancel = CancellationSignal()
+        var dialog: android.app.AlertDialog? = null
+        if (activity != null && !activity.isFinishing) {
+            dialog = android.app.AlertDialog.Builder(activity)
+                .setTitle("Espace Sécurisé Mikayala 🔒")
+                .setMessage("Touchez le capteur d'empreinte pour déverrouiller.")
+                .setNegativeButton("Utiliser le code PIN 🔢") { d, _ ->
+                    cancel.cancel()
+                    d.dismiss()
+                    onError("Utilisation du code PIN")
+                }
+                .setOnCancelListener { cancel.cancel() }
+                .create()
+            dialog?.show()
+        }
+        try {
+            fm.authenticate(null, cancel, 0, object : android.hardware.fingerprint.FingerprintManager.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: android.hardware.fingerprint.FingerprintManager.AuthenticationResult?) {
+                    dialog?.dismiss()
+                    onSuccess()
+                }
+
+                override fun onAuthenticationFailed() {
+                    dialog?.setMessage("Empreinte non reconnue, réessayez.")
+                }
+
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
+                    dialog?.dismiss()
+                    if (errorCode != android.hardware.fingerprint.FingerprintManager.FINGERPRINT_ERROR_CANCELED) {
+                        onError(errString?.toString() ?: "Erreur d'empreinte")
+                    }
+                }
+            }, android.os.Handler(android.os.Looper.getMainLooper()))
+        } catch (e: SecurityException) {
+            dialog?.dismiss()
+            onError("Autorisation d'empreinte refusée")
+        } catch (e: Exception) {
+            dialog?.dismiss()
+            onError("Impossible de lancer le lecteur d'empreinte")
         }
     }
 }

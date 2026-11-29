@@ -76,6 +76,48 @@ fun OfflineP2PLinkScreen(
     var qrBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var qrPayloadData by remember { mutableStateOf("") }
 
+    // Réseau local créé par l'app (comme Xender) : nom du réseau affiché à l'hôte
+    var pendingQrConnect by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var autoNetworkName by remember { mutableStateOf<String?>(null) }
+    var creatingNetwork by remember { mutableStateOf(false) }
+    val startAutoNetwork: () -> Unit = {
+        creatingNetwork = true
+        com.example.mikayala.util.P2PWifiLink.createHotspot(
+            context,
+            onReady = { info ->
+                creatingNetwork = false
+                autoNetworkName = info.ssid
+                val payload = P2PSocketManager.startHosting(
+                    context,
+                    repository.userSettings.value.displayName.ifBlank { "Partenaire" },
+                    hotspot = info
+                )
+                qrPayloadData = payload
+                qrBitmap = QRCodeGenerator.generateQRCode(payload, 500)
+            },
+            onError = { msg ->
+                creatingNetwork = false
+                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+            }
+        )
+    }
+    val wifiPermissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val pending = pendingQrConnect
+        if (pending != null) {
+            pendingQrConnect = null
+            pending()
+        } else if (results.values.all { it }) startAutoNetwork()
+        else Toast.makeText(context, "Autorisez la localisation / appareils à proximité pour créer le réseau", Toast.LENGTH_LONG).show()
+    }
+    val ensureWifiPermissions: (() -> Unit) -> Unit = { action ->
+        val missing = com.example.mikayala.util.P2PWifiLink.requiredPermissions().filter {
+            androidx.core.content.ContextCompat.checkSelfPermission(context, it) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isEmpty()) action() else wifiPermissionLauncher.launch(missing.toTypedArray())
+    }
+
     // On enter host role, automatically start hosting
     LaunchedEffect(selectedRole) {
         if (selectedRole == 0 && p2pState !is P2PState.Connected) {
@@ -153,10 +195,17 @@ fun OfflineP2PLinkScreen(
                         QRScanner(
                             onCodeScanned = { scannedCode ->
                                 showQrScannerModal = false
-                                val success = P2PSocketManager.connectViaQrCode(context, scannedCode, repository.userSettings.value.displayName.ifBlank { "Partenaire" })
-                                if (!success) {
-                                    Toast.makeText(context, "Format QR Code non reconnu", Toast.LENGTH_SHORT).show()
+                                val doConnect = {
+                                    val success = P2PSocketManager.connectViaQrCode(context, scannedCode, repository.userSettings.value.displayName.ifBlank { "Partenaire" })
+                                    if (!success) {
+                                        Toast.makeText(context, "Format QR Code non reconnu", Toast.LENGTH_SHORT).show()
+                                    }
                                 }
+                                // Rejoindre un réseau Wi-Fi demande la localisation sur Android 8 à 12
+                                if (scannedCode.startsWith("MIK-CONNECT2|")) {
+                                    pendingQrConnect = doConnect
+                                    ensureWifiPermissions { pendingQrConnect?.invoke(); pendingQrConnect = null }
+                                } else doConnect()
                             }
                         )
                     }
@@ -414,11 +463,26 @@ fun OfflineP2PLinkScreen(
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
-                                text = "Activez le partage de connexion (point d'accès Wi-Fi) sur ce téléphone, demandez à votre partenaire de s'y connecter, puis de scanner ce QR code ou de taper le code PIN.",
+                                text = if (autoNetworkName != null)
+                                    "Réseau « $autoNetworkName » créé. Votre partenaire scanne ce QR code : son téléphone rejoint le réseau et se connecte tout seul (aucun Internet nécessaire)."
+                                else if (com.example.mikayala.util.P2PWifiLink.canCreateHotspot())
+                                    "Touchez « Créer le réseau » : l'application crée un réseau Wi-Fi local. Votre partenaire n'aura qu'à scanner le QR code."
+                                else
+                                    "Activez le partage de connexion (point d'accès Wi-Fi) sur ce téléphone, demandez à votre partenaire de s'y connecter, puis de scanner ce QR code ou de taper le code PIN.",
                                 fontSize = 12.sp,
                                 color = TextSecondary,
                                 textAlign = TextAlign.Center
                             )
+                            if (com.example.mikayala.util.P2PWifiLink.canCreateHotspot() && autoNetworkName == null) {
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Button(
+                                    onClick = { ensureWifiPermissions(startAutoNetwork) },
+                                    enabled = !creatingNetwork,
+                                    shape = RoundedCornerShape(14.dp)
+                                ) {
+                                    Text(if (creatingNetwork) "Création du réseau…" else "Créer le réseau (comme Xender)")
+                                }
+                            }
 
                             Spacer(modifier = Modifier.height(18.dp))
 

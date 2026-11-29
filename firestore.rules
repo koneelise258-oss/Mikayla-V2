@@ -168,7 +168,19 @@ service cloud.firestore {
               'partner1TypingAtMs', 'partner2TypingAtMs',
               'partner1RecordingAtMs', 'partner2RecordingAtMs',
               'anniversaryDate', 'loveQuote', 'updatedAt'
-            ])
+            ]) &&
+            // Chacun ne modifie que SON profil (photo, pseudo, bio, humeur, présence) :
+            // avant, un membre pouvait remplacer la photo et le nom de son partenaire.
+            (request.auth.uid != resource.data.partner1Id ||
+              !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+                'partner2Name', 'partner2Avatar', 'partner2Bio', 'partner2Mood',
+                'partner2LastSeenMs', 'partner2TypingAtMs', 'partner2RecordingAtMs'
+              ])) &&
+            (request.auth.uid != resource.data.partner2Id ||
+              !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+                'partner1Name', 'partner1Avatar', 'partner1Bio', 'partner1Mood',
+                'partner1LastSeenMs', 'partner1TypingAtMs', 'partner1RecordingAtMs'
+              ]))
           ) ||
           // Partner 2 joining a waiting couple space
           (

@@ -223,23 +223,42 @@ object NotificationHelper {
     }
 
     // --- 2. ÉPINGLAGE DU LOVE TIME DANS LA BARRE DE NOTIFICATION ---
-    fun showLoveTimeOngoingNotification(context: Context, daysTogether: Int, coupleNames: String) {
-        val intent = Intent(context, MainActivity::class.java)
+    fun showLoveTimeOngoingNotification(context: Context, anniversaryMs: Long, coupleNames: String) {
+        createNotificationChannels(context)
+        val intent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
         val pendingIntent = PendingIntent.getActivity(
             context, 0, intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+        val dayMs = 24L * 60 * 60 * 1000
+        val now = System.currentTimeMillis()
+        val days = ((now - anniversaryMs).coerceAtLeast(0L)) / dayMs
+        val sinceDate = java.text.SimpleDateFormat("d MMMM yyyy", java.util.Locale.FRANCE).format(java.util.Date(anniversaryMs))
 
         val builder = NotificationCompat.Builder(context, CHANNEL_LOVE_TIME_ID)
             .setSmallIcon(R.drawable.ic_stat_mikayala)
-            .setContentTitle("💖 Love Time : $coupleNames")
-            .setContentText("Ensemble depuis $daysTogether jours de pur bonheur ✨")
-            .setOngoing(true) // Pinned in status bar
+            .setContentTitle("💖 $days jours ensemble")
+            .setContentText("$coupleNames · depuis le $sinceDate")
+            // Chronomètre système : heures, minutes et secondes du jour en cours, en direct
+            .setWhen(anniversaryMs + days * dayMs)
+            .setShowWhen(true)
+            .setUsesChronometer(true)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
             .setContentIntent(pendingIntent)
 
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         manager.notify(NOTIF_ID_LOVE_TIME, builder.build())
+    }
+
+    fun cancelLoveTimeNotification(context: Context) {
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        manager.cancel(NOTIF_ID_LOVE_TIME)
     }
 
     // --- 3. RAPPEL DU CYCLE MENSTRUEL / PÉRIODE ---
@@ -310,75 +329,128 @@ object NotificationHelper {
         manager.notify(NOTIF_ID_GAME, builder.build())
     }
 
-    // --- 6. NOTIFICATION DE NOUVEAU MESSAGE AVEC RÉPONSE DIRECTE (Style WhatsApp) ---
-    fun showNewMessageNotification(context: Context, senderName: String, messageText: String, messageId: String = "msg_${System.currentTimeMillis()}") {
-        val notifId = messageId.hashCode()
+    // --- 6. NOTIFICATION DE NOUVEAU MESSAGE (style WhatsApp : une conversation, messages empilés) ---
+    const val NOTIF_ID_CHAT = 2000
+    private const val CHAT_PREFS = "mikayala_chat_notif"
+    private const val CHAT_KEY = "history"
+    private const val CHAT_MAX_LINES = 12
+
+    data class ChatNotifLine(val id: String, val sender: String, val text: String, val time: Long, val coupleId: String)
+
+    @Synchronized
+    private fun loadChatHistory(context: Context): MutableList<ChatNotifLine> {
+        val raw = context.getSharedPreferences(CHAT_PREFS, Context.MODE_PRIVATE).getString(CHAT_KEY, null)
+            ?: return mutableListOf()
+        return try {
+            val arr = org.json.JSONArray(raw)
+            MutableList(arr.length()) { i ->
+                val o = arr.getJSONObject(i)
+                ChatNotifLine(o.optString("id"), o.optString("s"), o.optString("t"), o.optLong("w"), o.optString("c"))
+            }
+        } catch (_: Exception) { mutableListOf() }
+    }
+
+    @Synchronized
+    private fun saveChatHistory(context: Context, lines: List<ChatNotifLine>) {
+        val arr = org.json.JSONArray()
+        for (l in lines) arr.put(org.json.JSONObject().apply {
+            put("id", l.id); put("s", l.sender); put("t", l.text); put("w", l.time); put("c", l.coupleId)
+        })
+        context.getSharedPreferences(CHAT_PREFS, Context.MODE_PRIVATE).edit().putString(CHAT_KEY, arr.toString()).commit()
+    }
+
+    /** Messages actuellement affichés dans la notification (pour « Marquer comme lu »). */
+    fun pendingChatLines(context: Context): List<ChatNotifLine> = loadChatHistory(context)
+
+    /** Conversation ouverte / messages lus : retire la notification et vide son historique. */
+    fun clearChatNotifications(context: Context) {
+        saveChatHistory(context, emptyList())
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        manager.cancel(NOTIF_ID_CHAT)
+    }
+
+    fun showNewMessageNotification(
+        context: Context,
+        senderName: String,
+        messageText: String,
+        messageId: String = "msg_${System.currentTimeMillis()}",
+        coupleId: String = ""
+    ) {
+        val history = loadChatHistory(context)
+        if (history.none { it.id == messageId }) {
+            history.add(ChatNotifLine(messageId, senderName, messageText, System.currentTimeMillis(), coupleId))
+        }
+        while (history.size > CHAT_MAX_LINES) history.removeAt(0)
+        saveChatHistory(context, history)
 
         val openAppIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra("OPEN_CHAT", true)
         }
         val openAppPendingIntent = PendingIntent.getActivity(
-            context,
-            notifId,
-            openAppIntent,
+            context, NOTIF_ID_CHAT, openAppIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
         val remoteInput = RemoteInput.Builder(DirectReplyReceiver.KEY_TEXT_REPLY)
-            .setLabel("Répondre à $senderName...")
+            .setLabel("Répondre à $senderName…")
             .build()
-
         val replyIntent = Intent(context, DirectReplyReceiver::class.java).apply {
-            putExtra(DirectReplyReceiver.NOTIFICATION_ID_KEY, notifId)
+            action = DirectReplyReceiver.ACTION_REPLY
+            putExtra(DirectReplyReceiver.NOTIFICATION_ID_KEY, NOTIF_ID_CHAT)
         }
         val replyPendingIntent = PendingIntent.getBroadcast(
-            context,
-            notifId,
-            replyIntent,
+            context, NOTIF_ID_CHAT, replyIntent,
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
             } else {
                 PendingIntent.FLAG_UPDATE_CURRENT
             }
         )
+        val replyAction = NotificationCompat.Action.Builder(R.drawable.ic_stat_mikayala, "Répondre", replyPendingIntent)
+            .addRemoteInput(remoteInput)
+            .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_REPLY)
+            .setShowsUserInterface(false)
+            .build()
 
-        val replyAction = NotificationCompat.Action.Builder(
-            R.mipmap.ic_launcher,
-            "Répondre 💬",
-            replyPendingIntent
-        ).addRemoteInput(remoteInput).build()
+        val markReadIntent = Intent(context, DirectReplyReceiver::class.java).apply {
+            action = DirectReplyReceiver.ACTION_MARK_READ
+        }
+        val markReadPendingIntent = PendingIntent.getBroadcast(
+            context, NOTIF_ID_CHAT + 1, markReadIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val markReadAction = NotificationCompat.Action.Builder(R.drawable.ic_stat_mikayala, "Marquer comme lu", markReadPendingIntent)
+            .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_MARK_AS_READ)
+            .setShowsUserInterface(false)
+            .build()
+
+        val me = androidx.core.app.Person.Builder().setName("Moi").build()
+        val style = NotificationCompat.MessagingStyle(me)
+        for (line in history) {
+            val person = androidx.core.app.Person.Builder().setName(line.sender.ifBlank { senderName }).build()
+            style.addMessage(line.text, line.time, person)
+        }
 
         val builder = NotificationCompat.Builder(context, alertChannel(context, CHANNEL_MESSAGES_ID))
             .also { applyLegacyAlerts(context, it) }
             .setSmallIcon(R.drawable.ic_stat_mikayala)
             .setContentTitle(senderName)
-            .setContentText(messageText)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(messageText))
+            .setContentText(if (history.size > 1) "${history.size} nouveaux messages" else messageText)
+            .setStyle(style)
+            .setNumber(history.size)
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setAutoCancel(true)
-            .setGroup("com.example.mikayala.CHAT_GROUP")
             .setContentIntent(openAppPendingIntent)
             .addAction(replyAction)
+            .addAction(markReadAction)
 
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        manager.notify(notifId, builder.build())
-
-        // Notification récapitulative pour regroupement intelligent sous Android
-        val summaryBuilder = NotificationCompat.Builder(context, alertChannel(context, CHANNEL_MESSAGES_ID))
-            .also { applyLegacyAlerts(context, it) }
-            .setSmallIcon(R.drawable.ic_stat_mikayala)
-            .setStyle(NotificationCompat.InboxStyle().setSummaryText("Mikayala"))
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setGroup("com.example.mikayala.CHAT_GROUP")
-            .setGroupSummary(true)
-            .setAutoCancel(true)
-            .setContentIntent(openAppPendingIntent)
-
-        manager.notify(2000, summaryBuilder.build())
+        manager.notify(NOTIF_ID_CHAT, builder.build())
     }
 
-    // --- 7. NOTIFICATION DE RAPPEL DE CALENDRIER ---
     fun showCalendarEventNotification(context: Context, eventTitle: String, eventDate: String, location: String = "") {
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP

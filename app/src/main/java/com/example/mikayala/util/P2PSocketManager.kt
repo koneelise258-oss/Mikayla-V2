@@ -76,23 +76,38 @@ object P2PSocketManager {
     /**
      * Démarrer le mode Émetteur (Point d'accès / Hôte Socket Server)
      */
-    fun startHosting(context: Context, hostName: String = "Partenaire Émetteur"): String {
-        stopAllConnections()
+    fun startHosting(
+        context: Context,
+        hostName: String = "Partenaire Émetteur",
+        hotspot: P2PWifiLink.HotspotInfo? = null
+    ): String {
+        stopAllConnections(keepHotspot = hotspot != null)
         myName = hostName
 
-        val localIp = getLocalIpAddress(context)
+        val localIp = getLocalIpAddress(context, preferHotspotGateway = hotspot != null)
         val port = DEFAULT_PORT
         val pin = (100000..999999).random().toString()
         activePinCode = pin
 
-        // Dynamic payload encoded in QR Code
-        val qrPayload = "MIK-CONNECT:$localIp:$port:$pin:$hostName"
+        // QR code : adresse + PIN, et si le réseau a été créé par l'app, son nom et mot de passe
+        // (l'autre téléphone le rejoint alors tout seul, comme Xender)
+        val qrPayload = if (hotspot != null) {
+            fun enc(v: String) = java.net.URLEncoder.encode(v, "UTF-8")
+            "MIK-CONNECT2|$localIp|$port|$pin|${enc(hotspot.ssid)}|${enc(hotspot.passphrase)}|${if (hotspot.wpa3) 1 else 0}|${enc(hostName)}"
+        } else {
+            "MIK-CONNECT:$localIp:$port:$pin:$hostName"
+        }
 
         _p2pState.value = P2PState.Hosting(localIp, port, pin, qrPayload)
 
         scope.launch {
             try {
-                serverSocket = ServerSocket(port)
+                // Réutilisation du port : relancer l'hôte juste après un arrêt ne doit plus échouer
+                // avec « Address already in use ». Écoute sur toutes les interfaces (Wi-Fi, point d'accès, Wi-Fi Direct).
+                serverSocket = ServerSocket().apply {
+                    reuseAddress = true
+                    bind(java.net.InetSocketAddress(port))
+                }
                 Log.d(TAG, "ServerSocket listening on $localIp:$port with PIN $pin")
 
                 while (_p2pState.value is P2PState.Hosting) {
@@ -156,7 +171,7 @@ object P2PSocketManager {
      * Démarrer le mode Récepteur (Client) en se connectant à l'hôte via IP / PIN / QR Code
      */
     fun connectToHost(context: Context, ipAddress: String, port: Int = DEFAULT_PORT, pinCode: String, clientName: String = "Partenaire Récepteur") {
-        stopAllConnections()
+        stopAllConnections(keepNetworkBinding = true)
         myName = clientName
         _p2pState.value = P2PState.Connecting(ipAddress, port)
 
@@ -208,6 +223,24 @@ object P2PSocketManager {
      * Se connecter automatiquement en décodant la chaîne QR Code MIK-CONNECT
      */
     fun connectViaQrCode(context: Context, qrData: String, clientName: String = "Partenaire Récepteur"): Boolean {
+        if (qrData.startsWith("MIK-CONNECT2|")) {
+            val p = qrData.split("|")
+            if (p.size < 8) return false
+            fun dec(v: String) = java.net.URLDecoder.decode(v, "UTF-8")
+            val ip = p[1]
+            val port = p[2].toIntOrNull() ?: DEFAULT_PORT
+            val pin = p[3]
+            val ssid = dec(p[4])
+            val pass = dec(p[5])
+            val wpa3 = p[6] == "1"
+            _p2pState.value = P2PState.Connecting(ip, port)
+            P2PWifiLink.joinNetwork(
+                context, ssid, pass, wpa3,
+                onJoined = { connectToHost(context, ip, port, pin, clientName) },
+                onError = { msg -> _p2pState.value = P2PState.Error(msg) }
+            )
+            return true
+        }
         // Expected format: MIK-CONNECT:ip:port:pin:name
         val parts = qrData.split(":")
         if (parts.size >= 4 && parts[0] == "MIK-CONNECT") {
@@ -452,7 +485,9 @@ object P2PSocketManager {
         _p2pMessages.value = list
     }
 
-    fun stopAllConnections() {
+    fun stopAllConnections(keepHotspot: Boolean = false, keepNetworkBinding: Boolean = false) {
+        if (!keepHotspot) P2PWifiLink.stopHotspot()
+        if (!keepNetworkBinding) P2PWifiLink.unbind()
         try {
             writer?.close()
             reader?.close()
@@ -472,20 +507,40 @@ object P2PSocketManager {
     /**
      * Obtenir l'adresse IP locale de l'appareil (Hotspot IP ou Wi-Fi IP)
      */
-    fun getLocalIpAddress(context: Context): String {
+    fun getLocalIpAddress(context: Context, preferHotspotGateway: Boolean = false): String {
+        // Avant : la PREMIÈRE adresse trouvée était prise, souvent celle des données mobiles
+        // (rmnet, 10.x.x.x de l'opérateur) : le QR code contenait une adresse injoignable et la
+        // connexion locale échouait. On choisit maintenant l'interface Wi-Fi / point d'accès / Wi-Fi Direct.
         try {
-            val interfaces = Collections.list(NetworkInterface.getNetworkInterfaces())
-            for (networkInterface in interfaces) {
-                val addresses = Collections.list(networkInterface.inetAddresses)
-                for (address in addresses) {
-                    if (!address.isLoopbackAddress && address is InetAddress) {
-                        val host = address.hostAddress ?: ""
-                        if (!host.contains(":")) { // IPv4 check
-                            return host
-                        }
+            data class Candidate(val ip: String, val score: Int)
+            val candidates = mutableListOf<Candidate>()
+            for (ni in Collections.list(NetworkInterface.getNetworkInterfaces())) {
+                if (!ni.isUp || ni.isLoopback) continue
+                val name = ni.name.lowercase()
+                val ifaceScore = when {
+                    name.startsWith("ap") || name.startsWith("swlan") || name.contains("softap") -> 100 // point d'accès de CE téléphone
+                    name.startsWith("p2p") -> 90                                                    // Wi-Fi Direct
+                    name.startsWith("wlan") -> 80                                                   // Wi-Fi
+                    name.startsWith("eth") -> 40
+                    name.startsWith("rmnet") || name.startsWith("ccmni") || name.startsWith("pdp") ||
+                        name.startsWith("tun") || name.startsWith("dummy") -> -100                 // données mobiles / VPN
+                    else -> 0
+                }
+                for (address in Collections.list(ni.inetAddresses)) {
+                    if (address.isLoopbackAddress || address !is java.net.Inet4Address) continue
+                    val host = address.hostAddress ?: continue
+                    val privateBonus = when {
+                        host.startsWith("192.168.") -> 20
+                        host.startsWith("172.") -> 10
+                        host.startsWith("10.") -> 5
+                        else -> 0
                     }
+                    // Réseau créé par l'app : le téléphone hôte en est la passerelle (adresse en .1)
+                    val gatewayBonus = if (preferHotspotGateway && host.endsWith(".1") && ifaceScore > 0) 30 else 0
+                    candidates.add(Candidate(host, ifaceScore + privateBonus + gatewayBonus))
                 }
             }
+            candidates.maxByOrNull { it.score }?.takeIf { it.score > 0 }?.let { return it.ip }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to get network interface IP: ${e.message}")
         }

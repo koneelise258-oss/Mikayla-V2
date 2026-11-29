@@ -38,6 +38,13 @@ class MikayalaApplication : Application() {
             Log.w("MikayalaStartup", "FirebaseMessaging initialisation : ${e.message}")
         }
 
+        // Compteur Love Time épinglé (si activé) : réaffiché après une mise à jour ou un arrêt de l'app
+        try {
+            com.example.mikayala.util.LoveTimeNotifier.refresh(applicationContext)
+        } catch (e: Throwable) {
+            Log.w("MikayalaStartup", "LoveTime : ${e.message}")
+        }
+
         Log.d("MikayalaStartup", "Application.onCreate finished")
     }
 }

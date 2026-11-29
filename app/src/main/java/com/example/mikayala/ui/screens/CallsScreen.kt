@@ -311,14 +311,21 @@ private fun CallLogItem(
 
                 Column {
                     Text(
-                        text = if (log.isVideo) "Appel vidéo HD" else "Appel vocal",
+                        text = if (log.isVideo) "Appel vidéo" else "Appel vocal",
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = TextPrimary
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = if (log.isMissed) "Appel manqué • $timeFormatted" else "${log.durationSeconds / 60} min ${log.durationSeconds % 60} s • $timeFormatted",
+                        text = when {
+                            log.isMissed -> "Appel manqué • $timeFormatted"
+                            log.status == "declined" -> (if (log.isIncoming) "Refusé • " else "Refusé par votre partenaire • ") + timeFormatted
+                            log.status == "no_answer" || log.status == "cancelled" -> "Sans réponse • $timeFormatted"
+                            log.status == "ringing" -> "Appel en cours… • $timeFormatted"
+                            log.durationSeconds > 0 -> "${log.durationSeconds / 60} min ${log.durationSeconds % 60} s • $timeFormatted"
+                            else -> (if (log.isIncoming) "Appel reçu • " else "Appel émis • ") + timeFormatted
+                        },
                         fontSize = 12.sp,
                         color = if (log.isMissed) palette.danger else TextSecondary
                     )

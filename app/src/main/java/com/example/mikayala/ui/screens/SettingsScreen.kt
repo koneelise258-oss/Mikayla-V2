@@ -15,6 +15,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -136,6 +137,20 @@ fun SettingsScreen(
 
     val scope = rememberCoroutineScope()
 
+    // Photo de la galerie → raccourci d'écran d'accueil avec icône personnalisée
+    val customIconPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        uri?.let {
+            val ok = com.example.mikayala.util.AppIconManager.pinCustomShortcut(context, it)
+            Toast.makeText(
+                context,
+                if (ok) "Confirme l'ajout du raccourci sur l'écran d'accueil" else "Ton lanceur ne permet pas les raccourcis personnalisés",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
     val myAvatarPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
@@ -160,26 +175,6 @@ fun SettingsScreen(
         }
     }
 
-    val partnerAvatarPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri: Uri? ->
-        uri?.let {
-            val saved = try {
-                val dest = java.io.File(context.filesDir, "partner_avatar.jpg")
-                context.contentResolver.openInputStream(it)?.use { input ->
-                    dest.outputStream().use { out -> input.copyTo(out) }
-                }
-                Uri.fromFile(dest).toString() + "?v=" + System.currentTimeMillis()
-            } catch (_: Exception) { null }
-            if (saved != null) {
-                repository.updatePartnerProfile(settings.partnerNickname, settings.partnerStatus, saved)
-                Toast.makeText(context, "Photo du partenaire mise à jour", Toast.LENGTH_SHORT).show()
-            } else {
-                Toast.makeText(context, "Impossible de lire cette photo", Toast.LENGTH_LONG).show()
-            }
-        }
-    }
-
     // --- DIALOGS & MODALS ---
 
     // 1. Profile & Partner Nickname Modal
@@ -188,7 +183,6 @@ fun SettingsScreen(
         var myStatus by remember { mutableStateOf(settings.customStatus) }
         var myMood by remember { mutableStateOf(settings.moodEmoji) }
         var partnerNick by remember { mutableStateOf(settings.partnerNickname) }
-        var partnerStat by remember { mutableStateOf(settings.partnerStatus) }
         var activeTab by remember { mutableIntStateOf(0) } // 0 = Mon Profil, 1 = Mon Partenaire
 
         Dialog(onDismissRequest = { showProfileModal = false }) {
@@ -271,7 +265,18 @@ fun SettingsScreen(
                                     },
                                 contentAlignment = Alignment.Center
                             ) {
-                                Text(text = myMood, fontSize = 32.sp)
+                                // Ma vraie photo (avant : seul l'emoji d'humeur s'affichait, la photo
+                                // envoyée semblait ne jamais être prise en compte)
+                                if (settings.avatarUrl.isNotBlank()) {
+                                    coil.compose.AsyncImage(
+                                        model = settings.avatarUrl,
+                                        contentDescription = "Ma photo de profil",
+                                        contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else {
+                                    Text(text = myMood, fontSize = 32.sp)
+                                }
                             }
                             Surface(
                                 shape = CircleShape,
@@ -328,64 +333,37 @@ fun SettingsScreen(
                             modifier = Modifier.fillMaxWidth()
                         )
                     } else {
-                        // Profil Partenaire (Surnom & Statut)
-                        Box(contentAlignment = Alignment.BottomEnd) {
-                            Box(
-                                modifier = Modifier
-                                    .size(68.dp)
-                                    .clip(CircleShape)
-                                    .background(AccentViolet.copy(alpha = 0.2f))
-                                    .clickable {
-                                        partnerAvatarPickerLauncher.launch(
-                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                        )
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                // Vraie photo du partenaire si elle existe, sinon icône neutre (plus d'emoji imposé)
-                                if (settings.partnerAvatarUrl.isNotBlank()) {
-                                    coil.compose.AsyncImage(
-                                        model = settings.partnerAvatarUrl,
-                                        contentDescription = "Photo de votre partenaire",
-                                        contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                } else {
-                                    Icon(Icons.Rounded.Person, contentDescription = "Photo de votre partenaire", tint = AccentRose, modifier = Modifier.size(36.dp))
-                                }
-                            }
-                            Surface(
-                                shape = CircleShape,
-                                color = AccentViolet,
-                                modifier = Modifier
-                                    .size(24.dp)
-                                    .clickable {
-                                        partnerAvatarPickerLauncher.launch(
-                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                        )
-                                    }
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(Icons.Rounded.CameraAlt, contentDescription = null, tint = TextPrimary, modifier = Modifier.size(13.dp))
-                                }
+                        // Partenaire : sa photo et son pseudo sont les SIENS (lui seul peut les changer).
+                        // Ici on ne choisit qu'un surnom privé, visible uniquement sur ce téléphone.
+                        Box(
+                            modifier = Modifier
+                                .size(68.dp)
+                                .clip(CircleShape)
+                                .background(AccentViolet.copy(alpha = 0.2f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (settings.partnerAvatarUrl.isNotBlank()) {
+                                coil.compose.AsyncImage(
+                                    model = settings.partnerAvatarUrl,
+                                    contentDescription = "Photo de votre partenaire",
+                                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                Icon(Icons.Rounded.Person, contentDescription = "Photo de votre partenaire", tint = AccentRose, modifier = Modifier.size(36.dp))
                             }
                         }
-
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "Sa photo et son pseudo sont choisis par ton/ta partenaire depuis son téléphone.",
+                            fontSize = 11.sp, color = TextSecondary, textAlign = TextAlign.Center
+                        )
                         Spacer(modifier = Modifier.height(12.dp))
                         OutlinedTextField(
                             value = partnerNick,
                             onValueChange = { partnerNick = it },
-                            label = { Text("Surnom affectueux du partenaire") },
+                            label = { Text("Surnom privé (visible seulement par toi)") },
                             placeholder = { Text("ex: Ma Reine ❤️, Mon Cœur...") },
-                            colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = AccentViolet, cursorColor = AccentViolet),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        OutlinedTextField(
-                            value = partnerStat,
-                            onValueChange = { partnerStat = it },
-                            label = { Text("Statut d'amour affiché pour elle/lui") },
                             colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = AccentViolet, cursorColor = AccentViolet),
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.fillMaxWidth()
@@ -400,7 +378,7 @@ fun SettingsScreen(
                                 repository.updateProfile(myName, myStatus, settings.avatarUrl, myMood)
                                 Toast.makeText(context, "Mon profil a été mis à jour !", Toast.LENGTH_SHORT).show()
                             } else {
-                                repository.updatePartnerProfile(partnerNick, partnerStat, settings.partnerAvatarUrl)
+                                repository.updatePartnerProfile(partnerNick, settings.partnerStatus, settings.partnerAvatarUrl)
                                 Toast.makeText(context, "Surnom enregistré", Toast.LENGTH_SHORT).show()
                             }
                             showProfileModal = false
@@ -429,7 +407,7 @@ fun SettingsScreen(
                 color = CardModalSurface,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.fillMaxWidth().padding(20.dp)) {
+                Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp)) {
                     Text(text = "Icône de l'application", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
@@ -482,6 +460,23 @@ fun SettingsScreen(
                             }
                         }
                     }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    OutlinedButton(
+                        onClick = {
+                            customIconPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Utiliser une de mes photos (raccourci)", color = AccentRose)
+                    }
+                    Text(
+                        text = "Ta photo devient un raccourci Mikayala sur l'écran d'accueil. Tu peux ensuite retirer l'ancienne icône de l'écran d'accueil.",
+                        fontSize = 11.sp, color = TextSecondary,
+                        modifier = Modifier.padding(top = 6.dp)
+                    )
                     TextButton(onClick = { showAppIconModal = false }, modifier = Modifier.align(Alignment.End)) {
                         Text("Fermer", color = AccentRose)
                     }
@@ -951,7 +946,7 @@ fun SettingsScreen(
         if (section == null) {
             item {
                 val days = remember(coupleSpace.anniversaryDate) {
-                    java.util.concurrent.TimeUnit.MILLISECONDS.toDays(System.currentTimeMillis() - coupleSpace.anniversaryDate).coerceAtLeast(0)
+                    java.util.concurrent.TimeUnit.MILLISECONDS.toDays(System.currentTimeMillis() - (coupleSpace.anniversaryDate.takeIf { it > 0L } ?: System.currentTimeMillis())).coerceAtLeast(0)
                 }
                 Row(
                     modifier = Modifier

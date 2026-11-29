@@ -341,7 +341,14 @@ fun ChatScreen(
     }
 
     val coupleSpace by repository.activeCoupleSpace.collectAsState()
+    // Conversation visible : les notifications de messages n'ont plus lieu d'être (comme WhatsApp)
+    LaunchedEffect(messages.size) {
+        if (com.example.mikayala.util.AppForeground.isResumed) {
+            com.example.mikayala.util.NotificationHelper.clearChatNotifications(context)
+        }
+    }
     DisposableEffect(Unit) {
+        com.example.mikayala.util.NotificationHelper.clearChatNotifications(context)
         com.example.mikayala.util.P2PSocketManager.isChatScreenActive = true
         com.example.mikayala.util.P2PSocketManager.sendReadAckAll()
         onDispose {
@@ -953,7 +960,13 @@ fun ChatScreen(
 
                             val isSelected = message.id in selectedMessageIds
 
-                            MessageBubble(
+                            if (message.type == "call_event") {
+                                CallEventRow(
+                                    content = message.content,
+                                    isMine = repository.isMessageFromMe(message),
+                                    timeFormatted = timeFormat.format(Date(message.createdAt))
+                                )
+                            } else MessageBubble(
                                 message = message,
                                 repository = repository,
                                 currentUserId = myUserId,
@@ -3452,4 +3465,42 @@ fun CalendarEventMessageItem(
     }
 }
 
-
+/** Bulle « appel » centrée dans la conversation (appel manqué, refusé, terminé), comme WhatsApp. */
+@Composable
+private fun CallEventRow(content: String, isMine: Boolean, timeFormatted: String) {
+    val parts = content.split('|')
+    val kind = parts.getOrNull(1) ?: "missed"
+    val isVideo = parts.getOrNull(2) == "video"
+    val duration = parts.getOrNull(3)?.toIntOrNull() ?: 0
+    val callWord = if (isVideo) "Appel vidéo" else "Appel vocal"
+    val label = when (kind) {
+        "ended" -> if (duration > 0) "$callWord · %d:%02d".format(duration / 60, duration % 60) else callWord
+        "declined" -> if (isMine) "$callWord refusé" else "$callWord refusé par vous"
+        else -> if (isMine) "$callWord sans réponse" else "$callWord manqué"
+    }
+    val isAlert = kind != "ended" && !isMine
+    val palette = MikayalaColors
+    Box(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp), contentAlignment = Alignment.Center) {
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = if (isAlert) palette.danger.copy(alpha = 0.14f) else palette.surfaceElevated,
+            border = BorderStroke(0.5.dp, if (isAlert) palette.danger.copy(alpha = 0.4f) else palette.borderStrong)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+            ) {
+                Text(text = if (isVideo) "📹" else "📞", fontSize = 14.sp)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = label,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = if (isAlert) palette.danger else palette.textPrimary
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(text = timeFormatted, fontSize = 11.sp, color = palette.textSecondary)
+            }
+        }
+    }
+}

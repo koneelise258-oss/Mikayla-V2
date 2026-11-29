@@ -77,11 +77,35 @@ fun MainDashboardScreen(
     var showOfflineP2PPage by remember { mutableStateOf(false) }
     var activeCallState by remember { mutableStateOf<Pair<Boolean, Boolean>?>(null) } // (isActive, isVideo)
     var callIsIncoming by remember { mutableStateOf(false) }
+    // Appel reçu décroché / moment où l'appel est connecté (pour la durée réelle)
+    var incomingAccepted by remember { mutableStateOf(false) }
+    var callConnectedAt by remember { mutableStateOf<Long?>(null) }
+    val callStatus by repository.currentCallStatus.collectAsState()
     val callScope = rememberCoroutineScope()
+    // Fond de conversation : accessible directement depuis le menu ⋮ de la discussion
+    val chatWallpaperLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            val saved = try {
+                val dest = java.io.File(context.filesDir, "chat_wallpaper.jpg")
+                context.contentResolver.openInputStream(uri)?.use { input -> dest.outputStream().use { out -> input.copyTo(out) } }
+                android.net.Uri.fromFile(dest).toString() + "?v=" + System.currentTimeMillis()
+            } catch (e: Exception) { null }
+            if (saved != null) {
+                repository.updateWallpaper("custom_image", saved)
+                Toast.makeText(context, "Fond de conversation appliqué", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(context, "Impossible de lire cette photo", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
     // Appel sortant : prévient réellement le partenaire (sonnerie) avant d'afficher l'écran d'appel.
     // Avant, les boutons de l'en-tête affichaient l'écran sans rien envoyer.
     val startOutgoingCall: (Boolean) -> Unit = { isVideo ->
         callIsIncoming = false
+        incomingAccepted = false
+        callConnectedAt = null
         activeCallState = Pair(true, isVideo)
         callScope.launch { repository.initiateSupabaseCall(isVideo) }
     }
@@ -104,8 +128,12 @@ fun MainDashboardScreen(
     ) { isGranted ->
         if (isGranted) {
             val isVideo = pendingIntentExtras?.getBoolean("IS_VIDEO", false) ?: false
+            val callId = pendingIntentExtras?.getString("CALL_ID") ?: ""
             callIsIncoming = true
+            incomingAccepted = true
+            callConnectedAt = System.currentTimeMillis()
             activeCallState = Pair(true, isVideo)
+            callScope.launch { repository.acceptIncomingCall(callId) }
         } else {
             Toast.makeText(context, "Permission microphone requise pour décrocher l'appel", Toast.LENGTH_SHORT).show()
         }
@@ -130,7 +158,11 @@ fun MainDashboardScreen(
 
                 if (hasAudioPerm) {
                     callIsIncoming = true
+                    incomingAccepted = true
+                    callConnectedAt = System.currentTimeMillis()
                     activeCallState = Pair(true, isVideo)
+                    val callId = extras.getString("CALL_ID") ?: ""
+                    callScope.launch { repository.acceptIncomingCall(callId) }
                 } else {
                     recordAudioLauncher.launch(Manifest.permission.RECORD_AUDIO)
                 }
@@ -161,7 +193,12 @@ fun MainDashboardScreen(
                     val incomingCall = repository.checkForIncomingCall()
                     if (incomingCall != null && activeCallState == null) {
                         callIsIncoming = true
+                        incomingAccepted = false
+                        callConnectedAt = null
                         activeCallState = incomingCall
+                    } else if (incomingCall == null && activeCallState != null && callIsIncoming && !incomingAccepted) {
+                        // L'appelant a raccroché avant qu'on décroche : appel manqué, on ferme l'écran
+                        activeCallState = null
                     }
                 } catch (_: Exception) {}
                 kotlinx.coroutines.delay(3000)
@@ -379,6 +416,22 @@ fun MainDashboardScreen(
                                                 leadingIcon = { Icon(AppleSvgIcons.Star, contentDescription = null, tint = AccentGold, modifier = Modifier.size(18.dp)) },
                                                 onClick = { menuOpen = false; chatSearchMode = "starred" }
                                             )
+                                            DropdownMenuItem(
+                                                text = { Text("Fond d'écran", color = c.textPrimary) },
+                                                leadingIcon = { Icon(Icons.Rounded.Wallpaper, contentDescription = null, tint = c.accent, modifier = Modifier.size(18.dp)) },
+                                                onClick = {
+                                                    menuOpen = false
+                                                    chatWallpaperLauncher.launch(
+                                                        androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                                    )
+                                                }
+                                            )
+                                            if (userSettings.chatTheme == "custom_image") {
+                                                DropdownMenuItem(
+                                                    text = { Text("Fond d'écran par défaut", color = c.textPrimary) },
+                                                    onClick = { menuOpen = false; repository.updateWallpaper("twilight", "") }
+                                                )
+                                            }
                                             DropdownMenuItem(
                                                 text = { Text(if (showNavBarInChat) "Plein écran" else "Afficher les onglets", color = c.textPrimary) },
                                                 leadingIcon = { Icon(if (showNavBarInChat) Icons.Rounded.Fullscreen else Icons.Rounded.FullscreenExit, contentDescription = null, tint = c.textSecondary, modifier = Modifier.size(18.dp)) },
@@ -716,20 +769,78 @@ fun MainDashboardScreen(
             )
         }
 
+        // Fin d'appel commune (raccrocher, refus du partenaire, pas de réponse, partenaire qui raccroche)
+        val finishCall: () -> Unit = {
+            val video = activeCallState?.second ?: false
+            val duration = callConnectedAt?.let { ((System.currentTimeMillis() - it) / 1000L).toInt() } ?: 0
+            val wasIncoming = callIsIncoming
+            val wasAccepted = incomingAccepted
+            activeCallState = null
+            incomingAccepted = false
+            callConnectedAt = null
+            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                if (wasIncoming) {
+                    if (wasAccepted) repository.endIncomingCall(duration, video)
+                } else {
+                    repository.endOutgoingCall(duration)
+                }
+            }
+        }
+
+        // Réponse du partenaire à mon appel / fin d'appel côté partenaire
+        LaunchedEffect(callStatus, activeCallState) {
+            if (activeCallState == null) return@LaunchedEffect
+            when (callStatus) {
+                "accepted" -> if (!callIsIncoming && callConnectedAt == null) callConnectedAt = System.currentTimeMillis()
+                "declined" -> if (!callIsIncoming) {
+                    Toast.makeText(context, "Appel refusé", Toast.LENGTH_SHORT).show()
+                    finishCall()
+                }
+                "ended", "cancelled" -> if (callConnectedAt != null || (callIsIncoming && incomingAccepted)) {
+                    Toast.makeText(context, "Appel terminé", Toast.LENGTH_SHORT).show()
+                    finishCall()
+                }
+            }
+        }
+
+        // Pas de réponse au bout de ~45 s : l'appel s'arrête et devient « appel manqué » chez le partenaire
+        LaunchedEffect(activeCallState, callIsIncoming) {
+            if (activeCallState != null && !callIsIncoming) {
+                kotlinx.coroutines.delay(MikayalaRepository.CALL_RING_TIMEOUT_MS - 5_000L)
+                if (activeCallState != null && !callIsIncoming && callConnectedAt == null) {
+                    Toast.makeText(context, "Pas de réponse", Toast.LENGTH_SHORT).show()
+                    finishCall()
+                }
+            }
+        }
+
         // Active Call Overlay if active
         activeCallState?.let { (_, isVideo) ->
             ActiveCallOverlay(
                 partnerName = userSettings.partnerNickname.ifBlank { "Mon partenaire" },
+                partnerAvatarUrl = userSettings.partnerAvatarUrl,
                 isVideo = isVideo,
-                isIncoming = callIsIncoming,
-                onEndCall = { duration ->
-                    // Appel sortant déjà inscrit à l'historique au lancement : on n'ajoute que les appels reçus
-                    if (callIsIncoming) repository.addCallLog(isVideo = isVideo, durationSeconds = duration)
+                phase = when {
+                    callIsIncoming && !incomingAccepted -> "incoming"
+                    callConnectedAt != null -> "connected"
+                    else -> "outgoing"
+                },
+                connectedSinceMs = callConnectedAt,
+                onAccept = {
+                    incomingAccepted = true
+                    callConnectedAt = System.currentTimeMillis()
+                    callScope.launch { repository.acceptIncomingCall() }
+                },
+                onDecline = {
                     activeCallState = null
                     kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
-                        repository.endOutgoingCall(duration)
+                        repository.declineIncomingCall()
+                        if (!repository.isFirebaseMode()) {
+                            repository.addCallLog(isVideo, 0, isIncoming = true, status = "declined")
+                        }
                     }
-                }
+                },
+                onHangUp = finishCall
             )
         }
     }

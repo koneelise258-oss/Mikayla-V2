@@ -44,7 +44,9 @@ fun LoveTimeView(
     var showEditSettingsDialog by remember { mutableStateOf(false) }
     var showAddMilestoneDialog by remember { mutableStateOf(false) }
 
-    val totalDurationMillis = (currentMillis - coupleSpace.anniversaryDate).coerceAtLeast(0)
+    val anniversaryKnown = coupleSpace.anniversaryDate > 0L
+    val effectiveAnniversary = if (anniversaryKnown) coupleSpace.anniversaryDate else currentMillis
+    val totalDurationMillis = (currentMillis - effectiveAnniversary).coerceAtLeast(0)
     val daysTogether = TimeUnit.MILLISECONDS.toDays(totalDurationMillis)
     val hoursRemainder = TimeUnit.MILLISECONDS.toHours(totalDurationMillis) % 24
     val minutesRemainder = TimeUnit.MILLISECONDS.toMinutes(totalDurationMillis) % 60
@@ -248,7 +250,7 @@ fun LoveTimeView(
                                         color = TextSecondary
                                     )
                                     Text(
-                                        text = dateFormat.format(Date(coupleSpace.anniversaryDate)),
+                                        text = if (anniversaryKnown) dateFormat.format(Date(coupleSpace.anniversaryDate)) else "Date à définir",
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = VibrantCyan
@@ -269,6 +271,38 @@ fun LoveTimeView(
         }
 
         // Milestones & Steps of Love
+        // Compteur épinglé dans la barre de notification (en direct, même application fermée)
+        item {
+            var pinned by remember { mutableStateOf(com.example.mikayala.util.LoveTimeNotifier.isEnabled(context)) }
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MatteCardDark,
+                border = BorderStroke(0.5.dp, BorderSubtleWhite),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Épingler dans la barre de notification", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
+                        Text(
+                            if (anniversaryKnown) "Jours + heures, minutes, secondes en direct" else "Choisis d'abord la date de début",
+                            fontSize = 12.sp, color = TextSecondary
+                        )
+                    }
+                    Switch(
+                        checked = pinned,
+                        enabled = anniversaryKnown,
+                        onCheckedChange = { on ->
+                            pinned = on
+                            com.example.mikayala.util.LoveTimeNotifier.setEnabled(context, on)
+                        }
+                    )
+                }
+            }
+        }
+
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -406,7 +440,7 @@ fun LoveTimeView(
         var tempPartner1 by remember { mutableStateOf(coupleSpace.partner1Name) }
         var tempPartner2 by remember { mutableStateOf(coupleSpace.partner2Name) }
         var tempQuote by remember { mutableStateOf(coupleSpace.loveQuote) }
-        var tempDateMillis by remember { mutableLongStateOf(coupleSpace.anniversaryDate) }
+        var tempDateMillis by remember { mutableLongStateOf(coupleSpace.anniversaryDate.takeIf { it > 0L } ?: System.currentTimeMillis()) }
 
         Dialog(onDismissRequest = { showEditSettingsDialog = false }) {
             Surface(

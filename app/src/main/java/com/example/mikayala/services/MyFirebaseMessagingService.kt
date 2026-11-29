@@ -337,7 +337,26 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
             if (type in CallEventGate.TERMINAL_CALL_TYPES) {
                 CallEventGate.shared.markCallTerminated(callIdForEvent)
                 NotificationHelper.dismissIncomingCallNotification(applicationContext)
+                // L'appelant a raccroché sans qu'on décroche : c'est un APPEL MANQUÉ (avant : la
+                // sonnerie disparaissait simplement, sans aucune trace).
+                if (type == "call_cancelled" && !currentUid.isNullOrEmpty() &&
+                    com.example.mikayala.util.NotificationPrefs.isTypeEnabled(applicationContext, "missed_call") &&
+                    com.example.mikayala.util.MissedCallTracker.markNotified(applicationContext, callIdForEvent)
+                ) {
+                    NotificationHelper.createNotificationChannels(applicationContext)
+                    val privacy = com.example.mikayala.util.NotificationPrefs.privacyMode(applicationContext)
+                    NotificationHelper.showMissedCallNotification(
+                        context = applicationContext,
+                        callerName = resolveCallerName(privacy, data["callerName"] ?: "Mon Amour"),
+                        isVideo = data["callType"] == "video",
+                        callId = callIdForEvent
+                    )
+                }
                 if (type != "call_declined") return
+            }
+            if (type == "call" && com.example.mikayala.util.MissedCallTracker.wasHandled(applicationContext, callIdForEvent)) {
+                Log.d("FCM_MSG", "Appel déjà refusé/décroché ici : sonnerie ignorée")
+                return
             }
             if (type == "call" && !CallEventGate.shared.shouldRing(callIdForEvent)) {
                 Log.d("FCM_MSG", "Appel déjà terminé : sonnerie ignorée")
@@ -422,13 +441,17 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
                             context = applicationContext,
                             senderName = displayedTitle,
                             messageText = displayedText,
-                            messageId = messageId
+                            messageId = messageId,
+                            coupleId = coupleId
                         )
                     }
 
-                    // Signaler la délivrance sur le serveur sans bloquer
+                    // Accusé « reçu » (deux traits gris) envoyé AVANT de rendre la main : avant, il partait
+                    // dans une tâche de fond qu'Android tuait souvent avec le service quand l'app était
+                    // fermée, d'où les deux traits qui n'apparaissaient « que parfois ».
                     if (coupleId.isNotEmpty()) {
-                        CoroutineScope(Dispatchers.IO).launch {
+                        kotlinx.coroutines.runBlocking(Dispatchers.IO) {
+                          kotlinx.coroutines.withTimeoutOrNull(8_000L) {
                             try {
                                 if (useFirebase) {
                                     if (!data["messageId"].isNullOrBlank()) {
@@ -444,6 +467,7 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
                             } catch (e: Exception) {
                                 Log.w("FCM_MSG", "Échec confirmation message délivré: ${e.message}")
                             }
+                          }
                         }
                     }
                 }
