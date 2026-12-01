@@ -132,7 +132,7 @@ fun InAppCameraCaptureDialog(
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        text = "Pour prendre des photos et vidéos dans Mikayala, veuillez autoriser l'accès à la caméra.",
+                        text = "Pour prendre des photos et vidéos dans Mikayla, veuillez autoriser l'accès à la caméra.",
                         color = Color.LightGray,
                         fontSize = 13.sp,
                         textAlign = androidx.compose.ui.text.style.TextAlign.Center

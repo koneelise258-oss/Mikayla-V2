@@ -188,7 +188,7 @@ fun MessageOptionBottomSheet(
                 if (message.content.isNotBlank()) {
                     QuickAction(Icons.Rounded.ContentCopy, "Copier", Modifier.weight(1f)) {
                         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        clipboard.setPrimaryClip(ClipData.newPlainText("Mikayala Message", message.content))
+                        clipboard.setPrimaryClip(ClipData.newPlainText("Mikayla Message", message.content))
                         Toast.makeText(context, "Texte copié", Toast.LENGTH_SHORT).show()
                         onDismiss()
                     }
@@ -227,7 +227,7 @@ fun MessageOptionBottomSheet(
                         try {
                             val shareIntent = Intent(Intent.ACTION_SEND).apply {
                                 type = "text/plain"
-                                putExtra(Intent.EXTRA_SUBJECT, "Mikayala")
+                                putExtra(Intent.EXTRA_SUBJECT, "Mikayla")
                                 putExtra(Intent.EXTRA_TEXT, message.content)
                             }
                             context.startActivity(Intent.createChooser(shareIntent, "Partager"))

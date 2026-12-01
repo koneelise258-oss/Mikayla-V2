@@ -321,7 +321,7 @@ object NotificationHelper {
 
     // --- 3. RAPPEL DU CYCLE MENSTRUEL / PÉRIODE ---
     /** Texte neutre imposé : aucune donnée de cycle (phase, dates, symptômes, surnom) n'est affichée. */
-    const val CYCLE_NEUTRAL_TITLE = "Mikayala"
+    const val CYCLE_NEUTRAL_TITLE = "Mikayla"
     const val CYCLE_NEUTRAL_TEXT = "Vous avez une nouvelle notification"
 
     fun showCycleReminderNotification(context: Context) {

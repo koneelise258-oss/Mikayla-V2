@@ -34,7 +34,7 @@ class CycleAndCalendarReceiver : BroadcastReceiver() {
                 )
             }
             else -> {
-                val title = intent.getStringExtra("TITLE") ?: "Rappel Mikayala"
+                val title = intent.getStringExtra("TITLE") ?: "Rappel Mikayla"
                 val message = intent.getStringExtra("MESSAGE") ?: "C'est l'heure de votre activité !"
                 NotificationHelper.showAnniversaryNotification(context, "$title : $message")
             }

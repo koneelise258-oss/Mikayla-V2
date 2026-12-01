@@ -168,7 +168,7 @@ class MainActivity : FragmentActivity() {
                                 ) {
                                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                         Text(
-                                            "Désolé, Mikayala n'a pas pu démarrer ⚠️",
+                                            "Désolé, Mikayla n'a pas pu démarrer ⚠️",
                                             color = Color.White,
                                             fontSize = 20.sp,
                                             textAlign = TextAlign.Center,

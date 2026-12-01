@@ -889,9 +889,9 @@ private fun QuizGameSection(
                     // Partner's Answer
                     Spacer(modifier = Modifier.height(6.dp))
                     if (quiz.answerPartner != null) {
-                        Text(text = "Réponse de Mikayala : « ${quiz.answerPartner} »", fontSize = 12.sp, color = AccentRose)
+                        Text(text = "Réponse de Mikayla : « ${quiz.answerPartner} »", fontSize = 12.sp, color = AccentRose)
                     } else {
-                        Text(text = "Mikayala n'a pas encore répondu 🔒", fontSize = 11.sp, color = TextMuted)
+                        Text(text = "Mikayla n'a pas encore répondu 🔒", fontSize = 11.sp, color = TextMuted)
                     }
                 }
             }

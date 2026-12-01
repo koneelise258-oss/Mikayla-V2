@@ -209,7 +209,7 @@ fun OnboardingScreen(
                 }
 
                 Text(
-                    text = "Mikayala",
+                    text = "Mikayla",
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
                     color = TextPrimary
@@ -454,7 +454,7 @@ fun LandingView(
         // Logo statique (ancienne animation « pulsation » et halo lumineux retirés)
         Image(
             painter = painterResource(id = R.drawable.ic_mikayala_logo),
-            contentDescription = "Mikayala",
+            contentDescription = "Mikayla",
             modifier = Modifier
                 .size(88.dp)
                 .clip(RoundedCornerShape(24.dp))
@@ -723,7 +723,7 @@ fun CreateSpaceView(
                     .fillMaxWidth()
                     .clickable {
                         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        clipboard.setPrimaryClip(ClipData.newPlainText("Code Mikayala", generatedCode))
+                        clipboard.setPrimaryClip(ClipData.newPlainText("Code Mikayla", generatedCode))
                         Toast.makeText(context, "Code copié : $generatedCode", Toast.LENGTH_SHORT).show()
                     }
             ) {

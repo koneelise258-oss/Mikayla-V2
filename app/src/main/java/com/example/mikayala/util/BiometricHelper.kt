@@ -92,7 +92,7 @@ object BiometricHelper {
             })
 
             val info = BiometricPrompt.PromptInfo.Builder()
-                .setTitle("Espace Sécurisé Mikayala 🔒")
+                .setTitle("Espace Sécurisé Mikayla 🔒")
                 .setSubtitle("Déverrouillage Biométrique")
                 .setDescription("Scannez votre empreinte digitale pour accéder à votre espace de couple.")
                 .setNegativeButtonText("Utiliser le code PIN 🔢")

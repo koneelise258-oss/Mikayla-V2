@@ -251,7 +251,7 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
             return when (privacyMode) {
                 "weather_camouflage" -> "Service Météo"
                 "system_camouflage" -> "Système"
-                "discreet" -> "Mikayala"
+                "discreet" -> "Mikayla"
                 else -> rawCaller.ifBlank { "Mon Amour" }
             }
         }
@@ -275,7 +275,7 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
             return when (privacyMode) {
                 "weather_camouflage" -> Pair("Météo ☀️", "Ciel dégagé • 21°C")
                 "system_camouflage" -> Pair("Système ⚙️", "Mise à jour système prête")
-                "discreet" -> Pair("Mikayala 🔒", "Nouveau message")
+                "discreet" -> Pair("Mikayla 🔒", "Nouveau message")
                 else -> Pair(rawSender.ifBlank { "Mon Amour" }, formattedText)
             }
         }
@@ -568,7 +568,7 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
 
         // 2. Traitement d'un éventuel bloc notification simple si présent
         remoteMessage.notification?.let {
-            val title = it.title ?: "Mikayala"
+            val title = it.title ?: "Mikayla"
             val body = it.body ?: ""
             Log.d("FCM_NOTIFICATION", "Titre: $title | Corps: $body")
         }

@@ -19,6 +19,8 @@ object MikayalaMediaStorage {
     /**
      * Obtenir ou créer le dossier dédié pour les fichiers Médias (Style WhatsApp com.example.mikayala)
      */
+    // Dossiers internes : nom historique « Mikayala » conservé pour retrouver les vocaux et médias déjà
+    // enregistrés sur le téléphone (seul le dossier visible dans la galerie s'appelle « Mikayla »).
     fun getDedicatedMediaFolder(context: Context, subFolder: String): File {
         val baseDir = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             // Android 10+ standard dedicated media path: Android/media/com.example.mikayala/Mikayala/
@@ -101,7 +103,7 @@ object MikayalaMediaStorage {
                 val values = ContentValues().apply {
                     put(MediaStore.Images.Media.DISPLAY_NAME, destFile.name)
                     put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
-                    put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Mikayala")
+                    put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Mikayla")
                 }
                 context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)?.let { uri ->
                     context.contentResolver.openOutputStream(uri)?.use { os ->

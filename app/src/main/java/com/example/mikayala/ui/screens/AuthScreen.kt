@@ -92,7 +92,7 @@ fun AuthScreen(
             ) {
                 Image(
                     painter = painterResource(id = R.drawable.ic_mikayala_logo),
-                    contentDescription = "Mikayala",
+                    contentDescription = "Mikayla",
                     modifier = Modifier
                         .fillMaxSize()
                         .clip(RoundedCornerShape(22.dp))
@@ -102,7 +102,7 @@ fun AuthScreen(
             Spacer(modifier = Modifier.height(20.dp))
 
             Text(
-                text = "Mikayala",
+                text = "Mikayla",
                 fontSize = 32.sp,
                 fontWeight = FontWeight.ExtraBold,
                 color = palette.textPrimary

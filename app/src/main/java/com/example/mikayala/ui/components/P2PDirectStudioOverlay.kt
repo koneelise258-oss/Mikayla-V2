@@ -183,7 +183,7 @@ fun P2PDirectStudioOverlay(
 
                         if (isConnectedP2P) {
                             Text(
-                                text = "Lié en direct à Mikayala ❤️",
+                                text = "Lié en direct à Mikayla ❤️",
                                 fontSize = 16.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = TextPrimary
@@ -195,7 +195,7 @@ fun P2PDirectStudioOverlay(
                             )
                         } else {
                             Text(
-                                text = "Recherche du signal de Mikayala...",
+                                text = "Recherche du signal de Mikayla...",
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = TextPrimary

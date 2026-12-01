@@ -293,7 +293,7 @@ data class FirebasePushRequest(
     val senderId: String = "",
     val recipientId: String = "",
     val type: String = "chat_message",
-    val title: String = "Mikayala",
+    val title: String = "Mikayla",
     val body: String = "",
     val dataJson: String = "{}",
     val hidePreview: Boolean = false,

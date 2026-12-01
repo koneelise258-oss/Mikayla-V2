@@ -58,7 +58,7 @@ fun SplashScreen(
     ) {
         Image(
             painter = painterResource(id = R.drawable.ic_mikayala_logo),
-            contentDescription = "Mikayala",
+            contentDescription = "Mikayla",
             modifier = Modifier
                 .align(Alignment.Center)
                 .size(104.dp)
@@ -80,7 +80,7 @@ fun SplashScreen(
             verticalArrangement = Arrangement.Bottom
         ) {
             Text(
-                text = "Mikayala",
+                text = "Mikayla",
                 fontSize = 22.sp,
                 fontFamily = com.example.mikayala.theme.Poppins,
                 fontWeight = FontWeight.SemiBold,

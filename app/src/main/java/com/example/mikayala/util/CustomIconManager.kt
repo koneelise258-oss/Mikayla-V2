@@ -141,7 +141,7 @@ object CustomIconManager {
                 .addCategory(Intent.CATEGORY_LAUNCHER)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
             val info = ShortcutInfoCompat.Builder(context, SHORTCUT_ID)
-                .setShortLabel("Mikayala")
+                .setShortLabel("Mikayla")
                 .setIcon(IconCompat.createWithBitmap(bitmap))
                 .setIntent(launch)
                 .build()

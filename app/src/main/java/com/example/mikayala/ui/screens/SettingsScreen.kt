@@ -505,7 +505,7 @@ fun SettingsScreen(
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(text = "Ma propre image", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
                     Text(
-                        text = "Android n'autorise aucune appli à mettre une photo comme icône principale. Mikayala ajoute donc une icône avec votre photo sur l'écran d'accueil : elle ouvre l'appli, et sa photo peut être changée à tout moment. Vos anciennes images restent ici.",
+                        text = "Android n'autorise aucune appli à mettre une photo comme icône principale. Mikayla ajoute donc une icône avec votre photo sur l'écran d'accueil : elle ouvre l'appli, et sa photo peut être changée à tout moment. Vos anciennes images restent ici.",
                         fontSize = 12.sp, color = TextSecondary
                     )
                     Spacer(modifier = Modifier.height(10.dp))
@@ -871,7 +871,7 @@ fun SettingsScreen(
                 Column {
                     listOf(
                         Triple("romantic", "Nom et aperçu", "Affiche le prénom de l'expéditeur et le début du message"),
-                        Triple("discreet", "Discret", "Affiche « Mikayala » et « Nouveau message »"),
+                        Triple("discreet", "Discret", "Affiche « Mikayla » et « Nouveau message »"),
                         Triple("weather_camouflage", "Camouflage météo", "Affiche une fausse notification météo"),
                         Triple("system_camouflage", "Camouflage système", "Affiche « Mise à jour système prête »")
                     ).forEach { (id, title, desc) ->
@@ -976,7 +976,7 @@ fun SettingsScreen(
             item {
                 Column {
                     NotificationCategorySwitch(com.example.mikayala.util.NotificationPrefs.Category.CALLS)
-                    SettingsCategoryRow(Icons.Rounded.Mic, VibrantCyan, "Autorisations micro et caméra", "Ouvre les autorisations de Mikayala dans Android") {
+                    SettingsCategoryRow(Icons.Rounded.Mic, VibrantCyan, "Autorisations micro et caméra", "Ouvre les autorisations de Mikayla dans Android") {
                         openAppDetailsSettings(context)
                     }
                 }
@@ -1890,16 +1890,16 @@ private fun BackgroundDeliveryCard(context: Context) {
     val brand = android.os.Build.MANUFACTURER.lowercase()
     val brandTip = when {
         brand.contains("infinix") || brand.contains("tecno") || brand.contains("itel") ->
-            "Sur ce téléphone, ouvrez aussi l'appli « Phone Master » (ou Gestionnaire) → Démarrage auto → activez Mikayala, et retirez Mikayala du nettoyage automatique."
+            "Sur ce téléphone, ouvrez aussi l'appli « Phone Master » (ou Gestionnaire) → Démarrage auto → activez Mikayla, et retirez Mikayla du nettoyage automatique."
         brand.contains("xiaomi") || brand.contains("redmi") || brand.contains("poco") ->
-            "Sur ce téléphone, activez aussi « Démarrage automatique » pour Mikayala dans Paramètres → Applis."
+            "Sur ce téléphone, activez aussi « Démarrage automatique » pour Mikayla dans Paramètres → Applis."
         brand.contains("samsung") ->
-            "Sur ce téléphone, vérifiez aussi que Mikayala n'est pas dans « Applis en veille » (Paramètres → Batterie)."
+            "Sur ce téléphone, vérifiez aussi que Mikayla n'est pas dans « Applis en veille » (Paramètres → Batterie)."
         brand.contains("huawei") || brand.contains("honor") ->
-            "Sur ce téléphone, passez Mikayala en « Gestion manuelle » dans Paramètres → Batterie → Lancement d'applis, et activez tout."
+            "Sur ce téléphone, passez Mikayla en « Gestion manuelle » dans Paramètres → Batterie → Lancement d'applis, et activez tout."
         brand.contains("oppo") || brand.contains("realme") || brand.contains("vivo") || brand.contains("oneplus") ->
-            "Sur ce téléphone, autorisez aussi « Démarrage automatique » et « Activité en arrière-plan » pour Mikayala."
-        else -> "Si un nettoyeur ou un économiseur est installé, excluez-en Mikayala."
+            "Sur ce téléphone, autorisez aussi « Démarrage automatique » et « Activité en arrière-plan » pour Mikayla."
+        else -> "Si un nettoyeur ou un économiseur est installé, excluez-en Mikayla."
     }
     Surface(
         shape = RoundedCornerShape(14.dp),
@@ -1913,7 +1913,7 @@ private fun BackgroundDeliveryCard(context: Context) {
                 fontSize = 15.sp
             )
             Text(
-                if (unrestricted) "Android laisse Mikayala recevoir les messages en arrière-plan. $brandTip"
+                if (unrestricted) "Android laisse Mikayla recevoir les messages en arrière-plan. $brandTip"
                 else "L'économiseur de batterie peut bloquer les notifications et les doubles coches quand l'appli est fermée. Touchez ci-dessous puis choisissez « Autoriser ». $brandTip",
                 color = TextSecondary,
                 fontSize = 12.sp
@@ -1983,7 +1983,7 @@ private fun RecoveryCodeCard(repository: com.example.mikayala.data.repository.Mi
                         color = AccentGold, fontWeight = FontWeight.SemiBold, fontSize = 13.sp,
                         modifier = Modifier.clickable {
                             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                            cm.setPrimaryClip(android.content.ClipData.newPlainText("Code Mikayala", shown))
+                            cm.setPrimaryClip(android.content.ClipData.newPlainText("Code Mikayla", shown))
                             Toast.makeText(context, "Code copié", Toast.LENGTH_SHORT).show()
                         }.padding(end = 18.dp, top = 4.dp, bottom = 4.dp)
                     )
@@ -1993,7 +1993,7 @@ private fun RecoveryCodeCard(repository: com.example.mikayala.data.repository.Mi
                         modifier = Modifier.clickable {
                             val send = android.content.Intent(android.content.Intent.ACTION_SEND)
                                 .setType("text/plain")
-                                .putExtra(android.content.Intent.EXTRA_TEXT, "Mon code de récupération Mikayala : $shown")
+                                .putExtra(android.content.Intent.EXTRA_TEXT, "Mon code de récupération Mikayla : $shown")
                             context.startActivity(android.content.Intent.createChooser(send, "Garder le code").addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
                         }.padding(vertical = 4.dp)
                     )

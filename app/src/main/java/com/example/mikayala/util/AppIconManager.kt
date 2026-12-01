@@ -89,7 +89,7 @@ object AppIconManager {
      * l'écran d'accueil (l'app reste dans la liste des applications).
      * Retourne false si le lanceur ne gère pas les raccourcis épinglés.
      */
-    fun pinCustomShortcut(context: Context, imageUri: android.net.Uri, label: String = "Mikayala"): Boolean {
+    fun pinCustomShortcut(context: Context, imageUri: android.net.Uri, label: String = "Mikayla"): Boolean {
         return try {
             if (!androidx.core.content.pm.ShortcutManagerCompat.isRequestPinShortcutSupported(context)) return false
             val src = context.contentResolver.openInputStream(imageUri)?.use {

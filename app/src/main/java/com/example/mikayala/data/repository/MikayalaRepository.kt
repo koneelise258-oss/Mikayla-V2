@@ -88,7 +88,7 @@ class MikayalaRepository(private val context: Context) {
                         memberUids = memberUids,
                         recipientId = partnerId,
                         type = type,
-                        title = "Mikayala",
+                        title = "Mikayla",
                         body = previewText,
                         extraData = mapOf(
                             "messageId" to messageId,
@@ -102,7 +102,7 @@ class MikayalaRepository(private val context: Context) {
                         coupleId = couple.id,
                         recipientId = partnerId,
                         type = type,
-                        title = "Mikayala",
+                        title = "Mikayla",
                         body = previewText,
                         extraData = mapOf(
                             "messageId" to messageId,
@@ -127,7 +127,7 @@ class MikayalaRepository(private val context: Context) {
         memberUids: List<String>,
         recipientId: String,
         type: String,
-        title: String = "Mikayala",
+        title: String = "Mikayla",
         body: String = "",
         extraData: Map<String, String> = emptyMap(),
         hidePreview: Boolean = false
@@ -3005,7 +3005,7 @@ class MikayalaRepository(private val context: Context) {
                         memberUids = members,
                         recipientId = partnerId,
                         type = "game_turn",
-                        title = "Mikayala",
+                        title = "Mikayla",
                         body = "À toi de jouer",
                         extraData = mapOf(
                             "partnerName" to _userSettings.value.displayName.ifBlank { "Mon Amour" },
@@ -3029,7 +3029,7 @@ class MikayalaRepository(private val context: Context) {
                 coupleId = couple.id,
                 recipientId = partnerId,
                 type = "game_turn",
-                title = "Mikayala",
+                title = "Mikayla",
                 body = "À toi de jouer",
                 extraData = mapOf("partnerName" to _userSettings.value.displayName.ifBlank { "Mon Amour" }, "gameTitle" to gameTitle, "messageId" to "$messageId:$newState"),
                 hidePreview = false
@@ -3856,7 +3856,7 @@ class MikayalaRepository(private val context: Context) {
                 memberUids = members,
                 recipientId = partnerId,
                 type = "love_bomb",
-                title = "Mikayala",
+                title = "Mikayla",
                 body = "$myName pense à vous 💓",
                 extraData = mapOf("partnerName" to myName, "kissCount" to "1"),
                 hidePreview = false
@@ -3866,7 +3866,7 @@ class MikayalaRepository(private val context: Context) {
             coupleId = couple.id,
             recipientId = partnerId,
             type = "love_bomb",
-            title = "Mikayala",
+            title = "Mikayla",
             body = "$myName pense à vous 💓",
             extraData = mapOf("partnerName" to myName, "kissCount" to "1"),
             hidePreview = false
@@ -5473,7 +5473,7 @@ class MikayalaRepository(private val context: Context) {
                         memberUids = members,
                         recipientId = partnerId,
                         type = "call_cancelled",
-                        title = "Mikayala",
+                        title = "Mikayla",
                         body = "",
                         extraData = mapOf(
                             "callId" to callId,
@@ -5493,7 +5493,7 @@ class MikayalaRepository(private val context: Context) {
                 coupleId = couple.id,
                 recipientId = partnerId,
                 type = "call_cancelled",
-                title = "Mikayala",
+                title = "Mikayla",
                 body = "",
                 extraData = mapOf(
                     "callId" to callId,
@@ -5530,7 +5530,7 @@ class MikayalaRepository(private val context: Context) {
                             memberUids = members,
                             recipientId = partnerId,
                             type = "call",
-                            title = "Mikayala",
+                            title = "Mikayla",
                             body = if (isVideo) "📹 Appel Vidéo Entrant" else "📞 Appel Vocal Entrant",
                             extraData = mapOf(
                                 "callerName" to myName,
@@ -5558,7 +5558,7 @@ class MikayalaRepository(private val context: Context) {
                         coupleId = coupleId,
                         recipientId = partnerId,
                         type = "call",
-                        title = "Mikayala",
+                        title = "Mikayla",
                         body = if (isVideo) "📹 Appel Vidéo Entrant" else "📞 Appel Vocal Entrant",
                         extraData = mapOf(
                             "callerName" to myName,
@@ -5651,7 +5651,7 @@ class MikayalaRepository(private val context: Context) {
                             memberUids = members,
                             recipientId = partnerId,
                             type = "call_declined",
-                            title = "Mikayala",
+                            title = "Mikayla",
                             body = "Appel refusé par $myName",
                             extraData = mapOf(
                                 "callerName" to myName,
@@ -5682,7 +5682,7 @@ class MikayalaRepository(private val context: Context) {
                         coupleId = couple.id,
                         recipientId = partnerId,
                         type = "call_declined",
-                        title = "Mikayala",
+                        title = "Mikayla",
                         body = "Appel refusé par $myName",
                         extraData = mapOf(
                             "callerName" to myName,

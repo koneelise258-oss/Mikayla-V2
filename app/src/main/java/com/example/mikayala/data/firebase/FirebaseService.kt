@@ -400,7 +400,7 @@ class FirebaseService private constructor(appContext: Context) {
         memberUids: List<String>,
         recipientId: String,
         type: String,
-        title: String = "Mikayala",
+        title: String = "Mikayla",
         body: String = "",
         extraData: Map<String, String> = emptyMap(),
         hidePreview: Boolean = false

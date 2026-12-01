@@ -486,7 +486,7 @@ fun LoveTimeView(
                     OutlinedTextField(
                         value = tempPartner2,
                         onValueChange = { tempPartner2 = it },
-                        label = { Text("Nom / Surnom de Mikayala") },
+                        label = { Text("Nom / Surnom de Mikayla") },
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = AccentRose,
                             unfocusedBorderColor = BorderSubtleWhite,
