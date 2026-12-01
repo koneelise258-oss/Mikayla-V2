@@ -991,51 +991,63 @@ fun ChatScreen(
 
                             val isSelected = message.id in selectedMessageIds
 
-                            if (message.type == "call_event" && !message.isDeletedForEveryone) {
-                                CallEventRow(
-                                    content = message.content,
-                                    isMine = repository.isMessageFromMe(message),
-                                    timeFormatted = timeFormat.format(Date(message.createdAt)),
-                                    modifier = Modifier.longPressFirst {
-                                        if (selectedMessageIds.isEmpty()) selectedMessageForOptions = message
-                                    }
+                            // Apparition / suppression / déplacement des messages en douceur
+                            Box(
+                                modifier = Modifier.fillMaxWidth().animateItem(
+                                    fadeInSpec = androidx.compose.animation.core.tween(220),
+                                    placementSpec = androidx.compose.animation.core.spring(
+                                        dampingRatio = 0.85f,
+                                        stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow
+                                    ),
+                                    fadeOutSpec = androidx.compose.animation.core.tween(160)
                                 )
-                            } else MessageBubble(
-                                message = message,
-                                repository = repository,
-                                currentUserId = myUserId,
-                                timeFormatted = timeFormat.format(Date(message.createdAt)),
-                                userSettings = userSettings,
-                                searchHighlightQuery = if (searchMode == "search") searchQuery else "",
-                                isHighlighted = highlightedMessageId == message.id,
-                                isGroupedWithPrev = isGroupedWithPrev,
-                                isSelected = isSelected,
-                                isMultiSelectActive = selectedMessageIds.isNotEmpty(),
-                                onJumpToMessage = jumpToMessageById,
-                                onToggleSelect = {
-                                    selectedMessageIds = if (isSelected) {
-                                        selectedMessageIds - message.id
-                                    } else {
-                                        selectedMessageIds + message.id
-                                    }
-                                },
-                                onLongPress = {
-                                    if (selectedMessageIds.isEmpty()) {
-                                        selectedMessageForOptions = message
-                                    } else {
+                            ) {
+                                if (message.type == "call_event" && !message.isDeletedForEveryone) {
+                                    CallEventRow(
+                                        content = message.content,
+                                        isMine = repository.isMessageFromMe(message),
+                                        timeFormatted = timeFormat.format(Date(message.createdAt)),
+                                        modifier = Modifier.longPressFirst {
+                                            if (selectedMessageIds.isEmpty()) selectedMessageForOptions = message
+                                        }
+                                    )
+                                } else MessageBubble(
+                                    message = message,
+                                    repository = repository,
+                                    currentUserId = myUserId,
+                                    timeFormatted = timeFormat.format(Date(message.createdAt)),
+                                    userSettings = userSettings,
+                                    searchHighlightQuery = if (searchMode == "search") searchQuery else "",
+                                    isHighlighted = highlightedMessageId == message.id,
+                                    isGroupedWithPrev = isGroupedWithPrev,
+                                    isSelected = isSelected,
+                                    isMultiSelectActive = selectedMessageIds.isNotEmpty(),
+                                    onJumpToMessage = jumpToMessageById,
+                                    onToggleSelect = {
                                         selectedMessageIds = if (isSelected) {
                                             selectedMessageIds - message.id
                                         } else {
                                             selectedMessageIds + message.id
                                         }
+                                    },
+                                    onLongPress = {
+                                        if (selectedMessageIds.isEmpty()) {
+                                            selectedMessageForOptions = message
+                                        } else {
+                                            selectedMessageIds = if (isSelected) {
+                                                selectedMessageIds - message.id
+                                            } else {
+                                                selectedMessageIds + message.id
+                                            }
+                                        }
+                                    },
+                                    onReply = { replyToMessage = message },
+                                    onToggleReaction = { emoji -> repository.toggleReaction(message.id, emoji) },
+                                    onViewOnceClicked = {
+                                        repository.markViewOnceAsViewed(message.id)
                                     }
-                                },
-                                onReply = { replyToMessage = message },
-                                onToggleReaction = { emoji -> repository.toggleReaction(message.id, emoji) },
-                                onViewOnceClicked = {
-                                    repository.markViewOnceAsViewed(message.id)
-                                }
-                            )
+                                )
+                            }
                         }
 
                         // Partner presence indicators in chat

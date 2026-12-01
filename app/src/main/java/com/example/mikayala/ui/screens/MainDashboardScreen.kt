@@ -146,6 +146,7 @@ fun MainDashboardScreen(
         val isOpenChat = extras.getBoolean("OPEN_CHAT", false)
         val isOpenGames = extras.getBoolean("OPEN_GAMES", false)
         val isOpenNotes = extras.getBoolean("OPEN_NOTES", false)
+        val isOpenCallsTab = extras.getBoolean("OPEN_CALLS_TAB", false)
         val isVideo = extras.getBoolean("IS_VIDEO", false)
 
         if (isOpenCall) {
@@ -176,6 +177,8 @@ fun MainDashboardScreen(
             selectedTab = 0
         } else if (isOpenGames || isOpenNotes) {
             selectedTab = 2
+        } else if (isOpenCallsTab) {
+            selectedTab = 1
         }
         onClearIntentExtras()
     }

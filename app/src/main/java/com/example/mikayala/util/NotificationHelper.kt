@@ -258,11 +258,10 @@ object NotificationHelper {
     }
 
     fun showMissedCallNotification(context: Context, callerName: String, isVideo: Boolean, callId: String = "") {
+        // Appel terminé : ouvre l'historique des appels (avant, l'écran d'appel entrant s'ouvrait pour rien)
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            putExtra("OPEN_CALL", true)
-            putExtra(com.example.mikayala.util.IntentGuard.EXTRA, com.example.mikayala.util.IntentGuard.token(context))
-            if (callId.isNotBlank()) putExtra("CALL_ID", callId)
+            putExtra("OPEN_CALLS_TAB", true)
         }
         val pendingIntent = PendingIntent.getActivity(
             context, 3, intent,
