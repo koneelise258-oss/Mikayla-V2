@@ -211,14 +211,40 @@ fun CallsScreen(
 
         Spacer(modifier = Modifier.height(16.dp))
 
-        Text(
-            text = "RÉCENTS",
-            fontSize = 11.sp,
-            fontWeight = FontWeight.SemiBold,
-            letterSpacing = 0.8.sp,
-            color = palette.textMuted,
-            modifier = Modifier.padding(horizontal = 4.dp)
-        )
+        var confirmClear by remember { mutableStateOf(false) }
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "RÉCENTS",
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 0.8.sp,
+                color = palette.textMuted,
+                modifier = Modifier.weight(1f)
+            )
+            if (callLogs.isNotEmpty()) {
+                Text(
+                    text = "Effacer",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.accent,
+                    modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { confirmClear = true }.padding(horizontal = 6.dp, vertical = 2.dp)
+                )
+            }
+        }
+        if (confirmClear) {
+            AlertDialog(
+                onDismissRequest = { confirmClear = false },
+                title = { Text("Effacer l'historique ?") },
+                text = { Text("La liste des appels sera vidée sur ce téléphone uniquement.") },
+                confirmButton = {
+                    TextButton(onClick = { repository.clearCallLogs(); confirmClear = false }) { Text("Effacer", color = palette.danger) }
+                },
+                dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Annuler") } }
+            )
+        }
 
         Spacer(modifier = Modifier.height(8.dp))
 
@@ -244,7 +270,7 @@ fun CallsScreen(
                 items(filteredLogs, key = { it.id }) { log ->
                     CallLogItem(
                         log = log,
-                        timeFormatted = dateFormat.format(Date(log.timestamp)),
+                        timeFormatted = friendlyCallTime(log.timestamp, dateFormat),
                         onCallBack = { isVideo -> onStartCall(isVideo) }
                     )
                 }
@@ -322,8 +348,11 @@ private fun CallLogItem(
                             log.isMissed -> "Appel manqué • $timeFormatted"
                             log.status == "declined" -> (if (log.isIncoming) "Refusé • " else "Refusé par votre partenaire • ") + timeFormatted
                             log.status == "no_answer" || log.status == "cancelled" -> "Sans réponse • $timeFormatted"
-                            log.status == "ringing" -> "Appel en cours… • $timeFormatted"
-                            log.durationSeconds > 0 -> "${log.durationSeconds / 60} min ${log.durationSeconds % 60} s • $timeFormatted"
+                            log.status == "failed" -> "Connexion impossible • $timeFormatted"
+                            // Un appel resté « en cours » (appli fermée pendant l'appel) n'est plus affiché comme actif
+                            log.status == "ringing" && System.currentTimeMillis() - log.timestamp < 2 * 60_000L -> "Appel en cours… • $timeFormatted"
+                            log.status == "ringing" -> "Sans réponse • $timeFormatted"
+                            log.durationSeconds > 0 -> "${formatCallDuration(log.durationSeconds)} • $timeFormatted"
                             else -> (if (log.isIncoming) "Appel reçu • " else "Appel émis • ") + timeFormatted
                         },
                         fontSize = 12.sp,
@@ -344,5 +373,32 @@ private fun CallLogItem(
                 )
             }
         }
+    }
+}
+
+
+/** « Aujourd'hui, 14:32 », « Hier, 09:10 », sinon « 28 nov., 21:05 ». */
+private fun friendlyCallTime(timestamp: Long, fallback: SimpleDateFormat): String {
+    val cal = Calendar.getInstance().apply { timeInMillis = timestamp }
+    val today = Calendar.getInstance()
+    val hour = SimpleDateFormat("HH:mm", Locale.FRANCE).format(Date(timestamp))
+    val sameYear = cal.get(Calendar.YEAR) == today.get(Calendar.YEAR)
+    val dayDiff = today.get(Calendar.DAY_OF_YEAR) - cal.get(Calendar.DAY_OF_YEAR)
+    return when {
+        sameYear && dayDiff == 0 -> "Aujourd'hui, $hour"
+        sameYear && dayDiff == 1 -> "Hier, $hour"
+        else -> fallback.format(Date(timestamp))
+    }
+}
+
+/** 45 s · 3 min 05 s · 1 h 02 min */
+private fun formatCallDuration(totalSeconds: Int): String {
+    val h = totalSeconds / 3600
+    val m = (totalSeconds % 3600) / 60
+    val s = totalSeconds % 60
+    return when {
+        h > 0 -> "$h h %02d min".format(m)
+        m > 0 -> "$m min %02d s".format(s)
+        else -> "$s s"
     }
 }

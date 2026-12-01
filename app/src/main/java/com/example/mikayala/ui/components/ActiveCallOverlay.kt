@@ -7,6 +7,20 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material.icons.rounded.Sms
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -90,6 +104,8 @@ fun ActiveCallOverlay(
     resolveCallId: suspend () -> String? = { null },
     signaling: CallSignaling? = null,
     onDecline: (callId: String?) -> Unit = {},
+    /** Refuser en envoyant un petit message au partenaire (comme WhatsApp). */
+    onQuickReply: ((String) -> Unit)? = null,
     onEndCall: (durationSeconds: Int, outcome: String, callId: String?) -> Unit
 ) {
     val context = LocalContext.current
@@ -181,6 +197,26 @@ fun ActiveCallOverlay(
         onDispose { call?.disposeUi() }
     }
 
+    // L'écran reste allumé pendant l'appel ; en appel vocal sans haut-parleur, il s'éteint quand le
+    // téléphone est contre l'oreille (capteur de proximité), comme un appel classique.
+    val proximityWakeLock = remember {
+        try {
+            val pm = context.getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager
+            if (pm.isWakeLockLevelSupported(android.os.PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK)) {
+                pm.newWakeLock(android.os.PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK, "mikayla:appel_oreille")
+                    .apply { setReferenceCounted(false) }
+            } else null
+        } catch (_: Exception) { null }
+    }
+    DisposableEffect(Unit) {
+        val window = (context as? android.app.Activity)?.window
+        window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        onDispose {
+            window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            try { if (proximityWakeLock?.isHeld == true) proximityWakeLock.release() } catch (_: Exception) {}
+        }
+    }
+
     val currentCall = call
     val state = currentCall?.state?.collectAsState()?.value
     val remoteVideo = currentCall?.remoteVideo?.collectAsState()?.value
@@ -189,6 +225,16 @@ fun ActiveCallOverlay(
     val speakerOn = currentCall?.speakerOn?.collectAsState()?.value ?: isVideo
     val cameraOn = currentCall?.cameraOn?.collectAsState()?.value ?: isVideo
     val frontCamera = currentCall?.frontCamera?.collectAsState()?.value ?: true
+
+    // Oreille : seulement en vocal, décroché, haut-parleur coupé et écran d'appel affiché en grand
+    val useProximity = !isVideo && accepted && !speakerOn && !minimized &&
+        state != WebRtcCall.State.ENDED && state != WebRtcCall.State.FAILED && call != null
+    LaunchedEffect(useProximity) {
+        try {
+            if (useProximity) { if (proximityWakeLock?.isHeld == false) proximityWakeLock.acquire(3 * 60 * 60 * 1000L) }
+            else if (proximityWakeLock?.isHeld == true) proximityWakeLock.release()
+        } catch (_: Exception) {}
+    }
 
     var seconds by remember { mutableIntStateOf(0) }
     LaunchedEffect(state) {
@@ -245,6 +291,9 @@ fun ActiveCallOverlay(
         )
         return
     }
+    val ringing = (isIncoming && !accepted) || state == WebRtcCall.State.RINGING ||
+        state == WebRtcCall.State.PREPARING || state == null
+    var showQuickReplies by remember { mutableStateOf(false) }
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
@@ -255,6 +304,24 @@ fun ActiveCallOverlay(
         val maxHpx = with(density) { maxHeight.toPx() }
         val egl = currentCall?.eglBase
         val showRemoteVideo = isVideo && remoteVideo != null && egl != null
+        if (!showRemoteVideo) {
+            // Fond doux : photo du partenaire floutée (Android 12+) sous un voile violet → vert
+            if (partnerAvatarUrl.isNotBlank()) {
+                coil.compose.AsyncImage(
+                    model = partnerAvatarUrl,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize().blur(40.dp).alpha(0.55f)
+                )
+            }
+            Box(
+                Modifier.fillMaxSize().background(
+                    Brush.verticalGradient(
+                        listOf(Color(0xE63B1F66), Color(0xF015131A), Color(0xF00E2A1E))
+                    )
+                )
+            )
+        }
         if (showRemoteVideo) {
             VideoRenderer(track = remoteVideo!!, egl = egl!!, mirror = false, overlay = false, modifier = Modifier.fillMaxSize())
         }
@@ -266,9 +333,46 @@ fun ActiveCallOverlay(
                 .padding(top = if (showRemoteVideo) 16.dp else 72.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
+            Text(
+                text = if (isVideo) "Appel vidéo Mikayla" else "Appel vocal Mikayla",
+                fontSize = 13.sp,
+                color = Color.White.copy(alpha = 0.7f),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(Color.White.copy(alpha = 0.10f))
+                    .padding(horizontal = 12.dp, vertical = 4.dp)
+            )
+            Spacer(Modifier.height(if (showRemoteVideo) 8.dp else 28.dp))
             if (!showRemoteVideo) {
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.size(190.dp)) {
+                    if (ringing) {
+                        // Ondes qui s'éloignent pendant la sonnerie
+                        val transition = rememberInfiniteTransition(label = "ondes")
+                        listOf(0, 700, 1400).forEach { startDelay ->
+                            val progress by transition.animateFloat(
+                                initialValue = 0f,
+                                targetValue = 1f,
+                                animationSpec = infiniteRepeatable(
+                                    animation = tween(2100, delayMillis = startDelay, easing = LinearEasing),
+                                    repeatMode = RepeatMode.Restart
+                                ),
+                                label = "onde$startDelay"
+                            )
+                            Box(
+                                Modifier
+                                    .size(124.dp)
+                                    .scale(1f + progress * 0.55f)
+                                    .alpha((1f - progress) * 0.6f)
+                                    .border(2.dp, if (startDelay == 700) Color(0xFF2FB463) else Color(0xFFB9A6E8), CircleShape)
+                            )
+                        }
+                    }
                 Box(
-                    modifier = Modifier.size(120.dp).clip(CircleShape).background(Color(0xFF2D2538)),
+                    modifier = Modifier
+                        .size(124.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF2D2538))
+                        .border(3.dp, Brush.linearGradient(listOf(Color(0xFF9B6BFF), Color(0xFF2FB463))), CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
                     if (partnerAvatarUrl.isNotBlank()) {
@@ -282,11 +386,20 @@ fun ActiveCallOverlay(
                         Icon(Icons.Rounded.Person, contentDescription = null, tint = Color(0xFFB9A6E8), modifier = Modifier.size(60.dp))
                     }
                 }
-                Spacer(Modifier.height(20.dp))
+                }
+                Spacer(Modifier.height(8.dp))
             }
-            Text(partnerName, fontSize = 26.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+            Text(partnerName, fontSize = 28.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
             Spacer(Modifier.height(6.dp))
-            Text(statusText, fontSize = 15.sp, color = Color.White.copy(alpha = 0.75f))
+            Text(
+                statusText,
+                fontSize = 16.sp,
+                color = if (state == WebRtcCall.State.CONNECTED) Color(0xFF7FE3A6) else Color.White.copy(alpha = 0.75f)
+            )
+            if (state == WebRtcCall.State.CONNECTED && !micOn) {
+                Spacer(Modifier.height(6.dp))
+                Text("Votre micro est coupé", fontSize = 13.sp, color = Color(0xFFFFB4B4))
+            }
         }
 
         // Réduire l'appel pour continuer à utiliser l'application
@@ -341,10 +454,47 @@ fun ActiveCallOverlay(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             if (isIncoming && !accepted) {
-                Row(horizontalArrangement = Arrangement.spacedBy(72.dp)) {
+                if (showQuickReplies && onQuickReply != null) {
+                    Column(
+                        modifier = Modifier
+                            .padding(horizontal = 24.dp)
+                            .widthIn(max = 380.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(Color(0xF0221E2A))
+                            .padding(vertical = 6.dp)
+                    ) {
+                        listOf(
+                            "Je ne peux pas répondre, je te rappelle 💜",
+                            "Je suis occupé(e), écris-moi 💬",
+                            "Je te rappelle dans 5 minutes ⏱️",
+                            "Je suis en route 🚗"
+                        ).forEach { text ->
+                            Text(
+                                text,
+                                fontSize = 15.sp,
+                                color = Color.White,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        onQuickReply(text)
+                                        onDecline(callId)
+                                        close(0, "declined")
+                                    }
+                                    .padding(horizontal = 18.dp, vertical = 13.dp)
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(20.dp))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(if (onQuickReply != null) 40.dp else 72.dp), verticalAlignment = Alignment.Top) {
                     RoundCallButton(Icons.Rounded.CallEnd, "Refuser", Color(0xFFE5484D)) {
                         onDecline(callId)
                         close(0, "declined")
+                    }
+                    if (onQuickReply != null) {
+                        RoundCallButton(Icons.Rounded.Sms, "Message", Color.White.copy(alpha = 0.18f)) {
+                            showQuickReplies = !showQuickReplies
+                        }
                     }
                     RoundCallButton(if (isVideo) Icons.Rounded.Videocam else Icons.Rounded.Call, "Décrocher", Color(0xFF2FB463)) {
                         accepted = true
@@ -355,7 +505,7 @@ fun ActiveCallOverlay(
                     SmallCallButton(if (micOn) Icons.Rounded.Mic else Icons.Rounded.MicOff, if (micOn) "Micro" else "Muet", active = !micOn) {
                         currentCall?.toggleMic()
                     }
-                    SmallCallButton(if (speakerOn) Icons.Rounded.VolumeUp else Icons.Rounded.VolumeDown, "Haut-parleur", active = speakerOn) {
+                    SmallCallButton(if (speakerOn) Icons.Rounded.VolumeUp else Icons.Rounded.VolumeDown, if (speakerOn) "Haut-parleur" else "Écouteur", active = speakerOn) {
                         currentCall?.toggleSpeaker()
                     }
                     if (isVideo) {

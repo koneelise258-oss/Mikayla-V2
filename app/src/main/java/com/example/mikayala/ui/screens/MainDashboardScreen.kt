@@ -839,6 +839,7 @@ fun MainDashboardScreen(
                             repository.declineIncomingCall(id.orEmpty())
                         }
                     },
+                    onQuickReply = { text -> repository.sendMessage(content = text, type = "text") },
                     onEndCall = { duration, outcome, id ->
                         // Historique : appel reçu (décroché, refusé ou manqué). L'appel sortant est
                         // complété par endOutgoingCall (historique + bulle dans le chat + appel manqué).
