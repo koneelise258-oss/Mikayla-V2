@@ -556,6 +556,13 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
                 }
                 "love_bomb" -> {
                     val partnerName = data["partnerName"] ?: "Mon Amour"
+                    // « Petit mot » de l'espace couple (même canal que « Pense à moi »)
+                    val noteText = data["noteText"].orEmpty().trim()
+                    if (noteText.isNotEmpty()) {
+                        com.example.mikayala.util.PartnerNotesStore.addReceived(applicationContext, partnerName, noteText)
+                        NotificationHelper.showPartnerNoteNotification(applicationContext, partnerName, noteText)
+                        return
+                    }
                     val kissCount = data["kissCount"]?.toIntOrNull() ?: 100
                     NotificationHelper.showLoveBombNotification(
                         context = applicationContext,

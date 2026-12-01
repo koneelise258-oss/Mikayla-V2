@@ -230,6 +230,7 @@ data class UserSettingsEntity(
     val customWallpaperUri: String = "",
     val wallpaperOpacity: Float = 0.8f,
     val wallpaperBlur: Float = 0.0f,
+    val wallpaperDim: Float = 0.25f, // assombrissement de la photo de fond du chat (0 = aucun)
     val customAppIcon: String = "heart_luxury", // "heart_luxury", "calculator", "notes", "weather", "cyber_cyan", "cherry_blossom", "custom_image"
     val customAppIconUri: String = "",
     val fontFamilyPreference: String = "default", // "default", "serif", "handwritten", "monospace", "cursive"

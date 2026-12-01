@@ -286,7 +286,8 @@ fun SettingsScreen(
                                         modifier = Modifier.fillMaxSize()
                                     )
                                 } else {
-                                    Text(text = myMood, fontSize = 32.sp)
+                                    // Pas encore de photo : silhouette (plus d'emoji à la place de la photo)
+                                    Icon(Icons.Rounded.Person, contentDescription = "Choisir ma photo", tint = AccentRose, modifier = Modifier.size(36.dp))
                                 }
                             }
                             Surface(
@@ -306,25 +307,11 @@ fun SettingsScreen(
                             }
                         }
 
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Text(text = "Humeur d'Amour :", fontSize = 11.sp, color = TextSecondary)
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf("🥰", "❤️", "🔥", "🥺", "🌸", "👑", "😴").forEach { emoji ->
-                                Surface(
-                                    onClick = { myMood = emoji },
-                                    shape = CircleShape,
-                                    color = if (myMood == emoji) AccentRose.copy(alpha = 0.3f) else Color.Transparent,
-                                    border = BorderStroke(1.dp, if (myMood == emoji) AccentRose else BorderSubtleWhite),
-                                    modifier = Modifier.size(34.dp)
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Text(text = emoji, fontSize = 16.sp)
-                                    }
-                                }
-                            }
-                        }
-
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = "Touche ta photo pour la changer : ton/ta partenaire la verra aussi.",
+                            fontSize = 11.sp, color = TextSecondary, textAlign = TextAlign.Center
+                        )
                         Spacer(modifier = Modifier.height(12.dp))
                         OutlinedTextField(
                             value = myName,
@@ -1052,7 +1039,7 @@ fun SettingsScreen(
                                 modifier = Modifier.fillMaxSize()
                             )
                         } else {
-                            Text(text = settings.moodEmoji, fontSize = 28.sp)
+                            Icon(Icons.Rounded.Person, contentDescription = "Ma photo", tint = com.example.mikayala.theme.MikayalaColors.accent, modifier = Modifier.size(32.dp))
                         }
                     }
                     Spacer(modifier = Modifier.width(16.dp))
@@ -1391,12 +1378,19 @@ fun SettingsScreen(
                         valueRange = 0.25f..1f,
                         colors = SliderDefaults.colors(thumbColor = palette.secondary, activeTrackColor = palette.secondary)
                     )
-                    Text("Flou du fond : ${settings.wallpaperBlur.toInt()} dp", fontSize = 13.sp, color = TextSecondary, modifier = Modifier.padding(start = 4.dp, top = 2.dp))
+                    Text("Flou de la photo : ${settings.wallpaperBlur.toInt()}", fontSize = 13.sp, color = TextSecondary, modifier = Modifier.padding(start = 4.dp, top = 2.dp))
                     Slider(
-                        value = settings.wallpaperBlur,
+                        value = settings.wallpaperBlur.coerceIn(0f, 25f),
                         onValueChange = { repository.updateWallpaperControls(settings.wallpaperOpacity, it) },
-                        valueRange = 0f..20f,
+                        valueRange = 0f..25f,
                         colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent)
+                    )
+                    Text("Assombrir la photo : ${(settings.wallpaperDim * 100).toInt()} %", fontSize = 13.sp, color = TextSecondary, modifier = Modifier.padding(start = 4.dp, top = 2.dp))
+                    Slider(
+                        value = settings.wallpaperDim.coerceIn(0f, 0.85f),
+                        onValueChange = { v -> repository.updateUiSettings { it.copy(wallpaperDim = v) } },
+                        valueRange = 0f..0.85f,
+                        colors = SliderDefaults.colors(thumbColor = palette.secondary, activeTrackColor = palette.secondary)
                     )
                 }
             }

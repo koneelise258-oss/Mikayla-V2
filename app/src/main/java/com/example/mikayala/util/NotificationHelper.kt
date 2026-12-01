@@ -706,4 +706,27 @@ object NotificationHelper {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         manager.notify(3005, builder.build())
     }
+
+    /** « Petit mot » du partenaire (espace couple) : une vraie notification, sans message dans le chat. */
+    fun showPartnerNoteNotification(context: Context, partnerName: String, noteText: String) {
+        val intent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra("OPEN_NOTES", true)
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            context, 3006, intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val builder = NotificationCompat.Builder(context, alertChannel(context, CHANNEL_NOTIFS_ID))
+            .also { applyLegacyAlerts(context, it) }
+            .setSmallIcon(R.drawable.ic_stat_mikayala)
+            .setContentTitle("$partnerName 💜")
+            .setContentText(noteText)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(noteText))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        manager.notify(3006 + (System.currentTimeMillis() % 1000).toInt(), builder.build())
+    }
 }

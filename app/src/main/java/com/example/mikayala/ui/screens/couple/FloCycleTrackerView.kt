@@ -81,6 +81,10 @@ fun FloCycleTrackerView(
         verticalArrangement = Arrangement.spacedBy(16.dp),
         contentPadding = PaddingValues(bottom = 36.dp)
     ) {
+        item {
+            // Dire simplement ce qui ne va pas / ce dont on a besoin (notification au partenaire)
+            com.example.mikayala.ui.screens.couple.CycleNotesCard(repository = repository)
+        }
         // Pas encore de dates saisies : aucune prédiction inventée, invitation à renseigner le cycle
         if (!cycleInfo.isConfigured) {
             item {

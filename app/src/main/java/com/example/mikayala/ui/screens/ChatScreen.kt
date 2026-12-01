@@ -478,19 +478,13 @@ fun ChatScreen(
         // Fond personnalisable + motifs WhatsApp / cœurs / feuilles
         val isBlurSupported = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S && userSettings.wallpaperBlur > 0f
         if (userSettings.chatTheme == "custom_image" && userSettings.customWallpaperUri.isNotEmpty()) {
-            val blurModifier = if (isBlurSupported) {
-                Modifier.blur(userSettings.wallpaperBlur.dp)
-            } else {
-                Modifier
-            }
-            coil.compose.AsyncImage(
-                model = userSettings.customWallpaperUri,
-                contentDescription = null,
-                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+            // Flou et assombrissement réglables (menu ⋮ > Fond d'écran), sur tous les téléphones
+            com.example.mikayala.ui.components.ChatWallpaperImage(
+                uri = userSettings.customWallpaperUri,
+                blur = userSettings.wallpaperBlur,
                 alpha = userSettings.wallpaperOpacity,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .then(blurModifier)
+                dim = userSettings.wallpaperDim,
+                modifier = Modifier.fillMaxSize()
             )
         } else {
             val blurModifier = if (isBlurSupported) {

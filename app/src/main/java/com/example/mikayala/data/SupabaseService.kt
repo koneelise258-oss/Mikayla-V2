@@ -1984,6 +1984,45 @@ class SupabaseService(
         return@withContext null
     }
 
+    /** Nom et statut seulement : ne touche JAMAIS à la photo (avant, « Enregistrer » pouvait remettre l'ancienne). */
+    suspend fun updateProfileText(userId: String, displayName: String, bio: String): Boolean = withContext(Dispatchers.IO) {
+        if (!isConfigured() || userId.isEmpty()) return@withContext false
+        val body = JSONObject().apply {
+            displayName.trim().take(50).takeIf { it.isNotEmpty() }?.let { put("display_name", it) }
+            put("bio", bio.trim().take(160))
+        }
+        val res = executePatch("/rest/v1/profiles?id=eq.$userId", body.toString())
+        // « [] » = aucune ligne modifiée (jeton refusé) : ce n'est PAS un succès
+        res != null && res.trim().startsWith("[") && res.trim() != "[]"
+    }
+
+    /**
+     * Enregistre la nouvelle photo dans le profil et VÉRIFIE que le serveur l'a bien prise.
+     * Avant, une réponse vide (aucune ligne modifiée, jeton expiré) passait pour un succès :
+     * la photo était envoyée mais le profil gardait l'ancienne, et le partenaire ne la voyait jamais.
+     */
+    suspend fun updateAvatarPath(userId: String, avatarPath: String, avatarVersion: Int): Boolean = withContext(Dispatchers.IO) {
+        if (!isConfigured() || userId.isEmpty() || avatarPath.isBlank()) return@withContext false
+        val body = JSONObject().apply {
+            put("avatar_path", avatarPath)
+            put("avatar_version", avatarVersion.coerceAtLeast(1))
+        }.toString()
+        repeat(2) { attempt ->
+            if (attempt > 0) {
+                // Deuxième essai avec un jeton rafraîchi
+                try { supabase.auth.refreshCurrentSession() } catch (_: Exception) {}
+            }
+            val res = executePatch("/rest/v1/profiles?id=eq.$userId", body)
+            val saved = try {
+                val arr = JSONArray(res ?: "[]")
+                arr.length() > 0 && arr.getJSONObject(0).optString("avatar_path") == avatarPath
+            } catch (_: Exception) { false }
+            if (saved) return@withContext true
+            Log.w("SupabaseService", "updateAvatarPath : photo non enregistrée (essai ${attempt + 1})")
+        }
+        false
+    }
+
     suspend fun updateProfile(userId: String, displayName: String, bio: String, avatarPath: String, avatarVersion: Int = 1): Boolean = withContext(Dispatchers.IO) {
         if (!isConfigured() || userId.isEmpty()) return@withContext false
         try {

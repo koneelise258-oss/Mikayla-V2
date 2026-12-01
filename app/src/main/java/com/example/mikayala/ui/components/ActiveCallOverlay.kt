@@ -106,6 +106,8 @@ fun ActiveCallOverlay(
     onDecline: (callId: String?) -> Unit = {},
     /** Refuser en envoyant un petit message au partenaire (comme WhatsApp). */
     onQuickReply: ((String) -> Unit)? = null,
+    /** Partenaire connecté : « Ça sonne… », sinon « Appel… » (comme WhatsApp). */
+    partnerOnline: Boolean = false,
     onEndCall: (durationSeconds: Int, outcome: String, callId: String?) -> Unit
 ) {
     val context = LocalContext.current
@@ -266,8 +268,8 @@ fun ActiveCallOverlay(
 
     val statusText = when {
         isIncoming && !accepted -> if (isVideo) "Appel vidéo entrant…" else "Appel vocal entrant…"
-        !callIdResolved || state == null || state == WebRtcCall.State.PREPARING -> "Préparation…"
-        state == WebRtcCall.State.RINGING -> "Sonnerie…"
+        !callIdResolved || state == null || state == WebRtcCall.State.PREPARING -> "Appel…"
+        state == WebRtcCall.State.RINGING -> if (partnerOnline) "Ça sonne…" else "Appel…"
         state == WebRtcCall.State.CONNECTING -> "Connexion…"
         state == WebRtcCall.State.CONNECTED -> formatDuration(seconds)
         state == WebRtcCall.State.FAILED -> "Connexion impossible"

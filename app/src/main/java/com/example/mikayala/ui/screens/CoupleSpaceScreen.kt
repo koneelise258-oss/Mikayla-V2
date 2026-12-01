@@ -72,7 +72,8 @@ fun CoupleSpaceScreen(
             "Histoire" to AppleSvgIcons.Heart,
             "Jeux" to AppleSvgIcons.Gamepad,
             "Agenda" to AppleSvgIcons.Calendar,
-            "Cycle" to AppleSvgIcons.Sparkles
+            "Cycle" to AppleSvgIcons.Sparkles,
+            "Mots" to AppleSvgIcons.Bell
         )
         Surface(
             shape = RoundedCornerShape(14.dp),
@@ -171,6 +172,10 @@ fun CoupleSpaceScreen(
                         repository = repository,
                         cycleInfo = cycleInfo
                     )
+                }
+                4 -> {
+                    // 5. PETITS MOTS : notifications envoyées au partenaire (sans message dans le chat)
+                    com.example.mikayala.ui.screens.couple.PartnerNotesView(repository = repository)
                 }
             }
         }

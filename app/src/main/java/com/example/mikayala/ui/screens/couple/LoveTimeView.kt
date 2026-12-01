@@ -53,6 +53,8 @@ fun LoveTimeView(
     val secondsRemainder = TimeUnit.MILLISECONDS.toSeconds(totalDurationMillis) % 60
 
     val dateFormat = remember { SimpleDateFormat("dd MMMM yyyy", Locale.FRANCE) }
+    // Photos de profil des deux (les mêmes que dans la discussion)
+    val loveSettings by repository.userSettings.collectAsState()
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -150,13 +152,13 @@ fun LoveTimeView(
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Box(
                                     modifier = Modifier
-                                        .size(54.dp)
+                                        .size(64.dp)
                                         .clip(CircleShape)
                                         .background(VibrantCyan.copy(alpha = 0.15f))
                                         .border(2.dp, VibrantCyan, CircleShape),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Text(text = "👨‍🦱", fontSize = 24.sp)
+                                    LoveAvatar(loveSettings.avatarUrl, VibrantCyan)
                                 }
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text(
@@ -167,28 +169,23 @@ fun LoveTimeView(
                                 )
                             }
 
-                            Box(
+                            // Cœur dessiné (plus d'emoji), qui bat doucement
+                            com.example.mikayala.ui.components.LoveHeart(
                                 modifier = Modifier
-                                    .padding(horizontal = 18.dp)
-                                    .size(36.dp)
-                                    .clip(CircleShape)
-                                    .background(AccentRose.copy(alpha = 0.25f))
-                                    .border(1.dp, AccentRose, CircleShape),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(text = "❤️", fontSize = 16.sp)
-                            }
+                                    .padding(horizontal = 14.dp)
+                                    .size(46.dp)
+                            )
 
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Box(
                                     modifier = Modifier
-                                        .size(54.dp)
+                                        .size(64.dp)
                                         .clip(CircleShape)
                                         .background(AccentRose.copy(alpha = 0.15f))
                                         .border(2.dp, AccentRose, CircleShape),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Text(text = "👩‍🦰", fontSize = 24.sp)
+                                    LoveAvatar(loveSettings.partnerAvatarUrl, AccentRose)
                                 }
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text(
@@ -728,5 +725,21 @@ private fun TimeUnitBox(label: String, value: String, modifier: Modifier = Modif
                 color = TextMuted
             )
         }
+    }
+}
+
+
+/** Photo de profil dans Love Time, silhouette si aucune photo. */
+@Composable
+private fun LoveAvatar(url: String, tint: Color) {
+    if (url.isNotBlank()) {
+        coil.compose.AsyncImage(
+            model = url,
+            contentDescription = null,
+            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+            modifier = Modifier.fillMaxSize()
+        )
+    } else {
+        Icon(Icons.Rounded.Person, contentDescription = null, tint = tint, modifier = Modifier.size(30.dp))
     }
 }

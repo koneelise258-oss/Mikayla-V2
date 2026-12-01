@@ -51,6 +51,7 @@ object UiPreferencesStore {
             customWallpaperUri = prefs.getString(P + "wallpaper_uri", base.customWallpaperUri) ?: base.customWallpaperUri,
             wallpaperOpacity = prefs.getFloat(P + "wallpaper_opacity", base.wallpaperOpacity),
             wallpaperBlur = prefs.getFloat(P + "wallpaper_blur", base.wallpaperBlur),
+            wallpaperDim = prefs.getFloat(P + "wallpaper_dim", base.wallpaperDim),
             fontFamilyPreference = prefs.getString(P + "font_family", base.fontFamilyPreference) ?: base.fontFamilyPreference,
             bubbleStyle = prefs.getString(P + "bubble_style", base.bubbleStyle) ?: base.bubbleStyle,
             fontSizeScale = prefs.getString(P + "font_size", base.fontSizeScale) ?: base.fontSizeScale,
@@ -87,6 +88,7 @@ object UiPreferencesStore {
             .putString(P + "wallpaper_uri", s.customWallpaperUri)
             .putFloat(P + "wallpaper_opacity", s.wallpaperOpacity)
             .putFloat(P + "wallpaper_blur", s.wallpaperBlur)
+            .putFloat(P + "wallpaper_dim", s.wallpaperDim)
             .putString(P + "font_family", s.fontFamilyPreference)
             .putString(P + "bubble_style", s.bubbleStyle)
             .putString(P + "font_size", s.fontSizeScale)

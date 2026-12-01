@@ -232,8 +232,31 @@ class WebRtcCall(
 
     // ------------------------------------------------------------ signalisation
 
+    // Tonalité « ça sonne » (bip… bip…) chez l'appelant, comme un appel téléphonique classique
+    private var ringback: android.media.ToneGenerator? = null
+
+    private fun startRingback() {
+        if (ringback != null) return
+        ringback = try {
+            android.media.ToneGenerator(AudioManager.STREAM_VOICE_CALL, 70).also {
+                it.startTone(android.media.ToneGenerator.TONE_SUP_RINGTONE)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Tonalité d'attente indisponible : ${e.message}")
+            null
+        }
+    }
+
+    private fun stopRingback() {
+        val tg = ringback ?: return
+        ringback = null
+        try { tg.stopTone() } catch (_: Exception) {}
+        try { tg.release() } catch (_: Exception) {}
+    }
+
     private suspend fun runCaller() {
         _state.value = State.RINGING
+        startRingback()
         val offer = createSdp(offer = true)
         setSdp(local = true, desc = offer)
         awaitGathering()
@@ -255,6 +278,7 @@ class WebRtcCall(
             }
             val answer = row?.optString("answer_sdp").orEmpty().takeIf { it.isNotBlank() && it != "null" }
             if (answer != null) {
+                stopRingback()
                 _state.value = State.CONNECTING
                 setSdp(local = false, desc = SessionDescription(SessionDescription.Type.ANSWER, answer))
                 return
@@ -453,6 +477,7 @@ class WebRtcCall(
     }
 
     private fun release() {
+        stopRingback()
         // D'abord détacher les vidéos de l'écran, ensuite libérer
         _localVideo.value = null
         _remoteVideo.value = null

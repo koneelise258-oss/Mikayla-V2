@@ -82,6 +82,7 @@ fun MainDashboardScreen(
     var callAutoAccept by remember { mutableStateOf(false) }
     val callScope = rememberCoroutineScope()
     // Fond de conversation : accessible directement depuis le menu ⋮ de la discussion
+    var showWallpaperAdjust by remember { mutableStateOf(false) }
     val chatWallpaperLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
@@ -93,7 +94,8 @@ fun MainDashboardScreen(
             } catch (e: Exception) { null }
             if (saved != null) {
                 repository.updateWallpaper("custom_image", saved)
-                Toast.makeText(context, "Fond de conversation appliqué", Toast.LENGTH_SHORT).show()
+                // Réglage du flou / de l'assombrissement juste après le choix
+                showWallpaperAdjust = true
             } else {
                 Toast.makeText(context, "Impossible de lire cette photo", Toast.LENGTH_LONG).show()
             }
@@ -143,6 +145,7 @@ fun MainDashboardScreen(
         val isAutoAnswer = extras.getBoolean("AUTO_ANSWER", false)
         val isOpenChat = extras.getBoolean("OPEN_CHAT", false)
         val isOpenGames = extras.getBoolean("OPEN_GAMES", false)
+        val isOpenNotes = extras.getBoolean("OPEN_NOTES", false)
         val isVideo = extras.getBoolean("IS_VIDEO", false)
 
         if (isOpenCall) {
@@ -171,7 +174,7 @@ fun MainDashboardScreen(
             }
         } else if (isOpenChat) {
             selectedTab = 0
-        } else if (isOpenGames) {
+        } else if (isOpenGames || isOpenNotes) {
             selectedTab = 2
         }
         onClearIntentExtras()
@@ -470,9 +473,13 @@ fun MainDashboardScreen(
                                                 leadingIcon = { Icon(Icons.Rounded.Wallpaper, contentDescription = null, tint = c.accent, modifier = Modifier.size(18.dp)) },
                                                 onClick = {
                                                     menuOpen = false
-                                                    chatWallpaperLauncher.launch(
-                                                        androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                                    )
+                                                    if (userSettings.chatTheme == "custom_image" && userSettings.customWallpaperUri.isNotBlank()) {
+                                                        showWallpaperAdjust = true
+                                                    } else {
+                                                        chatWallpaperLauncher.launch(
+                                                            androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                                        )
+                                                    }
                                                 }
                                             )
                                             if (userSettings.chatTheme == "custom_image") {
@@ -818,6 +825,31 @@ fun MainDashboardScreen(
             )
         }
 
+        if (showWallpaperAdjust && userSettings.customWallpaperUri.isNotBlank()) {
+            com.example.mikayala.ui.components.ChatWallpaperAdjustDialog(
+                uri = userSettings.customWallpaperUri,
+                initialBlur = userSettings.wallpaperBlur,
+                initialDim = userSettings.wallpaperDim,
+                initialOpacity = userSettings.wallpaperOpacity,
+                onChangePhoto = {
+                    showWallpaperAdjust = false
+                    chatWallpaperLauncher.launch(
+                        androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
+                },
+                onRemove = {
+                    showWallpaperAdjust = false
+                    repository.updateWallpaper("twilight", "")
+                },
+                onSave = { blur, dim, opacity ->
+                    repository.updateUiSettings { it.copy(wallpaperBlur = blur, wallpaperDim = dim, wallpaperOpacity = opacity) }
+                    showWallpaperAdjust = false
+                    Toast.makeText(context, "Fond de conversation enregistré", Toast.LENGTH_SHORT).show()
+                },
+                onDismiss = { showWallpaperAdjust = false }
+            )
+        }
+
         // Petites animations violet/vert (cœurs, papillons, étoiles) : couche qui ne capte aucun toucher
         com.example.mikayala.ui.effects.LoveEffectsLayer()
 
@@ -840,6 +872,7 @@ fun MainDashboardScreen(
                         }
                     },
                     onQuickReply = { text -> repository.sendMessage(content = text, type = "text") },
+                    partnerOnline = isPartnerOnline,
                     onEndCall = { duration, outcome, id ->
                         // Historique : appel reçu (décroché, refusé ou manqué). L'appel sortant est
                         // complété par endOutgoingCall (historique + bulle dans le chat + appel manqué).

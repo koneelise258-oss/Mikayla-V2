@@ -3635,16 +3635,10 @@ class MikayalaRepository(private val context: Context) {
                     }
                     return@launch
                 }
-                val curProfile = supabaseService.getProfile(userId)
-                val avatarPath = curProfile?.optString("avatar_path", "").takeIf { it != "null" }.orEmpty() ?: ""
-                val avatarVer = curProfile?.optInt("avatar_version", 0) ?: 0
-                supabaseService.updateProfile(
-                    userId = userId,
-                    displayName = name,
-                    bio = status,
-                    avatarPath = avatarPath,
-                    avatarVersion = avatarVer
-                )
+                // Nom et statut uniquement : la photo est gérée à part (uploadProfileAvatar)
+                if (!supabaseService.updateProfileText(userId, name, status)) {
+                    _actionErrors.tryEmit("Profil non enregistré : vérifiez la connexion et réessayez.")
+                }
                 syncProfiles()
             }
         }
@@ -3871,6 +3865,30 @@ class MikayalaRepository(private val context: Context) {
             extraData = mapOf("partnerName" to myName, "kissCount" to "1"),
             hidePreview = false
         )
+    }
+
+    /**
+     * « Petit mot » : notification envoyée au partenaire (« J'ai besoin d'un câlin », « Je viens te voir »…)
+     * sans message dans la discussion. Gardé aussi dans l'historique de ce téléphone.
+     */
+    suspend fun sendPartnerNote(text: String): Boolean {
+        val note = text.trim().take(180)
+        if (note.isEmpty()) return false
+        val couple = _coupleSpace.value
+        val (myUserId, partnerId) = resolveCoupleMembers()
+        if (!couple.isPaired || couple.id.isBlank() || partnerId.isBlank() || myUserId == partnerId) return false
+        val myName = _userSettings.value.displayName.ifBlank { "Mon Amour" }
+        val ok = supabaseService.sendFcmPush(
+            coupleId = couple.id,
+            recipientId = partnerId,
+            type = "love_bomb",
+            title = myName,
+            body = note,
+            extraData = mapOf("partnerName" to myName, "noteText" to note, "kissCount" to "1"),
+            hidePreview = false
+        )
+        if (ok) com.example.mikayala.util.PartnerNotesStore.addSent(context, note)
+        return ok
     }
 
     /** Mise à jour directe d'une préférence (pages Paramètres) : enregistrée automatiquement. */
@@ -4893,20 +4911,24 @@ class MikayalaRepository(private val context: Context) {
                 val oldPath = curProfile?.optString("avatar_path", "").takeIf { it != "null" }.orEmpty() ?: ""
                 val currentVer = curProfile?.optInt("avatar_version", 0) ?: 0
 
-                val success = supabaseService.updateProfile(
-                    userId = myUserId,
-                    displayName = _userSettings.value.displayName,
-                    bio = _userSettings.value.customStatus,
-                    avatarPath = newPath,
-                    avatarVersion = currentVer + 1
-                )
-
+                val success = supabaseService.updateAvatarPath(myUserId, newPath, currentVer + 1)
                 if (success) {
-                    if (oldPath.isNotEmpty()) {
+                    // Affichage immédiat sur ce téléphone (copie locale), puis lien serveur à la synchro
+                    try {
+                        val local = java.io.File(context.filesDir, "my_avatar.webp")
+                        local.writeBytes(bytes)
+                        val localUri = android.net.Uri.fromFile(local).toString() + "?v=" + System.currentTimeMillis()
+                        _userSettings.update { it.copy(avatarUrl = localUri) }
+                        _coupleSpace.update { it.copy(partner1Avatar = localUri) }
+                    } catch (_: Exception) {}
+                    if (oldPath.isNotEmpty() && oldPath != newPath) {
                         supabaseService.deleteAvatarFile(oldPath)
                     }
                     syncProfiles()
                     return true
+                } else {
+                    // Le profil n'a pas pris la photo : on retire le fichier envoyé pour rien
+                    supabaseService.deleteAvatarFile(newPath)
                 }
             }
         } catch (e: Exception) {
@@ -5614,7 +5636,15 @@ class MikayalaRepository(private val context: Context) {
         if (!couple.isPaired || couple.id.isBlank()) return null
         val coupleId = couple.id
         val pairingCode = couple.pairingCode
+        // Pendant MON appel sortant, rien ne doit sonner chez moi
+        if (lastOutgoingCallId.isNotBlank()) return null
         val activeCall = supabaseService.fetchActiveCall(coupleId, pairingCode)
+        // Mon propre appel n'est jamais un appel entrant. Avant, si la session ne donnait pas mon
+        // identifiant, le filtre serveur sautait et MON téléphone sonnait quand j'appelais.
+        val myId = getCurrentUserId().ifBlank { supabaseService.getCurrentSessionUid().orEmpty() }
+        val callerId = activeCall?.optString("caller_id").orEmpty().takeIf { it != "null" }.orEmpty()
+        if (activeCall != null && (callerId.isNotBlank() && callerId == myId)) return null
+        if (activeCall != null && activeCall.optString("id") == lastOutgoingCallId) return null
         if (activeCall != null) {
             val status = activeCall.optString("status")
             val callerName = activeCall.optString("caller_name", if (couple.partner2Name.isNotBlank()) couple.partner2Name else "Partenaire")
