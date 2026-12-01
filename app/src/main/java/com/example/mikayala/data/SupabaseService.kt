@@ -546,7 +546,9 @@ class SupabaseService(
             val extended = tagType.isExtended(appType)
             val useTag = extended && extendedMessageTypesAccepted == false
             val messageType = if (extended && !useTag) appType else tagType.coreType(appType)
-            val contentToStore = if (useTag) tagType.encode(appType, msg.content) else msg.content
+            // Texte : chiffré de bout en bout dès que le partenaire a publié sa clé
+            val outgoingContent = if (appType == "text") com.example.mikayala.util.E2ECrypto.encrypt(msg.content) ?: msg.content else msg.content
+            val contentToStore = if (useTag) tagType.encode(appType, outgoingContent) else outgoingContent
 
             val body = JSONObject().apply {
                 put("id", validUuid)
@@ -1982,6 +1984,13 @@ class SupabaseService(
             Log.e("SupabaseService", "getProfile error: ${e.message}")
         }
         return@withContext null
+    }
+
+    /** Publie ma clé publique de chiffrement de bout en bout (la clé privée reste sur le téléphone). */
+    suspend fun publishE2eKey(userId: String, publicKeyB64: String): Boolean = withContext(Dispatchers.IO) {
+        if (!isConfigured() || userId.isEmpty()) return@withContext false
+        val res = executePatch("/rest/v1/profiles?id=eq.$userId", JSONObject().put("e2e_public_key", publicKeyB64).toString())
+        res != null && res.trim() != "[]"
     }
 
     /** Nom et statut seulement : ne touche JAMAIS à la photo (avant, « Enregistrer » pouvait remettre l'ancienne). */

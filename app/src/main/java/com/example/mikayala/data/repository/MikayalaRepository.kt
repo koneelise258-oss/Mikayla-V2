@@ -74,6 +74,8 @@ class MikayalaRepository(private val context: Context) {
         // Avant : un document ou un coup de jeu renvoyé après coupure partait avec son type brut,
         // refusé par send-fcm (HTTP 400) → aucune notification.
         val type = if (rawType in PUSH_TYPES) rawType else "chat_message"
+        // Aperçu de notification chiffré lui aussi : le serveur de notifications ne lit rien
+        val previewText = if (type == "chat_message") com.example.mikayala.util.E2ECrypto.encrypt(previewText) ?: previewText else previewText
         val couple = _coupleSpace.value
         val (myUserId, partnerId) = resolveCoupleMembers()
         if (couple.id.isNotBlank() && partnerId.isNotBlank() && myUserId != partnerId) {
@@ -362,6 +364,8 @@ class MikayalaRepository(private val context: Context) {
     val actionErrors: SharedFlow<String> = _actionErrors.asSharedFlow()
 
     init {
+        // Chiffrement de bout en bout : clés de ce téléphone (créées au premier lancement)
+        try { com.example.mikayala.util.E2ECrypto.init(context) } catch (_: Exception) {}
         val savedSupaUrl = prefs.getString("supabase_url", "").orEmpty()
         val savedSupaKey = prefs.getString("supabase_key", "").orEmpty()
         if (savedSupaUrl.isNotBlank() && savedSupaKey.isNotBlank()) {
@@ -1809,7 +1813,10 @@ class MikayalaRepository(private val context: Context) {
             val receiverId = if (isSenderMe) partnerId else myUserId
 
             // Type réel éventuellement conservé par étiquette invisible (base limitée aux types de base)
-            val (taggedType, content) = com.example.mikayala.util.MessageTypeTag.decode(obj.optString("content", ""))
+            val (taggedType, storedContent) = com.example.mikayala.util.MessageTypeTag.decode(obj.optString("content", ""))
+            // Message chiffré de bout en bout : déchiffré ici, sur le téléphone (le serveur ne voit que du chiffré)
+            val content = if (com.example.mikayala.util.E2ECrypto.isEncrypted(storedContent))
+                com.example.mikayala.util.E2ECrypto.decryptForDisplay(storedContent) else storedContent
             val type = taggedType ?: obj.optString("message_type", obj.optString("type", "text"))
 
             val storagePath = obj.optString("storage_path", "").ifEmpty { null }
@@ -3061,7 +3068,9 @@ class MikayalaRepository(private val context: Context) {
                 supabaseService.updateMessageFields(
                     messageId,
                     JSONObject().apply {
-                        put("content", newContent)
+                        // Texte modifié chiffré comme à l'envoi (bout en bout)
+                        val stored = if (before.type == "text") com.example.mikayala.util.E2ECrypto.encrypt(newContent) ?: newContent else newContent
+                        put("content", stored)
                         put("edited_at", f.format(java.util.Date(now)))
                     },
                     optionalColumns = setOf("edited_at")
@@ -4756,6 +4765,12 @@ class MikayalaRepository(private val context: Context) {
             val bio = myProfileJson.optString("bio", "")
             val avatarPath = myProfileJson.optString("avatar_path", "").takeIf { it != "null" }.orEmpty()
             myProfileVersion = myProfileJson.optInt("avatar_version", 0)
+            // Ma clé publique de chiffrement : publiée une fois (ou si elle a changé)
+            val myE2eKey = com.example.mikayala.util.E2ECrypto.myPublicKey()
+            val publishedKey = myProfileJson.optString("e2e_public_key", "").takeIf { it != "null" }.orEmpty()
+            if (!myE2eKey.isNullOrBlank() && publishedKey != myE2eKey && myProfileJson.has("e2e_public_key")) {
+                supabaseService.publishE2eKey(myUserId, myE2eKey)
+            }
 
             var finalAvatarUrl = ""
             if (avatarPath.isNotEmpty()) {
@@ -4792,6 +4807,10 @@ class MikayalaRepository(private val context: Context) {
                         val partnerDispName = partnerProfileJson.optString("display_name", "")
                         val partnerBioText = partnerProfileJson.optString("bio", "")
                         val partnerAvatarPath = partnerProfileJson.optString("avatar_path", "").takeIf { it != "null" }.orEmpty()
+                        // Clé publique du partenaire : active le chiffrement de bout en bout
+                        com.example.mikayala.util.E2ECrypto.setPartnerKey(
+                            partnerProfileJson.optString("e2e_public_key", "").takeIf { it != "null" }
+                        )
 
                         var partnerFinalAvatarUrl = ""
                         if (partnerAvatarPath.isNotEmpty()) {

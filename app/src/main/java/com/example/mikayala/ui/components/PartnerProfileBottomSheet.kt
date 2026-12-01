@@ -184,6 +184,37 @@ fun PartnerProfileBottomSheet(
                         )
                     }
 
+                    // Chiffrement de bout en bout : état + code de sécurité à comparer ensemble
+                    val e2eActive = remember(userSettings.partnerAvatarUrl, userSettings.partnerStatus) {
+                        com.example.mikayala.util.E2ECrypto.isActive()
+                    }
+                    val safety = remember(e2eActive) { com.example.mikayala.util.E2ECrypto.safetyCode() }
+                    var showSafety by remember { mutableStateOf(false) }
+                    Surface(
+                        onClick = { if (e2eActive) showSafety = !showSafety },
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (e2eActive) c.secondarySoft else c.surface,
+                        modifier = Modifier.padding(top = 12.dp)
+                    ) {
+                        Column(Modifier.padding(horizontal = 14.dp, vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                text = if (e2eActive) "🔒 Messages chiffrés de bout en bout" else "🔓 Chiffrement en attente",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (e2eActive) c.secondary else c.textSecondary
+                            )
+                            Text(
+                                text = if (e2eActive) {
+                                    if (showSafety && safety != null) "Code de sécurité : $safety\nIl doit être identique sur vos deux téléphones."
+                                    else "Touchez pour voir le code de sécurité"
+                                } else "Il s'active tout seul quand vos deux téléphones ont la dernière version.",
+                                fontSize = 11.sp,
+                                color = c.textSecondary,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+
                     Spacer(modifier = Modifier.height(16.dp))
 
                     Row(

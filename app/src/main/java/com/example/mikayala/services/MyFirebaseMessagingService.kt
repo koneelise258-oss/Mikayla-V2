@@ -462,7 +462,11 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
                 }
                 "chat_message", "audio", "image", "video" -> {
                     val rawSender = data["senderName"] ?: "Mon Amour"
-                    val rawText = data["messageText"] ?: data["content"] ?: ""
+                    // Aperçu chiffré de bout en bout : déchiffré sur ce téléphone seulement
+                    com.example.mikayala.util.E2ECrypto.init(applicationContext)
+                    val rawText = (data["messageText"] ?: data["content"] ?: "").let {
+                        if (com.example.mikayala.util.E2ECrypto.isEncrypted(it)) com.example.mikayala.util.E2ECrypto.decrypt(it) ?: "Nouveau message 🔒" else it
+                    }
                     val isReply = !data["replyToId"].isNullOrEmpty()
                     val messageId = data["messageId"] ?: "msg_${System.currentTimeMillis()}"
 
