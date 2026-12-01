@@ -276,7 +276,7 @@ fun OnboardingScreen(
                             onStartWaiting = {
                                 val newCode = generatePairingCode()
                                 isCreatingSpace = true
-                                android.util.Log.d("SupabaseDiag", "[CREATE] Tentative de création avec le code: $newCode")
+                                android.util.Log.d("SupabaseDiag", "[CREATE] Tentative de création d'un espace")
                                 coroutineScope.launch {
                                     val success = repository.createCoupleSpaceInSupabase(newCode, createName.ifEmpty { "Partenaire 1" })
                                     isCreatingSpace = false

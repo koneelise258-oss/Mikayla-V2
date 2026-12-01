@@ -322,10 +322,10 @@ class SupabaseService(
             val parameters = buildJsonObject {
                 put("requested_code", pairingCode)
             }
-            Log.d("SupabaseDiag", "[JOIN] Appel RPC 'join_couple' avec: $parameters")
+            Log.d("SupabaseDiag", "[JOIN] Appel RPC 'join_couple'")
             
             val result = supabase.postgrest.rpc("join_couple", parameters)
-            Log.d("SupabaseDiag", "[JOIN] Réponse brute du RPC: ${result.data}")
+            Log.d("SupabaseDiag", "[JOIN] Réponse reçue")
             
             val dataString = result.data.toString()
             if (dataString == "null" || dataString.isEmpty()) return@withContext null
@@ -1712,7 +1712,7 @@ class SupabaseService(
 
             val code = conn.responseCode
             if (code in 200..299) {
-                Log.d("SupabaseService", "[RPC SUCCESS] $rpcName with $params (status $code)")
+                Log.d("SupabaseService", "[RPC SUCCESS] $rpcName (status $code)") // paramètres jamais journalisés (secrets)
                 return@withContext true
             } else {
                 val errorMsg = conn.errorStream?.bufferedReader()?.use { it.readText() } ?: "No error stream"

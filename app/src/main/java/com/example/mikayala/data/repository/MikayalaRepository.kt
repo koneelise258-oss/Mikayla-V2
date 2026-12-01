@@ -4536,7 +4536,7 @@ class MikayalaRepository(private val context: Context) {
             applyFirebaseCoupleSpace(space)
             return true
         }
-        Log.d("RepoDiag", "createCoupleSpaceInSupabase: code=$pairingCode")
+        Log.d("RepoDiag", "createCoupleSpaceInSupabase")
         
         // On s'assure d'avoir un UID Supabase avant d'appeler le RPC
         if (!ensureAnonymousSession(partnerName)) {
@@ -4585,7 +4585,7 @@ class MikayalaRepository(private val context: Context) {
             startFirebaseListeners(space.id)
             return true
         }
-        Log.d("RepoDiag", "joinCoupleSpaceInSupabase: code=$pairingCode")
+        Log.d("RepoDiag", "joinCoupleSpaceInSupabase")
         
         if (!ensureAnonymousSession(partnerName)) {
             Log.e("RepoDiag", "joinCoupleSpaceInSupabase FAILED: No anonymous session")

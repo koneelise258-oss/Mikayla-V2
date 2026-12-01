@@ -55,6 +55,7 @@ class CallActionReceiver : BroadcastReceiver() {
                 val launchIntent = Intent(context, MainActivity::class.java).apply {
                     flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
                     putExtra("OPEN_CALL", true)
+            putExtra(com.example.mikayala.util.IntentGuard.EXTRA, com.example.mikayala.util.IntentGuard.token(context))
                     putExtra("AUTO_ANSWER", true)
                     putExtra("CALLER_NAME", callerName)
                     putExtra("IS_VIDEO", isVideo)

@@ -581,7 +581,7 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
         remoteMessage.notification?.let {
             val title = it.title ?: "Mikayla"
             val body = it.body ?: ""
-            Log.d("FCM_NOTIFICATION", "Titre: $title | Corps: $body")
+            Log.d("FCM_NOTIFICATION", "Notification simple reçue") // contenu jamais journalisé
         }
     }
 }

@@ -45,6 +45,9 @@ android {
     buildTypes {
         debug {
             if (hasStableSigning) signingConfig = signingConfigs.getByName("stable")
+            // APK distribué : non « débogable » (sinon, avec un ordinateur, on pouvait copier les
+            // données de l'appli : messages, clés). Ne change rien à l'installation par-dessus.
+            isDebuggable = false
         }
         release {
             isMinifyEnabled = false

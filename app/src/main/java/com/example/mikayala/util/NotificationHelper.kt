@@ -123,6 +123,7 @@ object NotificationHelper {
         val fullScreenIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra("OPEN_CALL", true)
+            putExtra(com.example.mikayala.util.IntentGuard.EXTRA, com.example.mikayala.util.IntentGuard.token(context))
             putExtra("CALLER_NAME", callerName)
             putExtra("IS_VIDEO", isVideo)
             if (callId.isNotBlank()) putExtra("CALL_ID", callId)
@@ -138,6 +139,7 @@ object NotificationHelper {
         val answerIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra("OPEN_CALL", true)
+            putExtra(com.example.mikayala.util.IntentGuard.EXTRA, com.example.mikayala.util.IntentGuard.token(context))
             putExtra("AUTO_ANSWER", true)
             putExtra("CALLER_NAME", callerName)
             putExtra("IS_VIDEO", isVideo)
@@ -259,6 +261,7 @@ object NotificationHelper {
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra("OPEN_CALL", true)
+            putExtra(com.example.mikayala.util.IntentGuard.EXTRA, com.example.mikayala.util.IntentGuard.token(context))
             if (callId.isNotBlank()) putExtra("CALL_ID", callId)
         }
         val pendingIntent = PendingIntent.getActivity(

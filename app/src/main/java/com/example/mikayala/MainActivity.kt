@@ -49,13 +49,13 @@ class MainActivity : FragmentActivity() {
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        pendingIntentExtras = intent.extras
+        pendingIntentExtras = com.example.mikayala.util.IntentGuard.filter(this, intent.extras)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         Log.d("MikayalaStartup", "MainActivity.onCreate started")
         super.onCreate(savedInstanceState)
-        pendingIntentExtras = intent?.extras
+        pendingIntentExtras = com.example.mikayala.util.IntentGuard.filter(this, intent?.extras)
         enableEdgeToEdge()
 
         Log.d("MikayalaStartup", "Initializing repository...")
