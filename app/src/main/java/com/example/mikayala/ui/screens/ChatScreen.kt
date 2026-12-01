@@ -63,6 +63,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -988,11 +991,14 @@ fun ChatScreen(
 
                             val isSelected = message.id in selectedMessageIds
 
-                            if (message.type == "call_event") {
+                            if (message.type == "call_event" && !message.isDeletedForEveryone) {
                                 CallEventRow(
                                     content = message.content,
                                     isMine = repository.isMessageFromMe(message),
-                                    timeFormatted = timeFormat.format(Date(message.createdAt))
+                                    timeFormatted = timeFormat.format(Date(message.createdAt)),
+                                    modifier = Modifier.longPressFirst {
+                                        if (selectedMessageIds.isEmpty()) selectedMessageForOptions = message
+                                    }
                                 )
                             } else MessageBubble(
                                 message = message,
@@ -1901,6 +1907,9 @@ private fun MessageBubble(
                         bubbleCenter[0] = p.x + coords.size.width / 2f
                         bubbleCenter[1] = p.y + coords.size.height / 2f
                     }
+                    // Appui long pris AVANT le contenu (document, jeu, photo, sondage…) : ouvre toujours le
+                    // menu du message. Avant, un document s'ouvrait au lieu du menu de suppression.
+                    .longPressFirst(onLongPress)
                     .combinedClickable(
                         onClick = {
                             if (isMultiSelectActive) {
@@ -1917,8 +1926,7 @@ private fun MessageBubble(
                             com.example.mikayala.ui.effects.LoveEffects.burst(
                                 com.example.mikayala.ui.effects.LoveEffects.Theme.LOVE, bubbleCenter[0], bubbleCenter[1], count = 14
                             )
-                        }),
-                        onLongClick = onLongPress
+                        })
                     ),
                 horizontalAlignment = if (isSender) Alignment.End else Alignment.Start
             ) {
@@ -1963,8 +1971,31 @@ private fun MessageBubble(
                     }
                 }
 
-        // Message Content Variants
-        when (message.type) {
+        // Message Content Variants (un message supprimé pour tous n'affiche plus son document, jeu, photo…)
+        when (if (message.isDeletedForEveryone) "deleted_for_everyone" else message.type) {
+            "deleted_for_everyone" -> {
+                Surface(
+                    shape = bubbleShape,
+                    color = palette.surfaceElevated.copy(alpha = 0.7f),
+                    border = BorderStroke(0.5.dp, palette.border)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        Icon(Icons.Rounded.Block, contentDescription = null, tint = palette.textMuted, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (isSender) "Vous avez supprimé ce message" else "Ce message a été supprimé",
+                            fontSize = 13.sp,
+                            fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
+                            color = palette.textMuted
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(text = timeFormatted, fontSize = 10.sp, color = palette.textMuted)
+                    }
+                }
+            }
             "image", "photo" -> {
                 ImageMessageItem(
                     message = message,
@@ -3558,7 +3589,7 @@ fun CalendarEventMessageItem(
 
 /** Bulle « appel » centrée dans la conversation (appel manqué, refusé, terminé), comme WhatsApp. */
 @Composable
-private fun CallEventRow(content: String, isMine: Boolean, timeFormatted: String) {
+private fun CallEventRow(content: String, isMine: Boolean, timeFormatted: String, modifier: Modifier = Modifier) {
     val parts = content.split('|')
     val kind = parts.getOrNull(1) ?: "missed"
     val isVideo = parts.getOrNull(2) == "video"
@@ -3573,6 +3604,7 @@ private fun CallEventRow(content: String, isMine: Boolean, timeFormatted: String
     val palette = MikayalaColors
     Box(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp), contentAlignment = Alignment.Center) {
         Surface(
+            modifier = modifier,
             shape = RoundedCornerShape(14.dp),
             color = if (isAlert) palette.danger.copy(alpha = 0.14f) else palette.surfaceElevated,
             border = BorderStroke(0.5.dp, if (isAlert) palette.danger.copy(alpha = 0.4f) else palette.borderStrong)
@@ -3591,6 +3623,34 @@ private fun CallEventRow(content: String, isMine: Boolean, timeFormatted: String
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(text = timeFormatted, fontSize = 11.sp, color = palette.textSecondary)
+            }
+        }
+    }
+}
+
+/**
+ * Appui long détecté AVANT les éléments contenus dans la bulle (document, jeu, photo, sondage…),
+ * qui sinon prenaient le geste pour eux. Après l'appui long, le reste du geste est ignoré par
+ * le contenu (le document ne s'ouvre pas en relâchant le doigt).
+ */
+private fun Modifier.longPressFirst(onLongPress: () -> Unit): Modifier = this.pointerInput(Unit) {
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+        val cancelled = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                if (!change.pressed) break
+                if ((change.position - down.position).getDistance() > viewConfiguration.touchSlop) break
+            }
+            true
+        }
+        if (cancelled == null) {
+            onLongPress()
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                event.changes.forEach { it.consume() }
+                if (event.changes.none { it.pressed }) break
             }
         }
     }

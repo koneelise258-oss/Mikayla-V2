@@ -106,10 +106,9 @@ fun MessageOptionBottomSheet(
             text = null,
             confirmButton = {
                 Column(horizontalAlignment = Alignment.End) {
-                    if (isFromMe) {
-                        TextButton(onClick = { showDeleteChoice = false; onDeleteForEveryone(); onDismiss() }) {
-                            Text("Supprimer pour tous", color = c.danger)
-                        }
+                    // Couple : chacun peut retirer n'importe quel message (texte, document, jeu, photo…) pour les deux
+                    TextButton(onClick = { showDeleteChoice = false; onDeleteForEveryone(); onDismiss() }) {
+                        Text("Supprimer pour tous", color = c.danger)
                     }
                     TextButton(onClick = { showDeleteChoice = false; onDeleteForMe(); onDismiss() }) {
                         Text("Supprimer pour moi", color = c.danger)
