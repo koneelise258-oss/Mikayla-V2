@@ -71,15 +71,6 @@ object FirebaseAuthManager {
      * Silent auto sign-in using GetGoogleIdOption for returning authorized Google accounts.
      * Each GetCredentialRequest carries strictly ONE credential option.
      */
-    /**
-     * Identifiant OAuth « web » généré par google-services.json. Lu dynamiquement : si le fichier
-     * ne contient pas de client OAuth web, la compilation ne casse plus (connexion Google indisponible).
-     */
-    private fun webClientId(context: Context): String {
-        val id = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
-        return if (id != 0) context.getString(id) else ""
-    }
-
     suspend fun attemptAutoSignIn(context: Context): Result<FirebaseUser?> {
         auth.currentUser?.let { return Result.success(it) }
         return try {
