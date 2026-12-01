@@ -87,7 +87,9 @@ object BiometricHelper {
                 }
 
                 override fun onAuthenticationFailed() {
-                    onError("Biométrie non reconnue (empreinte / visage)")
+                    // Doigt non reconnu : la fenêtre reste ouverte et affiche elle-même « réessayez ».
+                    // Avant, chaque essai raté était traité comme une erreur (retour au code PIN).
+                    Log.d("BiometricHelper", "Empreinte non reconnue, nouvel essai possible")
                 }
             })
 
