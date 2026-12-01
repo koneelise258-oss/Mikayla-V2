@@ -142,7 +142,7 @@ class VoiceAndPushUnitTest {
 
         assertEquals("Service Météo", MyFirebaseMessagingService.resolveCallerName("weather_camouflage", rawCaller))
         assertEquals("Système", MyFirebaseMessagingService.resolveCallerName("system_camouflage", rawCaller))
-        assertEquals("Mikayala", MyFirebaseMessagingService.resolveCallerName("discreet", rawCaller))
+        assertEquals("Mikayla", MyFirebaseMessagingService.resolveCallerName("discreet", rawCaller))
         assertEquals("Élise", MyFirebaseMessagingService.resolveCallerName("romantic", rawCaller))
         assertEquals("Mon Amour", MyFirebaseMessagingService.resolveCallerName("romantic", ""))
     }
@@ -160,7 +160,7 @@ class VoiceAndPushUnitTest {
         assertEquals("Mise à jour système prête", system.second)
 
         val discreet = MyFirebaseMessagingService.resolveMessageDisplay("chat_message", "discreet", rawSender, "Texte secret")
-        assertEquals("Mikayala 🔒", discreet.first)
+        assertEquals("Mikayla 🔒", discreet.first)
         assertEquals("Nouveau message", discreet.second)
 
         val audioMsg = MyFirebaseMessagingService.resolveMessageDisplay("audio", "romantic", rawSender, "")
