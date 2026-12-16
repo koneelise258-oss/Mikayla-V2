@@ -6,10 +6,12 @@ import kotlinx.coroutines.launch
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -59,7 +61,10 @@ fun VaultScreen(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.End
         ) {
-            TextButton(onClick = { showPinSettings = true }) {
+            TextButton(
+                onClick = { showPinSettings = true },
+                modifier = Modifier.testTag("vault_pin_settings_button")
+            ) {
                 Text(
                     if (com.example.mikayala.util.VaultLock.hasPin(context)) "🔒 Code du coffre" else "🔓 Protéger par un code",
                     fontSize = 13.sp,
@@ -471,6 +476,7 @@ private fun VaultContent(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
                     .padding(3.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
@@ -483,17 +489,16 @@ private fun VaultContent(
                         color = if (isSelected) palette.surfaceElevated else Color.Transparent,
                         border = if (isSelected) BorderStroke(0.5.dp, palette.borderStrong) else null,
                         modifier = Modifier
-                            .weight(1f)
                             .heightIn(min = 36.dp)
                             .testTag("vault_cat_$catKey")
                     ) {
                         Box(
-                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 7.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 text = cleanLabel,
-                                fontSize = 11.sp,
+                                fontSize = 12.sp,
                                 fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                                 color = if (isSelected) palette.textPrimary else palette.textSecondary,
                                 maxLines = 1

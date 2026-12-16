@@ -12,11 +12,11 @@ android {
         applicationId = "com.mikayla.app"
         minSdk = 23
         targetSdk = 36
-        // Numéro de version qui augmente à chaque build GitHub : chaque nouvel APK s'installe
-        // PAR-DESSUS l'ancien (même clé de signature), sans désinstaller ni perdre la session.
+        // Base 2000 : garantit une version supérieure aux anciens builds (100+N) que ce soit
+        // depuis GitHub Actions (GITHUB_RUN_NUMBER) ou un export direct, pour installer PAR-DESSUS.
         val runNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0
-        versionCode = 100 + runNumber
-        versionName = "1.2.$runNumber"
+        versionCode = 2000 + runNumber
+        versionName = "1.3.$runNumber"
 
         val supabaseUrl = System.getenv("SUPABASE_URL") ?: "https://xyzcompany.supabase.co"
         val supabaseAnonKey = System.getenv("SUPABASE_ANON_KEY") ?: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.dummykey"

@@ -945,8 +945,8 @@ fun ChatScreen(
                         state = listState,
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(horizontal = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(if (userSettings.uiDensity == "compact") 4.dp else 7.dp),
+                            .padding(horizontal = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(if (userSettings.uiDensity == "compact") 2.dp else 3.dp),
                         contentPadding = PaddingValues(top = 8.dp, bottom = 14.dp)
                     ) {
                         if (hasOlderHeader) {
@@ -1050,27 +1050,14 @@ fun ChatScreen(
                             }
                         }
 
-                        // Partner presence indicators in chat
+                        // Bulle d'activité partenaire façon WhatsApp (3 points animés GPU ou micro)
                         if (isPartnerTyping || isPartnerRecording) {
                             item(key = "partner_typing_indicator") {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(start = 8.dp, top = 4.dp)
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(8.dp)
-                                            .clip(CircleShape)
-                                            .background(palette.secondary)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    val partnerDisplayName = userSettings.partnerNickname.ifBlank { "Votre partenaire" }
-                                    Text(
-                                        text = if (isPartnerRecording) "$partnerDisplayName enregistre un audio…" else "$partnerDisplayName est en train d'écrire…",
-                                        fontSize = 12.sp,
-                                        color = palette.accent
-                                    )
-                                }
+                                val partnerDisplayName = userSettings.partnerNickname.ifBlank { "Votre partenaire" }
+                                PartnerTypingBubble(
+                                    partnerName = partnerDisplayName,
+                                    isRecording = isPartnerRecording
+                                )
                             }
                         }
                     }
@@ -1184,7 +1171,8 @@ fun ChatScreen(
             // Editing Bar Banner
             AnimatedVisibility(visible = editingMessageId != null) {
                 Surface(
-                    color = CardElevated,
+                    color = palette.surfaceElevated,
+                    border = BorderStroke(0.5.dp, palette.border),
                     shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1197,12 +1185,12 @@ fun ChatScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(text = "Modification du message ✏️", fontSize = 12.sp, color = AccentGold, fontWeight = FontWeight.Bold)
+                        Text(text = "Modification du message", fontSize = 12.sp, color = palette.accent, fontWeight = FontWeight.SemiBold)
                         IconButton(onClick = {
                             editingMessageId = null
                             textInput = ""
                         }) {
-                            Icon(Icons.Rounded.Close, contentDescription = "Annuler", tint = TextSecondary, modifier = Modifier.size(16.dp))
+                            Icon(AppleSvgIcons.Close, contentDescription = "Annuler", tint = palette.textSecondary, modifier = Modifier.size(16.dp))
                         }
                     }
                 }
@@ -1649,6 +1637,84 @@ private fun ChatWallpaperPatternOverlay(
 }
 
 @Composable
+private fun PartnerTypingBubble(
+    partnerName: String,
+    isRecording: Boolean
+) {
+    val c = MikayalaColors
+    val transition = rememberInfiniteTransition(label = "typing_dots")
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp, bottom = 2.dp),
+        horizontalArrangement = Arrangement.Start
+    ) {
+        Surface(
+            shape = RoundedCornerShape(topStart = 4.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 18.dp),
+            color = c.bubbleIncoming,
+            border = if (!c.isDark) BorderStroke(0.5.dp, c.border) else null,
+            shadowElevation = 1.dp
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (isRecording) {
+                    val pulseAlpha by transition.animateFloat(
+                        initialValue = 0.4f,
+                        targetValue = 1f,
+                        animationSpec = infiniteRepeatable(tween(500), RepeatMode.Reverse),
+                        label = "rec_dot"
+                    )
+                    Icon(
+                        imageVector = AppleSvgIcons.Mic,
+                        contentDescription = null,
+                        tint = c.secondary.copy(alpha = pulseAlpha),
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = "$partnerName enregistre un vocal…",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = c.textSecondary
+                    )
+                } else {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        listOf(0, 140, 280).forEach { delayMs ->
+                            val dotOffset by transition.animateFloat(
+                                initialValue = 0f,
+                                targetValue = -4.5f,
+                                animationSpec = infiniteRepeatable(
+                                    animation = tween(420, delayMillis = delayMs, easing = FastOutSlowInEasing),
+                                    repeatMode = RepeatMode.Reverse
+                                ),
+                                label = "dot_$delayMs"
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .graphicsLayer { translationY = dotOffset }
+                                    .clip(CircleShape)
+                                    .background(c.secondary)
+                            )
+                        }
+                    }
+                    Text(
+                        text = "$partnerName écrit…",
+                        fontSize = 11.sp,
+                        color = c.textMuted
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun DateHeaderItem(dayText: String) {
     val c = MikayalaColors
     Box(
@@ -1658,15 +1724,16 @@ private fun DateHeaderItem(dayText: String) {
         contentAlignment = Alignment.Center
     ) {
         Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = c.surfaceElevated.copy(alpha = 0.9f),
-            border = BorderStroke(1.dp, c.border)
+            shape = RoundedCornerShape(14.dp),
+            color = c.surfaceElevated.copy(alpha = 0.92f),
+            border = BorderStroke(0.5.dp, c.border),
+            shadowElevation = 1.dp
         ) {
             Text(
                 text = dayText,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = TextSecondary,
+                color = c.textSecondary,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
             )
         }
@@ -1744,16 +1811,16 @@ private fun MessageBubble(
     val coroutineScope = rememberCoroutineScope()
     val isSender = repository.isMessageFromMe(message)
     val palette = MikayalaColors
-    val cornerRadius = userSettings.bubbleCornerRadiusDp.coerceIn(8, 28).dp
-    val topOuterRadius = if (isGroupedWithPrev) (cornerRadius * 0.55f) else cornerRadius
+    val cornerRadius = userSettings.bubbleCornerRadiusDp.coerceIn(10, 26).dp
     val tailRadius = if (userSettings.showBubbleTails) 4.dp else cornerRadius
     val bubbleShape = RoundedCornerShape(
-        topStart = if (isSender) cornerRadius else topOuterRadius,
-        topEnd = if (isSender) topOuterRadius else cornerRadius,
-        bottomStart = if (isSender) cornerRadius else tailRadius,
-        bottomEnd = if (isSender) tailRadius else cornerRadius
+        topStart = if (!isSender && !isGroupedWithPrev) tailRadius else cornerRadius,
+        topEnd = if (isSender && !isGroupedWithPrev) tailRadius else cornerRadius,
+        bottomStart = cornerRadius,
+        bottomEnd = cornerRadius
     )
     val resolvedBubble = SoftChatStyles.bubble(userSettings.bubbleStyle, palette, isSender)
+    val isOutgoingSolidBubble = isSender && !resolvedBubble.outlined
 
     val maxDragPx = remember(density) { with(density) { 64.dp.toPx() } }
     val triggerDragPx = remember(density) { with(density) { 40.dp.toPx() } }
@@ -1908,7 +1975,8 @@ private fun MessageBubble(
         Column(
             modifier = Modifier
                 .graphicsLayer { translationX = swipeAnim.value }
-                .fillMaxWidth(),
+                .fillMaxWidth()
+                .padding(top = if (isGroupedWithPrev) 0.dp else 5.dp),
             horizontalAlignment = if (isSender) Alignment.End else Alignment.Start
         ) {
             // Clickable Bubble (Single tap toggles selection in multi-select mode or reactions, long press selects/options)
@@ -1942,53 +2010,28 @@ private fun MessageBubble(
                     ),
                 horizontalAlignment = if (isSender) Alignment.End else Alignment.Start
             ) {
-                // Clickable Reply quote bubble if present -> jumps to original message
-                if (message.replyToContent != null) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = palette.surfaceElevated.copy(alpha = 0.85f),
-                        border = BorderStroke(0.5.dp, palette.border),
+                val msgType = if (message.isDeletedForEveryone) "deleted_for_everyone" else message.type
+                val usesExternalQuote = msgType in setOf("image", "photo", "video", "poll", "event", "calendar", "wheel", "roue", "scratch_card", "truth_or_dare", "rps", "whoofus", "connect4", "quiz", "tictactoe", "dilemma", "coupon")
+
+                // Citations externes uniquement pour les cartes/jeux/médias spéciaux ; les bulles texte/vocaux/etc. intègrent la citation dedans comme WhatsApp
+                if (usesExternalQuote && message.replyToContent != null) {
+                    InlineReplyQuote(
+                        replySender = message.replyToSender,
+                        replyContent = message.replyToContent,
+                        onOutgoingSolidBubble = false,
                         modifier = Modifier
                             .widthIn(max = bubbleMaxWidth)
-                            .padding(bottom = 2.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable(enabled = !message.replyToId.isNullOrBlank()) {
-                                message.replyToId?.let { onJumpToMessage(it) }
-                            }
-                    ) {
-                        Row(modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)) {
-                            Box(
-                                modifier = Modifier
-                                    .width(3.dp)
-                                    .height(24.dp)
-                                    .clip(RoundedCornerShape(2.dp))
-                                    .background(palette.secondary)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Column {
-                                Text(
-                                    text = message.replyToSender ?: "Citation",
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = palette.secondary
-                                )
-                                Text(
-                                    text = message.replyToContent,
-                                    fontSize = 11.sp,
-                                    color = palette.textSecondary,
-                                    maxLines = 1
-                                )
-                            }
-                        }
-                    }
+                            .padding(bottom = 3.dp),
+                        onClick = if (!message.replyToId.isNullOrBlank()) ({ message.replyToId?.let(onJumpToMessage) }) else null
+                    )
                 }
 
         // Message Content Variants (un message supprimé pour tous n'affiche plus son document, jeu, photo…)
-        when (if (message.isDeletedForEveryone) "deleted_for_everyone" else message.type) {
+        when (msgType) {
             "deleted_for_everyone" -> {
                 Surface(
                     shape = bubbleShape,
-                    color = palette.surfaceElevated.copy(alpha = 0.7f),
+                    color = palette.surfaceElevated.copy(alpha = 0.78f),
                     border = BorderStroke(0.5.dp, palette.border)
                 ) {
                     Row(
@@ -2047,9 +2090,19 @@ private fun MessageBubble(
                         shape = bubbleShape,
                         color = resolvedBubble.background,
                         border = BorderStroke(0.5.dp, if (resolvedBubble.outlined) palette.borderStrong else palette.border),
-                        modifier = Modifier.widthIn(min = minOf(220.dp, bubbleMaxWidth), max = bubbleMaxWidth)
+                        shadowElevation = 1.dp,
+                        modifier = Modifier.widthIn(min = minOf(238.dp, bubbleMaxWidth), max = bubbleMaxWidth)
                     ) {
-                        Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                        Column(modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp)) {
+                            if (message.replyToContent != null) {
+                                InlineReplyQuote(
+                                    replySender = message.replyToSender,
+                                    replyContent = message.replyToContent,
+                                    onOutgoingSolidBubble = isOutgoingSolidBubble,
+                                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                                    onClick = if (!message.replyToId.isNullOrBlank()) ({ message.replyToId?.let(onJumpToMessage) }) else null
+                                )
+                            }
                             VoicePlayerWaveform(
                                 durationSeconds = message.duration,
                                 isSender = isSender,
@@ -2059,6 +2112,19 @@ private fun MessageBubble(
                                     if (path.isNotEmpty()) {
                                         repository.retryFetchMediaUrl(message.id, path)
                                     }
+                                },
+                                onOutgoingBubble = isOutgoingSolidBubble,
+                                showAvatarBadge = true,
+                                senderAvatarUrl = if (isSender) userSettings.avatarUrl else "",
+                                metaContent = {
+                                    BubbleMetaRow(
+                                        timeFormatted = timeFormatted,
+                                        isStarred = message.isStarred,
+                                        isEdited = false,
+                                        isSender = isSender,
+                                        status = message.status,
+                                        onOutgoingSolidBubble = isOutgoingSolidBubble
+                                    )
                                 }
                             )
                         }
@@ -2068,159 +2134,188 @@ private fun MessageBubble(
                         reactions = groupedReactions,
                         onToggleReaction = onToggleReaction
                     )
-
-                    Spacer(modifier = Modifier.height(3.dp))
-                    Row(
-                        modifier = Modifier.padding(horizontal = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        if (message.isStarred) {
-                            Icon(AppleSvgIcons.Star, contentDescription = "Favori", tint = AccentGold, modifier = Modifier.size(11.dp))
-                        }
-                        Text(
-                            text = timeFormatted,
-                            fontSize = 11.sp,
-                            color = TimeStampMuted
-                        )
-                        if (isSender) {
-                            MessageStatusIndicator(status = message.status)
-                        }
-                    }
                 }
             }
 
             "location" -> {
-                Surface(
-                    shape = bubbleShape,
-                    color = palette.surfaceElevated,
-                    border = BorderStroke(1.dp, palette.secondary.copy(alpha = 0.5f)),
-                    modifier = Modifier
-                        .widthIn(min = minOf(220.dp, bubbleMaxWidth), max = bubbleMaxWidth)
-                        .clip(bubbleShape)
-                        .clickable {
-                            try {
-                                val coords = message.mediaUrl?.takeIf { it.contains(",") }
-                                val uri = if (coords != null) {
-                                    Uri.parse("geo:$coords?q=$coords(${Uri.encode(message.content)})")
-                                } else {
-                                    Uri.parse("geo:0,0?q=${Uri.encode(message.content)}")
+                Column(horizontalAlignment = if (isSender) Alignment.End else Alignment.Start) {
+                    Surface(
+                        shape = bubbleShape,
+                        color = palette.surfaceElevated,
+                        border = BorderStroke(0.75.dp, palette.secondary.copy(alpha = 0.45f)),
+                        shadowElevation = 1.dp,
+                        modifier = Modifier
+                            .widthIn(min = minOf(220.dp, bubbleMaxWidth), max = bubbleMaxWidth)
+                            .clip(bubbleShape)
+                            .clickable {
+                                try {
+                                    val coords = message.mediaUrl?.takeIf { it.contains(",") }
+                                    val uri = if (coords != null) {
+                                        Uri.parse("geo:$coords?q=$coords(${Uri.encode(message.content)})")
+                                    } else {
+                                        Uri.parse("geo:0,0?q=${Uri.encode(message.content)}")
+                                    }
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, uri))
+                                } catch (_: Exception) {
+                                    Toast.makeText(context, "Aucune application de carte trouvée", Toast.LENGTH_SHORT).show()
                                 }
-                                context.startActivity(Intent(Intent.ACTION_VIEW, uri))
-                            } catch (_: Exception) {
-                                Toast.makeText(context, "Aucune application de carte trouvée", Toast.LENGTH_SHORT).show()
                             }
-                        }
-                ) {
-                    Column(modifier = Modifier.padding(12.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .clip(CircleShape)
-                                    .background(palette.secondarySoft),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(AppleSvgIcons.Location, contentDescription = "Position", tint = palette.secondary, modifier = Modifier.size(20.dp))
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            if (message.replyToContent != null) {
+                                InlineReplyQuote(
+                                    replySender = message.replyToSender,
+                                    replyContent = message.replyToContent,
+                                    onOutgoingSolidBubble = false,
+                                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                                    onClick = if (!message.replyToId.isNullOrBlank()) ({ message.replyToId?.let(onJumpToMessage) }) else null
+                                )
                             }
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Column {
-                                Text(text = "Position partagée", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = palette.secondary)
-                                Text(text = message.content, fontSize = 13.sp, color = TextPrimary)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(CircleShape)
+                                        .background(palette.secondarySoft),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(AppleSvgIcons.Location, contentDescription = "Position", tint = palette.secondary, modifier = Modifier.size(20.dp))
+                                }
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column {
+                                    Text(text = "Position partagée", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = palette.secondary)
+                                    Text(text = message.content, fontSize = 13.sp, color = palette.textPrimary)
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+                                BubbleMetaRow(timeFormatted, message.isStarred, false, isSender, message.status, false)
                             }
                         }
                     }
+                    ReactionsBadgeRow(reactions = groupedReactions, onToggleReaction = onToggleReaction)
                 }
             }
 
             "contact" -> {
-                Surface(
-                    shape = bubbleShape,
-                    color = palette.surfaceElevated,
-                    border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.5f)),
-                    modifier = Modifier
-                        .widthIn(min = minOf(220.dp, bubbleMaxWidth), max = bubbleMaxWidth)
-                        .clip(bubbleShape)
-                        .clickable {
-                            val rawNumber = (message.mediaUrl ?: message.content).filter { it.isDigit() || it == '+' }
-                            if (rawNumber.isNotBlank()) {
-                                try {
-                                    context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$rawNumber")))
-                                } catch (_: Exception) {
-                                    Toast.makeText(context, "Numéro : $rawNumber", Toast.LENGTH_SHORT).show()
+                Column(horizontalAlignment = if (isSender) Alignment.End else Alignment.Start) {
+                    Surface(
+                        shape = bubbleShape,
+                        color = palette.surfaceElevated,
+                        border = BorderStroke(0.75.dp, palette.accent.copy(alpha = 0.45f)),
+                        shadowElevation = 1.dp,
+                        modifier = Modifier
+                            .widthIn(min = minOf(220.dp, bubbleMaxWidth), max = bubbleMaxWidth)
+                            .clip(bubbleShape)
+                            .clickable {
+                                val rawNumber = (message.mediaUrl ?: message.content).filter { it.isDigit() || it == '+' }
+                                if (rawNumber.isNotBlank()) {
+                                    try {
+                                        context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$rawNumber")))
+                                    } catch (_: Exception) {
+                                        Toast.makeText(context, "Numéro : $rawNumber", Toast.LENGTH_SHORT).show()
+                                    }
+                                } else {
+                                    Toast.makeText(context, "Aucun numéro détecté", Toast.LENGTH_SHORT).show()
                                 }
-                            } else {
-                                Toast.makeText(context, "Aucun numéro détecté", Toast.LENGTH_SHORT).show()
+                            }
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            if (message.replyToContent != null) {
+                                InlineReplyQuote(
+                                    replySender = message.replyToSender,
+                                    replyContent = message.replyToContent,
+                                    onOutgoingSolidBubble = false,
+                                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                                    onClick = if (!message.replyToId.isNullOrBlank()) ({ message.replyToId?.let(onJumpToMessage) }) else null
+                                )
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(CircleShape)
+                                        .background(palette.accentSoft),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(AppleSvgIcons.Contact, contentDescription = "Contact", tint = palette.accent, modifier = Modifier.size(21.dp))
+                                }
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column {
+                                    Text(text = "Fiche Contact • Appeler", fontSize = 11.sp, color = palette.accent)
+                                    Text(text = message.content, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = palette.textPrimary)
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+                                BubbleMetaRow(timeFormatted, message.isStarred, false, isSender, message.status, false)
                             }
                         }
-                ) {
-                    Row(
-                        modifier = Modifier.padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(palette.accentSoft),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(AppleSvgIcons.Contact, contentDescription = "Contact", tint = palette.accent, modifier = Modifier.size(21.dp))
-                        }
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column {
-                            Text(text = "Fiche Contact • Appeler", fontSize = 11.sp, color = palette.accent)
-                            Text(text = message.content, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
-                        }
                     }
+                    ReactionsBadgeRow(reactions = groupedReactions, onToggleReaction = onToggleReaction)
                 }
             }
 
             "document" -> {
-                Surface(
-                    shape = bubbleShape,
-                    color = palette.surfaceElevated,
-                    border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.45f)),
-                    modifier = Modifier
-                        .widthIn(min = minOf(220.dp, bubbleMaxWidth), max = bubbleMaxWidth)
-                        .clip(bubbleShape)
-                        .clickable {
-                            val docUrl = message.mediaUrl
-                            if (!docUrl.isNullOrBlank()) {
-                                try {
-                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(docUrl)))
-                                } catch (_: Exception) {
-                                    Toast.makeText(context, "Impossible d'ouvrir ce fichier", Toast.LENGTH_SHORT).show()
+                Column(horizontalAlignment = if (isSender) Alignment.End else Alignment.Start) {
+                    Surface(
+                        shape = bubbleShape,
+                        color = palette.surfaceElevated,
+                        border = BorderStroke(0.75.dp, palette.accent.copy(alpha = 0.45f)),
+                        shadowElevation = 1.dp,
+                        modifier = Modifier
+                            .widthIn(min = minOf(220.dp, bubbleMaxWidth), max = bubbleMaxWidth)
+                            .clip(bubbleShape)
+                            .clickable {
+                                val docUrl = message.mediaUrl
+                                if (!docUrl.isNullOrBlank()) {
+                                    try {
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(docUrl)))
+                                    } catch (_: Exception) {
+                                        Toast.makeText(context, "Impossible d'ouvrir ce fichier", Toast.LENGTH_SHORT).show()
+                                    }
+                                } else {
+                                    Toast.makeText(context, "Lien du document indisponible", Toast.LENGTH_SHORT).show()
                                 }
-                            } else {
-                                Toast.makeText(context, "Lien du document indisponible", Toast.LENGTH_SHORT).show()
+                            }
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            if (message.replyToContent != null) {
+                                InlineReplyQuote(
+                                    replySender = message.replyToSender,
+                                    replyContent = message.replyToContent,
+                                    onOutgoingSolidBubble = false,
+                                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                                    onClick = if (!message.replyToId.isNullOrBlank()) ({ message.replyToId?.let(onJumpToMessage) }) else null
+                                )
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(CircleShape)
+                                        .background(palette.accentSoft),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(AppleSvgIcons.Document, contentDescription = "Document", tint = palette.accent, modifier = Modifier.size(21.dp))
+                                }
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column {
+                                    Text(text = "Document partagé • Ouvrir", fontSize = 11.sp, color = palette.textSecondary)
+                                    Text(text = message.content, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+                                BubbleMetaRow(timeFormatted, message.isStarred, false, isSender, message.status, false)
                             }
                         }
-                ) {
-                    Row(
-                        modifier = Modifier.padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(palette.accentSoft),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(AppleSvgIcons.Document, contentDescription = "Document", tint = palette.accent, modifier = Modifier.size(21.dp))
-                        }
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column {
-                            Text(text = "Document partagé • Ouvrir", fontSize = 11.sp, color = TextSecondary)
-                            Text(text = message.content, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
-                        }
                     }
+                    ReactionsBadgeRow(reactions = groupedReactions, onToggleReaction = onToggleReaction)
                 }
             }
 
             "poll" -> {
-                // Votes partagés (avant : choix local, perdu et invisible pour le partenaire)
                 val pollScope = rememberCoroutineScope()
                 val pollContext = LocalContext.current
                 val options = com.example.mikayala.util.ChatGames.base(message.mediaUrl).split("|").filter { it.isNotBlank() }
@@ -2241,52 +2336,60 @@ private fun MessageBubble(
                     }
                 }
 
-                Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = CardDarkElevated,
-                    border = BorderStroke(1.dp, Color(0xFFFFD600).copy(alpha = 0.4f)),
-                    modifier = Modifier.widthIn(min = minOf(240.dp, bubbleMaxWidth), max = bubbleMaxWidth)
-                ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Rounded.Poll, contentDescription = null, tint = Color(0xFFFFD600), modifier = Modifier.size(20.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(text = "Sondage de Couple", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color(0xFFFFD600))
-                        }
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(text = message.content, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
-                        Spacer(modifier = Modifier.height(10.dp))
+                Column(horizontalAlignment = if (isSender) Alignment.End else Alignment.Start) {
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = palette.surfaceElevated,
+                        border = BorderStroke(0.75.dp, AccentGold.copy(alpha = 0.45f)),
+                        shadowElevation = 1.dp,
+                        modifier = Modifier.widthIn(min = minOf(240.dp, bubbleMaxWidth), max = bubbleMaxWidth)
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Rounded.Poll, contentDescription = null, tint = AccentGold, modifier = Modifier.size(20.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(text = "Sondage de Couple", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = AccentGold)
+                            }
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(text = message.content, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = palette.textPrimary)
+                            Spacer(modifier = Modifier.height(10.dp))
 
-                        options.forEachIndexed { idx, opt ->
-                            val isSelected = selectedOptionIndex == idx
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = if (isSelected) Color(0x33FFD600) else Color(0x22141C2B),
-                                border = BorderStroke(1.dp, if (isSelected) Color(0xFFFFD600) else BorderSubtleWhite),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 3.dp)
-                                    .clickable { vote(idx) }
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                            options.forEachIndexed { idx, opt ->
+                                val isSelected = selectedOptionIndex == idx
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (isSelected) AccentGold.copy(alpha = 0.18f) else palette.surfaceSunken,
+                                    border = BorderStroke(if (isSelected) 1.dp else 0.5.dp, if (isSelected) AccentGold else palette.border),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 3.dp)
+                                        .clickable { vote(idx) }
                                 ) {
-                                    RadioButton(
-                                        selected = isSelected,
-                                        onClick = { vote(idx) },
-                                        colors = RadioButtonDefaults.colors(selectedColor = Color(0xFFFFD600)),
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(text = opt, fontSize = 12.sp, color = TextPrimary, modifier = Modifier.weight(1f))
-                                    if (otherVote == idx) {
-                                        Text(text = "Partenaire ✓", fontSize = 10.sp, color = TextSecondary)
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        RadioButton(
+                                            selected = isSelected,
+                                            onClick = { vote(idx) },
+                                            colors = RadioButtonDefaults.colors(selectedColor = AccentGold),
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(text = opt, fontSize = 12.sp, color = palette.textPrimary, modifier = Modifier.weight(1f))
+                                        if (otherVote == idx) {
+                                            Text(text = "Partenaire ✓", fontSize = 10.sp, color = palette.textSecondary)
+                                        }
                                     }
                                 }
                             }
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+                                BubbleMetaRow(timeFormatted, message.isStarred, false, isSender, message.status, false)
+                            }
                         }
                     }
+                    ReactionsBadgeRow(reactions = groupedReactions, onToggleReaction = onToggleReaction)
                 }
             }
 
@@ -2313,19 +2416,19 @@ private fun MessageBubble(
 
             "ai_image" -> {
                 Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = CardDarkElevated,
-                    border = BorderStroke(1.dp, VibrantCyan.copy(alpha = 0.5f)),
+                    shape = RoundedCornerShape(18.dp),
+                    color = palette.surfaceElevated,
+                    border = BorderStroke(0.75.dp, palette.secondary.copy(alpha = 0.45f)),
                     modifier = Modifier.widthIn(min = minOf(220.dp, bubbleMaxWidth), max = bubbleMaxWidth)
                 ) {
                     Column(modifier = Modifier.padding(12.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = VibrantCyan, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = palette.secondary, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text(text = "Création Studio d'IA ✨", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = VibrantCyan)
+                            Text(text = "Création Studio d'IA ✨", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = palette.secondary)
                         }
                         Spacer(modifier = Modifier.height(6.dp))
-                        Text(text = message.content, fontSize = 12.sp, color = TextPrimary)
+                        Text(text = message.content, fontSize = 12.sp, color = palette.textPrimary)
                     }
                 }
             }
@@ -2368,7 +2471,6 @@ private fun MessageBubble(
             }
 
             "quiz" -> {
-                // Quiz partagé : le partenaire répond, puis la réponse attendue s'affiche chez les deux
                 val gameScope = rememberCoroutineScope()
                 val gameContext = LocalContext.current
                 fun save(newMedia: String, title: String) {
@@ -2381,46 +2483,53 @@ private fun MessageBubble(
                 val expected = com.example.mikayala.util.ChatGames.base(message.mediaUrl)
                 val reply = com.example.mikayala.util.ChatGames.quizReply(message.mediaUrl)
                 var draft by remember(message.id) { mutableStateOf("") }
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = CardModalSurface,
-                    border = BorderStroke(0.5.dp, BorderSubtleWhite),
-                    modifier = Modifier.widthIn(min = 220.dp, max = 300.dp)
-                ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Rounded.Psychology, contentDescription = null, tint = AccentViolet, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(text = "Quiz complicité", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = AccentViolet)
-                        }
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(text = message.content, fontSize = 14.sp, color = TextPrimary)
-                        Spacer(modifier = Modifier.height(8.dp))
-                        when {
-                            reply != null -> {
-                                Text("Réponse de ${if (isSender) "votre partenaire" else "vous"} : $reply", fontSize = 13.sp, color = TextPrimary, fontWeight = FontWeight.Medium)
-                                if (expected.isNotBlank()) Text("Réponse attendue : $expected", fontSize = 12.sp, color = TextSecondary, modifier = Modifier.padding(top = 4.dp))
+                Column(horizontalAlignment = if (isSender) Alignment.End else Alignment.Start) {
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = palette.surfaceElevated,
+                        border = BorderStroke(0.5.dp, palette.borderStrong),
+                        shadowElevation = 1.dp,
+                        modifier = Modifier.widthIn(min = 220.dp, max = 300.dp)
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Rounded.Psychology, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(text = "Quiz complicité", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.accent)
                             }
-                            isSender -> Text("En attente de la réponse de votre partenaire…", fontSize = 12.sp, color = TextSecondary)
-                            else -> {
-                                OutlinedTextField(
-                                    value = draft,
-                                    onValueChange = { draft = it.take(200).replace("§", "") },
-                                    placeholder = { Text("Votre réponse", fontSize = 13.sp) },
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                                TextButton(enabled = draft.isNotBlank(), onClick = { save(com.example.mikayala.util.ChatGames.with(message.mediaUrl, draft.trim()), "Quiz complicité") }) {
-                                    Text("Répondre", color = AccentRose)
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(text = message.content, fontSize = 14.sp, color = palette.textPrimary)
+                            Spacer(modifier = Modifier.height(8.dp))
+                            when {
+                                reply != null -> {
+                                    Text("Réponse de ${if (isSender) "votre partenaire" else "vous"} : $reply", fontSize = 13.sp, color = palette.textPrimary, fontWeight = FontWeight.Medium)
+                                    if (expected.isNotBlank()) Text("Réponse attendue : $expected", fontSize = 12.sp, color = palette.textSecondary, modifier = Modifier.padding(top = 4.dp))
                                 }
+                                isSender -> Text("En attente de la réponse de votre partenaire…", fontSize = 12.sp, color = palette.textSecondary)
+                                else -> {
+                                    OutlinedTextField(
+                                        value = draft,
+                                        onValueChange = { draft = it.take(200).replace("§", "") },
+                                        placeholder = { Text("Votre réponse", fontSize = 13.sp) },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    TextButton(enabled = draft.isNotBlank(), onClick = { save(com.example.mikayala.util.ChatGames.with(message.mediaUrl, draft.trim()), "Quiz complicité") }) {
+                                        Text("Répondre", color = palette.accent)
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+                                BubbleMetaRow(timeFormatted, message.isStarred, false, isSender, message.status, false)
                             }
                         }
                     }
+                    ReactionsBadgeRow(reactions = groupedReactions, onToggleReaction = onToggleReaction)
                 }
             }
 
             "tictactoe" -> {
-                // Morpion RÉEL à deux : état partagé dans le message (synchronisé), tours vérifiés
                 val gameScope = rememberCoroutineScope()
                 val gameContext = LocalContext.current
                 val state = com.example.mikayala.util.TicTacToe.normalize(message.mediaUrl)
@@ -2435,67 +2544,70 @@ private fun MessageBubble(
                     else -> "Votre partenaire a gagné"
                 }
 
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = CardDarkElevated,
-                    border = BorderStroke(0.5.dp, BorderSubtleWhite),
-                    modifier = Modifier.width(240.dp)
-                ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
+                Column(horizontalAlignment = if (isSender) Alignment.End else Alignment.Start) {
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = palette.surfaceElevated,
+                        border = BorderStroke(0.5.dp, palette.borderStrong),
+                        shadowElevation = 1.dp,
+                        modifier = Modifier.width(240.dp)
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Rounded.Grid3x3, contentDescription = null, tint = AccentRose, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(text = "Morpion", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
-                        }
-                        Text(text = status, fontSize = 12.sp, color = if (myTurn) AccentRose else TextSecondary, modifier = Modifier.padding(top = 2.dp, bottom = 8.dp))
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Rounded.Grid3x3, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(text = "Morpion", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
+                            }
+                            Text(text = status, fontSize = 12.sp, color = if (myTurn) palette.accent else palette.textSecondary, modifier = Modifier.padding(top = 2.dp, bottom = 8.dp))
 
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            for (row in 0..2) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    for (col in 0..2) {
-                                        val idx = row * 3 + col
-                                        val cell = state[idx]
-                                        Surface(
-                                            shape = RoundedCornerShape(8.dp),
-                                            color = com.example.mikayala.theme.MikayalaColors.surfaceSunken,
-                                            border = BorderStroke(0.5.dp, BorderSubtleWhite),
-                                            modifier = Modifier
-                                                .size(56.dp)
-                                                .clickable(enabled = myTurn && cell == '-' && !sending) {
-                                                    val next = com.example.mikayala.util.TicTacToe.play(state, idx, mySymbol) ?: return@clickable
-                                                    sending = true
-                                                    gameScope.launch {
-                                                        val ok = repository.playGameMove(message.id, next, "Morpion")
-                                                        sending = false
-                                                        if (!ok) android.widget.Toast.makeText(gameContext, "Coup non enregistré : vérifiez la connexion", android.widget.Toast.LENGTH_SHORT).show()
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                for (row in 0..2) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        for (col in 0..2) {
+                                            val idx = row * 3 + col
+                                            val cell = state[idx]
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = palette.surfaceSunken,
+                                                border = BorderStroke(0.5.dp, palette.border),
+                                                modifier = Modifier
+                                                    .size(56.dp)
+                                                    .clickable(enabled = myTurn && cell == '-' && !sending) {
+                                                        val next = com.example.mikayala.util.TicTacToe.play(state, idx, mySymbol) ?: return@clickable
+                                                        sending = true
+                                                        gameScope.launch {
+                                                            val ok = repository.playGameMove(message.id, next, "Morpion")
+                                                            sending = false
+                                                            if (!ok) android.widget.Toast.makeText(gameContext, "Coup non enregistré : vérifiez la connexion", android.widget.Toast.LENGTH_SHORT).show()
+                                                        }
                                                     }
+                                            ) {
+                                                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                                    Text(
+                                                        text = when (cell) { 'X' -> "❌"; 'O' -> "⭕"; else -> "" },
+                                                        fontSize = 22.sp
+                                                    )
                                                 }
-                                        ) {
-                                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                                Text(
-                                                    text = when (cell) { 'X' -> "❌"; 'O' -> "⭕"; else -> "" },
-                                                    fontSize = 22.sp
-                                                )
                                             }
                                         }
                                     }
                                 }
                             }
-                        }
-                        if (result != null) {
-                            TextButton(onClick = {
-                                repository.sendMessage(content = "Revanche au morpion ! ⭕❌", type = "tictactoe", mediaUrl = com.example.mikayala.util.TicTacToe.EMPTY)
-                            }) { Text("Rejouer", color = AccentRose) }
+                            if (result != null) {
+                                TextButton(onClick = {
+                                    repository.sendMessage(content = "Revanche au morpion ! ⭕❌", type = "tictactoe", mediaUrl = com.example.mikayala.util.TicTacToe.EMPTY)
+                                }) { Text("Rejouer", color = palette.accent) }
+                            }
                         }
                     }
+                    ReactionsBadgeRow(reactions = groupedReactions, onToggleReaction = onToggleReaction)
                 }
             }
 
             "dilemma" -> {
-                // Tu préfères partagé : chacun choisit, les deux choix s'affichent quand vous avez répondu tous les deux
                 val gameScope = rememberCoroutineScope()
                 val gameContext = LocalContext.current
                 fun save(newMedia: String, title: String) {
@@ -2509,51 +2621,54 @@ private fun MessageBubble(
                 val (senderChoice, partnerChoice) = com.example.mikayala.util.ChatGames.dilemmaChoices(message.mediaUrl)
                 val mine = if (isSender) senderChoice else partnerChoice
                 val theirs = if (isSender) partnerChoice else senderChoice
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = CardModalSurface,
-                    border = BorderStroke(0.5.dp, BorderSubtleWhite),
-                    modifier = Modifier.widthIn(min = 220.dp, max = 300.dp)
-                ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Rounded.Balance, contentDescription = null, tint = Color(0xFF7FAF93), modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(text = "Tu préfères ?", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF7FAF93))
-                        }
-                        Spacer(modifier = Modifier.height(8.dp))
-                        parts.forEachIndexed { idx, part ->
-                            val isChosen = mine == idx
-                            val partnerHere = mine >= 0 && theirs == idx
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = if (isChosen) Color(0x337FAF93) else com.example.mikayala.theme.MikayalaColors.surfaceSunken,
-                                border = BorderStroke(if (isChosen) 1.dp else 0.5.dp, if (isChosen) Color(0xFF7FAF93) else BorderSubtleWhite),
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)
-                                    .clickable(enabled = mine < 0) { save(com.example.mikayala.util.ChatGames.dilemmaChoose(message.mediaUrl, isSender, idx), "Tu préfères") }
-                            ) {
-                                Row(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Text(text = part, fontSize = 13.sp, fontWeight = if (isChosen) FontWeight.SemiBold else FontWeight.Normal, color = TextPrimary, modifier = Modifier.weight(1f))
-                                    if (isChosen) Text("vous", fontSize = 11.sp, color = TextSecondary)
-                                    if (partnerHere) Text(" · partenaire", fontSize = 11.sp, color = TextSecondary)
+                Column(horizontalAlignment = if (isSender) Alignment.End else Alignment.Start) {
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = palette.surfaceElevated,
+                        border = BorderStroke(0.5.dp, palette.borderStrong),
+                        shadowElevation = 1.dp,
+                        modifier = Modifier.widthIn(min = 220.dp, max = 300.dp)
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Rounded.Balance, contentDescription = null, tint = palette.secondary, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(text = "Tu préfères ?", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.secondary)
+                            }
+                            Spacer(modifier = Modifier.height(8.dp))
+                            parts.forEachIndexed { idx, part ->
+                                val isChosen = mine == idx
+                                val partnerHere = mine >= 0 && theirs == idx
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (isChosen) palette.secondarySoft else palette.surfaceSunken,
+                                    border = BorderStroke(if (isChosen) 1.dp else 0.5.dp, if (isChosen) palette.secondary else palette.border),
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)
+                                        .clickable(enabled = mine < 0) { save(com.example.mikayala.util.ChatGames.dilemmaChoose(message.mediaUrl, isSender, idx), "Tu préfères") }
+                                ) {
+                                    Row(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Text(text = part, fontSize = 13.sp, fontWeight = if (isChosen) FontWeight.SemiBold else FontWeight.Normal, color = palette.textPrimary, modifier = Modifier.weight(1f))
+                                        if (isChosen) Text("vous", fontSize = 11.sp, color = palette.secondary)
+                                        if (partnerHere) Text(" · partenaire", fontSize = 11.sp, color = palette.textSecondary)
+                                    }
                                 }
                             }
+                            Text(
+                                text = when {
+                                    mine < 0 -> "Choisissez votre réponse"
+                                    theirs < 0 -> "En attente de votre partenaire…"
+                                    mine == theirs -> "Mêmes goûts 💞"
+                                    else -> "Vous n'êtes pas d'accord 😄"
+                                },
+                                fontSize = 12.sp, color = palette.textSecondary, modifier = Modifier.padding(top = 6.dp)
+                            )
                         }
-                        Text(
-                            text = when {
-                                mine < 0 -> "Choisissez votre réponse"
-                                theirs < 0 -> "En attente de votre partenaire…"
-                                mine == theirs -> "Mêmes goûts 💞"
-                                else -> "Vous n'êtes pas d'accord 😄"
-                            },
-                            fontSize = 12.sp, color = TextSecondary, modifier = Modifier.padding(top = 6.dp)
-                        )
                     }
+                    ReactionsBadgeRow(reactions = groupedReactions, onToggleReaction = onToggleReaction)
                 }
             }
 
             "coupon" -> {
-                // Bon d'amour partagé : utilisé par le destinataire, statut visible chez les deux
                 val gameScope = rememberCoroutineScope()
                 val gameContext = LocalContext.current
                 fun save(newMedia: String, title: String) {
@@ -2564,34 +2679,38 @@ private fun MessageBubble(
                     }
                 }
                 val used = com.example.mikayala.util.ChatGames.isDone(message.mediaUrl)
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = CardModalSurface,
-                    border = BorderStroke(0.5.dp, BorderSubtleWhite),
-                    modifier = Modifier.widthIn(min = 220.dp, max = 300.dp)
-                ) {
-                    Column(modifier = Modifier.padding(14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(text = "🎟️ Bon d'amour", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = AccentRose)
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(text = message.content, fontSize = 13.sp, color = TextPrimary, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-                        Spacer(modifier = Modifier.height(8.dp))
-                        when {
-                            used -> Text("Bon utilisé ✅", fontSize = 12.sp, color = TextSecondary)
-                            isSender -> Text("Pas encore utilisé", fontSize = 12.sp, color = TextSecondary)
-                            else -> Button(
-                                onClick = { save(com.example.mikayala.util.ChatGames.with(message.mediaUrl, "1"), "Bon d'amour") },
-                                colors = ButtonDefaults.buttonColors(containerColor = AccentRose),
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) { Text(text = "Utiliser ce bon", fontSize = 13.sp, color = TextPrimary) }
+                Column(horizontalAlignment = if (isSender) Alignment.End else Alignment.Start) {
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = palette.surfaceElevated,
+                        border = BorderStroke(0.5.dp, palette.accent.copy(alpha = 0.45f)),
+                        shadowElevation = 1.dp,
+                        modifier = Modifier.widthIn(min = 220.dp, max = 300.dp)
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(text = "🎟️ Bon d'amour", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = palette.accent)
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(text = message.content, fontSize = 13.sp, color = palette.textPrimary, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                            Spacer(modifier = Modifier.height(8.dp))
+                            when {
+                                used -> Text("Bon utilisé ✅", fontSize = 12.sp, color = palette.secondary, fontWeight = FontWeight.Medium)
+                                isSender -> Text("Pas encore utilisé", fontSize = 12.sp, color = palette.textSecondary)
+                                else -> Button(
+                                    onClick = { save(com.example.mikayala.util.ChatGames.with(message.mediaUrl, "1"), "Bon d'amour") },
+                                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) { Text(text = "Utiliser ce bon", fontSize = 13.sp, color = Color.White) }
+                            }
                         }
                     }
+                    ReactionsBadgeRow(reactions = groupedReactions, onToggleReaction = onToggleReaction)
                 }
             }
 
             else -> {
-                // Text Message Bubble with clickable URLs + Search Match Highlight + Grouped Reactions
-                val linkColor = if (isSender && !resolvedBubble.outlined) Color(0xFFBDF7DF) else palette.secondary
+                // Bulle Texte WhatsApp avec citation & horodatage/accusés intégrés à l'intérieur
+                val linkColor = if (isOutgoingSolidBubble) Color(0xFFBDF7DF) else palette.secondary
                 val searchBg = palette.secondary.copy(alpha = 0.35f)
                 val richText = remember(message.content, searchHighlightQuery, linkColor, searchBg) {
                     val content = message.content
@@ -2628,8 +2747,10 @@ private fun MessageBubble(
                         }
                     }
                 }
-                // 1 à 3 émojis seuls : affichés en grand, sans bulle (comme WhatsApp)
-                val bigEmojiCount = remember(message.content) { ChatTextHelpers.emojiOnlyCount(message.content) }
+                // 1 à 3 émojis seuls (sans citation) : affichés en grand sans bulle (comme WhatsApp)
+                val bigEmojiCount = remember(message.content, message.replyToContent) {
+                    if (message.replyToContent != null) 0 else ChatTextHelpers.emojiOnlyCount(message.content)
+                }
                 Column(horizontalAlignment = if (isSender) Alignment.End else Alignment.Start) {
                     if (bigEmojiCount in 1..3 && searchHighlightQuery.isBlank()) {
                         Text(
@@ -2638,21 +2759,67 @@ private fun MessageBubble(
                             lineHeight = 60.sp,
                             modifier = Modifier.padding(horizontal = 4.dp)
                         )
-                    } else Surface(
-                        shape = bubbleShape,
-                        color = resolvedBubble.background,
-                        border = if (resolvedBubble.outlined) BorderStroke(0.5.dp, palette.borderStrong) else null,
-                        modifier = Modifier.widthIn(min = minOf(80.dp, bubbleMaxWidth), max = bubbleMaxWidth)
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = palette.surfaceElevated.copy(alpha = 0.88f),
+                            border = BorderStroke(0.5.dp, palette.border)
                         ) {
-                            Text(
-                                text = richText,
-                                fontSize = 14.sp,
-                                color = resolvedBubble.text,
-                                lineHeight = 20.sp
-                            )
+                            Box(modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)) {
+                                BubbleMetaRow(
+                                    timeFormatted = timeFormatted,
+                                    isStarred = message.isStarred,
+                                    isEdited = message.editedAt != null,
+                                    isSender = isSender,
+                                    status = message.status,
+                                    onOutgoingSolidBubble = false
+                                )
+                            }
+                        }
+                    } else {
+                        Surface(
+                            shape = bubbleShape,
+                            color = resolvedBubble.background,
+                            border = if (resolvedBubble.outlined) BorderStroke(0.5.dp, palette.borderStrong) else if (!palette.isDark && !isSender) BorderStroke(0.5.dp, palette.border) else null,
+                            shadowElevation = 1.dp,
+                            modifier = Modifier.widthIn(min = minOf(88.dp, bubbleMaxWidth), max = bubbleMaxWidth)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(
+                                    start = 12.dp,
+                                    end = 11.dp,
+                                    top = if (message.replyToContent != null) 8.dp else 8.dp,
+                                    bottom = 6.dp
+                                )
+                            ) {
+                                if (message.replyToContent != null) {
+                                    InlineReplyQuote(
+                                        replySender = message.replyToSender,
+                                        replyContent = message.replyToContent,
+                                        onOutgoingSolidBubble = isOutgoingSolidBubble,
+                                        modifier = Modifier.padding(bottom = 6.dp),
+                                        onClick = if (!message.replyToId.isNullOrBlank()) ({ message.replyToId?.let(onJumpToMessage) }) else null
+                                    )
+                                }
+                                Text(
+                                    text = richText,
+                                    fontSize = 14.5.sp,
+                                    color = resolvedBubble.text,
+                                    lineHeight = 20.sp
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Box(
+                                    modifier = Modifier.align(Alignment.End)
+                                ) {
+                                    BubbleMetaRow(
+                                        timeFormatted = timeFormatted,
+                                        isStarred = message.isStarred,
+                                        isEdited = message.editedAt != null,
+                                        isSender = isSender,
+                                        status = message.status,
+                                        onOutgoingSolidBubble = isOutgoingSolidBubble
+                                    )
+                                }
+                            }
                         }
                     }
 
@@ -2660,24 +2827,6 @@ private fun MessageBubble(
                         reactions = groupedReactions,
                         onToggleReaction = onToggleReaction
                     )
-
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Row(
-                        modifier = Modifier.padding(horizontal = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        if (message.isStarred) {
-                            Icon(AppleSvgIcons.Star, contentDescription = "Favori", tint = AccentGold, modifier = Modifier.size(11.dp))
-                        }
-                        if (message.editedAt != null) {
-                            Text(text = "modifié", fontSize = 10.sp, color = palette.textMuted)
-                        }
-                        Text(text = timeFormatted, fontSize = 11.sp, color = palette.textMuted)
-                        if (isSender) {
-                            MessageStatusIndicator(status = message.status)
-                        }
-                    }
                 }
             }
         }
@@ -2728,6 +2877,104 @@ private fun MessageBubble(
 }
 
 @Composable
+private fun InlineReplyQuote(
+    replySender: String?,
+    replyContent: String,
+    onOutgoingSolidBubble: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null
+) {
+    val c = MikayalaColors
+    val bgColor = if (onOutgoingSolidBubble) Color.Black.copy(alpha = 0.22f) else c.surfaceSunken.copy(alpha = 0.85f)
+    val barColor = if (onOutgoingSolidBubble) Color(0xFF6EE7B7) else c.secondary
+    val titleColor = if (onOutgoingSolidBubble) Color(0xFF86EFAC) else c.secondary
+    val textColor = if (onOutgoingSolidBubble) Color.White.copy(alpha = 0.88f) else c.textSecondary
+
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = bgColor,
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(3.dp)
+                    .height(28.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(barColor)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Column {
+                Text(
+                    text = replySender ?: "Citation",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = titleColor,
+                    maxLines = 1
+                )
+                Text(
+                    text = replyContent,
+                    fontSize = 12.sp,
+                    color = textColor,
+                    maxLines = 2
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun BubbleMetaRow(
+    timeFormatted: String,
+    isStarred: Boolean,
+    isEdited: Boolean,
+    isSender: Boolean,
+    status: String,
+    onOutgoingSolidBubble: Boolean,
+    onMediaOverlay: Boolean = false
+) {
+    val c = MikayalaColors
+    val textColor = when {
+        onMediaOverlay -> Color.White.copy(alpha = 0.92f)
+        onOutgoingSolidBubble -> Color.White.copy(alpha = 0.78f)
+        else -> c.textMuted
+    }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        if (isStarred) {
+            Icon(
+                AppleSvgIcons.Star,
+                contentDescription = "Favori",
+                tint = AccentGold,
+                modifier = Modifier.size(10.dp)
+            )
+        }
+        if (isEdited) {
+            Text(text = "modifié", fontSize = 10.sp, color = textColor)
+        }
+        Text(
+            text = timeFormatted,
+            fontSize = 10.5.sp,
+            color = textColor
+        )
+        if (isSender) {
+            MessageStatusIndicator(
+                status = status,
+                onOutgoingBubble = onOutgoingSolidBubble,
+                onMediaOverlay = onMediaOverlay
+            )
+        }
+    }
+}
+
+@Composable
 fun ImageMessageItem(
     message: MessageEntity,
     isSender: Boolean,
@@ -2737,6 +2984,7 @@ fun ImageMessageItem(
     onRetryMedia: () -> Unit,
     onViewOnceOpened: () -> Unit
 ) {
+    val c = MikayalaColors
     var showFullScreenPhoto by remember { mutableStateOf(false) }
     var loadState by remember(message.mediaUrl) { mutableStateOf("INIT") }
 
@@ -2747,50 +2995,59 @@ fun ImageMessageItem(
         )
     }
 
+    val hasCaption = message.content.isNotBlank() &&
+        message.content != "Photo partagée 🖼️" &&
+        message.content != "Photo éphémère 📸" &&
+        message.content != "Photo instantanée 📸"
+
     Column(
         horizontalAlignment = if (isSender) Alignment.End else Alignment.Start,
-        modifier = Modifier.widthIn(max = 260.dp)
+        modifier = Modifier.widthIn(max = 264.dp)
     ) {
         if (message.isViewOnce) {
             Surface(
                 shape = RoundedCornerShape(18.dp),
-                color = if (message.isViewed) CardDarkElevated else MatteCardDark,
-                border = BorderStroke(1.dp, if (message.isViewed) Color.Gray.copy(alpha = 0.3f) else AccentRose),
+                color = if (message.isViewed) c.surfaceSunken else c.surfaceElevated,
+                border = BorderStroke(1.dp, if (message.isViewed) c.border else c.accent),
+                shadowElevation = 1.dp,
                 modifier = Modifier
-                    .widthIn(min = 180.dp, max = 240.dp)
+                    .widthIn(min = 190.dp, max = 250.dp)
                     .clickable(enabled = !message.isViewed) {
                         showFullScreenPhoto = true
                         onViewOnceOpened()
                     }
             ) {
-                Row(
-                    modifier = Modifier.padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = if (message.isViewed) Icons.Rounded.VisibilityOff else Icons.Rounded.Lock,
-                        contentDescription = null,
-                        tint = if (message.isViewed) TextSecondary else AccentRose,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = if (message.isViewed) "Photo vue 👁️" else "Photo éphémère (Appuyer) 🔒",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (message.isViewed) TextSecondary else TextPrimary
-                    )
+                Column(modifier = Modifier.padding(12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = if (message.isViewed) Icons.Rounded.VisibilityOff else Icons.Rounded.Lock,
+                            contentDescription = null,
+                            tint = if (message.isViewed) c.textSecondary else c.accent,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (message.isViewed) "Photo vue" else "Photo éphémère 🔒",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (message.isViewed) c.textSecondary else c.textPrimary
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+                        BubbleMetaRow(timeFormatted, message.isStarred, false, isSender, message.status, false)
+                    }
                 }
             }
         } else {
             Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = MatteCardDark,
-                border = BorderStroke(1.dp, MatteSquircleBorder),
+                shape = RoundedCornerShape(18.dp),
+                color = c.surfaceElevated,
+                border = BorderStroke(0.5.dp, c.borderStrong),
+                shadowElevation = 2.dp,
                 modifier = Modifier
-                    .width(240.dp)
-                    .heightIn(min = 180.dp, max = 260.dp)
-                    .clip(RoundedCornerShape(20.dp))
+                    .width(248.dp)
+                    .clip(RoundedCornerShape(18.dp))
                     .clickable {
                         if (!message.mediaUrl.isNullOrEmpty()) {
                             showFullScreenPhoto = true
@@ -2799,101 +3056,139 @@ fun ImageMessageItem(
                         }
                     }
             ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color(0xFF1E293B)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (!message.mediaUrl.isNullOrEmpty()) {
-                        coil.compose.AsyncImage(
-                            model = message.mediaUrl,
-                            contentDescription = "Photo partagée",
-                            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                            onLoading = {
-                                loadState = "LOADING"
-                                Log.d("ChatScreen", "[MIKAYALA_MEDIA_UI] messageId=${message.id} type=image storagePath=${message.storagePath} mediaUrl=${message.mediaUrl} loadState=LOADING")
-                            },
-                            onSuccess = {
-                                loadState = "SUCCESS"
-                                Log.d("ChatScreen", "[MIKAYALA_MEDIA_UI] messageId=${message.id} type=image storagePath=${message.storagePath} mediaUrl=${message.mediaUrl} loadState=SUCCESS")
-                            },
-                            onError = { errorState ->
-                                loadState = "ERROR"
-                                Log.e("ChatScreen", "[MIKAYALA_MEDIA_UI_ERROR] messageId=${message.id} type=image url=${message.mediaUrl} error=${errorState.result.throwable.message}")
-                            },
-                            modifier = Modifier.fillMaxSize()
-                        )
-                        if (loadState == "LOADING") {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .background(Color(0x55000000)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                CircularProgressIndicator(
-                                    color = VibrantCyan,
-                                    strokeWidth = 2.dp,
-                                    modifier = Modifier.size(28.dp)
-                                )
+                Column {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 180.dp, max = 260.dp)
+                            .padding(3.dp)
+                            .clip(RoundedCornerShape(15.dp))
+                            .background(c.surfaceSunken),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (!message.mediaUrl.isNullOrEmpty()) {
+                            coil.compose.AsyncImage(
+                                model = message.mediaUrl,
+                                contentDescription = "Photo partagée",
+                                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                                onLoading = {
+                                    loadState = "LOADING"
+                                    Log.d("ChatScreen", "[MIKAYALA_MEDIA_UI] messageId=${message.id} type=image storagePath=${message.storagePath} mediaUrl=${message.mediaUrl} loadState=LOADING")
+                                },
+                                onSuccess = {
+                                    loadState = "SUCCESS"
+                                    Log.d("ChatScreen", "[MIKAYALA_MEDIA_UI] messageId=${message.id} type=image storagePath=${message.storagePath} mediaUrl=${message.mediaUrl} loadState=SUCCESS")
+                                },
+                                onError = { errorState ->
+                                    loadState = "ERROR"
+                                    Log.e("ChatScreen", "[MIKAYALA_MEDIA_UI_ERROR] messageId=${message.id} type=image url=${message.mediaUrl} error=${errorState.result.throwable.message}")
+                                },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                            if (loadState == "LOADING") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(Color(0x55000000)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    CircularProgressIndicator(
+                                        color = c.secondary,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(28.dp)
+                                    )
+                                }
+                            } else if (loadState == "ERROR") {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(c.surfaceElevated.copy(alpha = 0.92f))
+                                        .padding(8.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.BrokenImage,
+                                        contentDescription = "Erreur",
+                                        tint = c.danger,
+                                        modifier = Modifier.size(28.dp)
+                                    )
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        text = "Erreur de chargement",
+                                        fontSize = 11.sp,
+                                        color = c.textSecondary
+                                    )
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    TextButton(
+                                        onClick = onRetryMedia,
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(text = "Réessayer", fontSize = 11.sp, color = c.secondary)
+                                    }
+                                }
                             }
-                        } else if (loadState == "ERROR") {
+                        } else {
                             Column(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .background(Color(0xD91F0C16))
-                                    .padding(8.dp),
+                                    .padding(12.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.Center
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.BrokenImage,
-                                    contentDescription = "Erreur",
-                                    tint = AccentRose,
+                                CircularProgressIndicator(
+                                    color = c.secondary,
+                                    strokeWidth = 2.dp,
                                     modifier = Modifier.size(28.dp)
                                 )
-                                Spacer(modifier = Modifier.height(4.dp))
+                                Spacer(modifier = Modifier.height(8.dp))
                                 Text(
-                                    text = "Erreur de chargement",
+                                    text = "Chargement de la photo…",
                                     fontSize = 11.sp,
-                                    color = TextSecondary
+                                    color = c.textSecondary
                                 )
-                                Spacer(modifier = Modifier.height(4.dp))
-                                TextButton(
-                                    onClick = onRetryMedia,
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                                ) {
-                                    Text(text = "Réessayer 🔄", fontSize = 11.sp, color = VibrantCyan)
+                                if (!message.storagePath.isNullOrEmpty()) {
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    TextButton(
+                                        onClick = onRetryMedia,
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(text = "Rafraîchir", fontSize = 10.sp, color = c.secondary)
+                                    }
                                 }
                             }
                         }
-                    } else {
+
+                        // Pilule WhatsApp sur l'image quand il n'y a pas de légende
+                        if (!hasCaption) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = Color.Black.copy(alpha = 0.56f),
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(6.dp)
+                            ) {
+                                Box(modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)) {
+                                    BubbleMetaRow(timeFormatted, message.isStarred, false, isSender, message.status, false, onMediaOverlay = true)
+                                }
+                            }
+                        }
+                    }
+
+                    if (hasCaption) {
                         Column(
                             modifier = Modifier
-                                .fillMaxSize()
-                                .padding(12.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
                         ) {
-                            CircularProgressIndicator(
-                                color = VibrantCyan,
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.size(28.dp)
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
                             Text(
-                                text = "Envoi / Chargement photo...",
-                                fontSize = 11.sp,
-                                color = TextSecondary
+                                text = message.content,
+                                fontSize = 13.5.sp,
+                                color = c.textPrimary
                             )
-                            if (!message.storagePath.isNullOrEmpty()) {
-                                Spacer(modifier = Modifier.height(4.dp))
-                                TextButton(
-                                    onClick = onRetryMedia,
-                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
-                                ) {
-                                    Text(text = "Rafraîchir 🔄", fontSize = 10.sp, color = VibrantCyan)
-                                }
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+                                BubbleMetaRow(timeFormatted, message.isStarred, false, isSender, message.status, false)
                             }
                         }
                     }
@@ -2901,40 +3196,11 @@ fun ImageMessageItem(
             }
         }
 
-        if (message.content.isNotBlank() && message.content != "Photo partagée 🖼️" && message.content != "Photo éphémère 📸" && message.content != "Photo instantanée 📸") {
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = message.content,
-                fontSize = 13.sp,
-                color = TextPrimary,
-                modifier = Modifier.padding(horizontal = 4.dp)
-            )
-        }
-
         // Persistent Emoji Reactions Row
         ReactionsBadgeRow(
             reactions = groupedReactions,
             onToggleReaction = onToggleReaction
         )
-
-        Spacer(modifier = Modifier.height(3.dp))
-        Row(
-            modifier = Modifier.padding(horizontal = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            if (message.isStarred) {
-                Icon(AppleSvgIcons.Star, contentDescription = "Favori", tint = AccentGold, modifier = Modifier.size(11.dp))
-            }
-            Text(
-                text = timeFormatted,
-                fontSize = 11.sp,
-                color = MikayalaColors.textMuted
-            )
-            if (isSender) {
-                MessageStatusIndicator(status = message.status)
-            }
-        }
     }
 
     if (showFullScreenPhoto && !message.mediaUrl.isNullOrEmpty()) {
@@ -2955,20 +3221,22 @@ fun VideoMessageItem(
     onToggleReaction: (String) -> Unit = {},
     onRetryMedia: () -> Unit
 ) {
+    val c = MikayalaColors
     var showFullScreenVideo by remember { mutableStateOf(false) }
+    val hasCaption = message.content.isNotBlank() && message.content != "Vidéo partagée 🎬"
 
     Column(
         horizontalAlignment = if (isSender) Alignment.End else Alignment.Start,
-        modifier = Modifier.widthIn(max = 260.dp)
+        modifier = Modifier.widthIn(max = 264.dp)
     ) {
         Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = MatteCardDark,
-            border = BorderStroke(1.dp, MatteSquircleBorder),
+            shape = RoundedCornerShape(18.dp),
+            color = c.surfaceElevated,
+            border = BorderStroke(0.5.dp, c.borderStrong),
+            shadowElevation = 2.dp,
             modifier = Modifier
-                .width(240.dp)
-                .height(180.dp)
-                .clip(RoundedCornerShape(20.dp))
+                .width(248.dp)
+                .clip(RoundedCornerShape(18.dp))
                 .clickable {
                     if (!message.mediaUrl.isNullOrEmpty()) {
                         showFullScreenVideo = true
@@ -2977,98 +3245,125 @@ fun VideoMessageItem(
                     }
                 }
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color(0xFF0F172A)),
-                contentAlignment = Alignment.Center
-            ) {
-                if (!message.mediaUrl.isNullOrEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(
-                                Brush.verticalGradient(
-                                    listOf(Color(0xFF1E293B), Color(0xFF0F172A))
-                                )
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Surface(
-                            shape = CircleShape,
-                            color = VibrantCyan,
-                            shadowElevation = 6.dp,
-                            modifier = Modifier.size(52.dp)
+            Column {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(176.dp)
+                        .padding(3.dp)
+                        .clip(RoundedCornerShape(15.dp))
+                        .background(Color(0xFF0F172A)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (!message.mediaUrl.isNullOrEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(
+                                    Brush.verticalGradient(
+                                        listOf(Color(0xFF1F1633), Color(0xFF0E1D19))
+                                    )
+                                ),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                                Icon(
-                                    imageVector = Icons.Rounded.PlayArrow,
-                                    contentDescription = "Lire vidéo",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(32.dp)
-                                )
+                            Surface(
+                                shape = CircleShape,
+                                color = c.secondary,
+                                shadowElevation = 6.dp,
+                                modifier = Modifier.size(52.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.PlayArrow,
+                                        contentDescription = "Lire vidéo",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(32.dp)
+                                    )
+                                }
+                            }
+
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = Color.Black.copy(alpha = 0.6f),
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .padding(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Videocam,
+                                        contentDescription = null,
+                                        tint = c.secondary,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("VIDÉO", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                                }
                             }
                         }
-
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = Color.Black.copy(alpha = 0.65f),
+                    } else {
+                        Column(
                             modifier = Modifier
-                                .align(Alignment.TopStart)
-                                .padding(8.dp)
+                                .fillMaxSize()
+                                .padding(12.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Videocam,
-                                    contentDescription = null,
-                                    tint = VibrantCyan,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("VIDÉO", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                            CircularProgressIndicator(
+                                color = c.secondary,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(28.dp)
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text("Préparation de la vidéo…", fontSize = 11.sp, color = Color.White.copy(alpha = 0.75f))
+                            if (!message.storagePath.isNullOrEmpty()) {
+                                Spacer(modifier = Modifier.height(4.dp))
+                                TextButton(
+                                    onClick = onRetryMedia,
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                                ) {
+                                    Text("Rafraîchir", fontSize = 10.sp, color = c.secondary)
+                                }
                             }
                         }
                     }
-                } else {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(12.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
-                    ) {
-                        CircularProgressIndicator(
-                            color = VibrantCyan,
-                            strokeWidth = 2.dp,
-                            modifier = Modifier.size(28.dp)
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text("Préparation de la vidéo...", fontSize = 11.sp, color = TextSecondary)
-                        if (!message.storagePath.isNullOrEmpty()) {
-                            Spacer(modifier = Modifier.height(4.dp))
-                            TextButton(
-                                onClick = onRetryMedia,
-                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
-                            ) {
-                                Text("Rafraîchir 🔄", fontSize = 10.sp, color = VibrantCyan)
+
+                    if (!hasCaption) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = Color.Black.copy(alpha = 0.56f),
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(6.dp)
+                        ) {
+                            Box(modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)) {
+                                BubbleMetaRow(timeFormatted, message.isStarred, false, isSender, message.status, false, onMediaOverlay = true)
                             }
                         }
                     }
                 }
-            }
-        }
 
-        if (message.content.isNotBlank() && message.content != "Vidéo partagée 🎬") {
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = message.content,
-                fontSize = 13.sp,
-                color = TextPrimary,
-                modifier = Modifier.padding(horizontal = 4.dp)
-            )
+                if (hasCaption) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = message.content,
+                            fontSize = 13.5.sp,
+                            color = c.textPrimary
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+                            BubbleMetaRow(timeFormatted, message.isStarred, false, isSender, message.status, false)
+                        }
+                    }
+                }
+            }
         }
 
         // Persistent Emoji Reactions Row
@@ -3076,25 +3371,6 @@ fun VideoMessageItem(
             reactions = groupedReactions,
             onToggleReaction = onToggleReaction
         )
-
-        Spacer(modifier = Modifier.height(3.dp))
-        Row(
-            modifier = Modifier.padding(horizontal = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            if (message.isStarred) {
-                Icon(AppleSvgIcons.Star, contentDescription = "Favori", tint = AccentGold, modifier = Modifier.size(11.dp))
-            }
-            Text(
-                text = timeFormatted,
-                fontSize = 11.sp,
-                color = MikayalaColors.textMuted
-            )
-            if (isSender) {
-                MessageStatusIndicator(status = message.status)
-            }
-        }
     }
 
     if (showFullScreenVideo && !message.mediaUrl.isNullOrEmpty()) {

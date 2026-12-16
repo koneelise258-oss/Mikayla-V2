@@ -47,14 +47,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.VolumeDown
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CallEnd
 import androidx.compose.material.icons.rounded.Cameraswitch
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.Person
-import androidx.compose.material.icons.rounded.VolumeUp
-import androidx.compose.material.icons.rounded.VolumeDown
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.VideocamOff
 import androidx.compose.material3.Icon
@@ -199,23 +199,12 @@ fun ActiveCallOverlay(
         onDispose { call?.disposeUi() }
     }
 
-    // L'écran reste allumé pendant l'appel ; en appel vocal sans haut-parleur, il s'éteint quand le
-    // téléphone est contre l'oreille (capteur de proximité), comme un appel classique.
-    val proximityWakeLock = remember {
-        try {
-            val pm = context.getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager
-            if (pm.isWakeLockLevelSupported(android.os.PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK)) {
-                pm.newWakeLock(android.os.PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK, "mikayla:appel_oreille")
-                    .apply { setReferenceCounted(false) }
-            } else null
-        } catch (_: Exception) { null }
-    }
+    // L'écran reste allumé pendant l'appel sans extinction automatique via capteur de proximité.
     DisposableEffect(Unit) {
         val window = (context as? android.app.Activity)?.window
         window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         onDispose {
             window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            try { if (proximityWakeLock?.isHeld == true) proximityWakeLock.release() } catch (_: Exception) {}
         }
     }
 
@@ -227,16 +216,6 @@ fun ActiveCallOverlay(
     val speakerOn = currentCall?.speakerOn?.collectAsState()?.value ?: isVideo
     val cameraOn = currentCall?.cameraOn?.collectAsState()?.value ?: isVideo
     val frontCamera = currentCall?.frontCamera?.collectAsState()?.value ?: true
-
-    // Oreille : seulement en vocal, décroché, haut-parleur coupé et écran d'appel affiché en grand
-    val useProximity = !isVideo && accepted && !speakerOn && !minimized &&
-        state != WebRtcCall.State.ENDED && state != WebRtcCall.State.FAILED && call != null
-    LaunchedEffect(useProximity) {
-        try {
-            if (useProximity) { if (proximityWakeLock?.isHeld == false) proximityWakeLock.acquire(3 * 60 * 60 * 1000L) }
-            else if (proximityWakeLock?.isHeld == true) proximityWakeLock.release()
-        } catch (_: Exception) {}
-    }
 
     var seconds by remember { mutableIntStateOf(0) }
     LaunchedEffect(state) {
@@ -507,7 +486,11 @@ fun ActiveCallOverlay(
                     SmallCallButton(if (micOn) Icons.Rounded.Mic else Icons.Rounded.MicOff, if (micOn) "Micro" else "Muet", active = !micOn) {
                         currentCall?.toggleMic()
                     }
-                    SmallCallButton(if (speakerOn) Icons.Rounded.VolumeUp else Icons.Rounded.VolumeDown, if (speakerOn) "Haut-parleur" else "Écouteur", active = speakerOn) {
+                    SmallCallButton(
+                        if (speakerOn) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeDown,
+                        if (speakerOn) "Haut-parleur" else "Écouteur",
+                        active = speakerOn
+                    ) {
                         currentCall?.toggleSpeaker()
                     }
                     if (isVideo) {

@@ -13,15 +13,30 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.unit.dp
-import com.example.mikayala.theme.*
+import com.example.mikayala.theme.MikayalaColors
 
 @Composable
 fun MessageStatusIndicator(
     status: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onOutgoingBubble: Boolean = false,
+    onMediaOverlay: Boolean = false
 ) {
+    val c = MikayalaColors
+    val neutralTint = when {
+        onMediaOverlay -> Color.White.copy(alpha = 0.85f)
+        onOutgoingBubble -> Color.White.copy(alpha = 0.72f)
+        else -> c.textMuted
+    }
+    val readTint = when {
+        onMediaOverlay -> Color(0xFF5CE1E6)
+        onOutgoingBubble -> Color(0xFF6EE7B7)
+        c.isDark -> Color(0xFF5CE1E6)
+        else -> Color(0xFF0284C7)
+    }
+
     Box(
-        modifier = modifier.size(15.dp),
+        modifier = modifier.size(16.dp),
         contentAlignment = Alignment.Center
     ) {
         when (status) {
@@ -29,25 +44,21 @@ fun MessageStatusIndicator(
                 Icon(
                     imageVector = Icons.Rounded.AccessTime,
                     contentDescription = "En attente / Envoi",
-                    tint = TextMuted,
+                    tint = neutralTint,
                     modifier = Modifier.size(11.dp)
                 )
             }
             "sent" -> {
-                // Simple coche grise
-                SingleCheck(color = StatusSent)
+                SingleCheck(color = neutralTint)
             }
             "delivered" -> {
-                // Double coche grise
-                DoubleCheck(color = StatusGrey)
+                DoubleCheck(color = neutralTint)
             }
             "read" -> {
-                // Double coche bleue
-                DoubleCheck(color = StatusBlue)
+                DoubleCheck(color = readTint)
             }
             else -> {
-                // Unknown server status: fallback to sent (SingleCheck), never assume read
-                SingleCheck(color = StatusSent)
+                SingleCheck(color = neutralTint)
             }
         }
     }
@@ -56,10 +67,10 @@ fun MessageStatusIndicator(
 @Composable
 fun SingleCheck(color: Color) {
     Canvas(modifier = Modifier.size(13.dp)) {
-        val stroke = 1.6.dp.toPx()
-        val start = Offset(size.width * 0.15f, size.height * 0.52f)
+        val stroke = 1.65.dp.toPx()
+        val start = Offset(size.width * 0.14f, size.height * 0.54f)
         val mid = Offset(size.width * 0.42f, size.height * 0.80f)
-        val end = Offset(size.width * 0.88f, size.height * 0.25f)
+        val end = Offset(size.width * 0.88f, size.height * 0.24f)
 
         drawLine(color, start, mid, strokeWidth = stroke, cap = StrokeCap.Round)
         drawLine(color, mid, end, strokeWidth = stroke, cap = StrokeCap.Round)
@@ -68,20 +79,18 @@ fun SingleCheck(color: Color) {
 
 @Composable
 fun DoubleCheck(color: Color) {
-    Canvas(modifier = Modifier.size(15.dp)) {
-        val stroke = 1.6.dp.toPx()
-        // First tick
-        val start1 = Offset(size.width * 0.08f, size.height * 0.52f)
-        val mid1 = Offset(size.width * 0.35f, size.height * 0.80f)
-        val end1 = Offset(size.width * 0.70f, size.height * 0.25f)
+    Canvas(modifier = Modifier.size(16.dp)) {
+        val stroke = 1.65.dp.toPx()
+        val start1 = Offset(size.width * 0.06f, size.height * 0.54f)
+        val mid1 = Offset(size.width * 0.31f, size.height * 0.80f)
+        val end1 = Offset(size.width * 0.65f, size.height * 0.24f)
 
         drawLine(color, start1, mid1, strokeWidth = stroke, cap = StrokeCap.Round)
         drawLine(color, mid1, end1, strokeWidth = stroke, cap = StrokeCap.Round)
 
-        // Second tick shifted right
-        val start2 = Offset(size.width * 0.28f, size.height * 0.52f)
-        val mid2 = Offset(size.width * 0.55f, size.height * 0.80f)
-        val end2 = Offset(size.width * 0.90f, size.height * 0.25f)
+        val start2 = Offset(size.width * 0.31f, size.height * 0.54f)
+        val mid2 = Offset(size.width * 0.56f, size.height * 0.80f)
+        val end2 = Offset(size.width * 0.92f, size.height * 0.24f)
 
         drawLine(color, start2, mid2, strokeWidth = stroke, cap = StrokeCap.Round)
         drawLine(color, mid2, end2, strokeWidth = stroke, cap = StrokeCap.Round)

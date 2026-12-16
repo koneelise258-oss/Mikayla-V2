@@ -993,67 +993,147 @@ fun SettingsScreen(
 
         if (section == null) {
             item {
-                Text(text = "Paramètres", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = TextPrimary, modifier = Modifier.padding(top = 4.dp))
+                val p = MikayalaColors
+                Text(
+                    text = "Paramètres",
+                    fontSize = 26.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = p.textPrimary,
+                    modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
+                )
             }
         }
+        // --- 1. PROFIL HERO CARD EN HAUT (style iOS 18 & WhatsApp) ---
         if (section == null) {
             item {
-                val palette = MikayalaColors
-                Column {
-                    SettingsCategoryRow(AppleSvgIcons.Person, palette.accent, "Mon compte", "Profils, surnoms, jumelage, Version Cloud Firebase", modifier = Modifier.testTag("settings_cat_couple")) { section = "couple" }
-                    SettingsCategoryRow(AppleSvgIcons.Shield, palette.accent, "Confidentialité et sécurité", "Présence, accusés de lecture, codes PIN, verrouillage", modifier = Modifier.testTag("settings_cat_privacy")) { section = "privacy" }
-                    SettingsCategoryRow(AppleSvgIcons.Bell, AccentGold, "Notifications", "Aperçus, son, vibration, catégories", modifier = Modifier.testTag("settings_cat_notifications")) { section = "notifications" }
-                    SettingsCategoryRow(AppleSvgIcons.Chat, palette.secondary, "Conversations", "Fond d'écran, motifs, bulles, police, médias", modifier = Modifier.testTag("settings_cat_conversations")) { section = "conversations" }
-                    SettingsCategoryRow(AppleSvgIcons.Phone, palette.secondary, "Appels", "Notifications d'appel, micro et caméra", modifier = Modifier.testTag("settings_cat_calls")) { section = "calls" }
-                    SettingsCategoryRow(AppleSvgIcons.Storage, TextSecondary, "Stockage et données", "Espace utilisé, cache, sauvegardes", modifier = Modifier.testTag("settings_cat_storage")) { section = "storage" }
-                    SettingsCategoryRow(AppleSvgIcons.Palette, palette.accent, "Apparence", "Palette Violet & Vert, barre de navigation, thème, icône", modifier = Modifier.testTag("settings_cat_appearance")) { section = "appearance" }
-                    SettingsCategoryRow(AppleSvgIcons.Calendar, palette.secondary, "Calendrier et cycle", "Anniversaire, rappels, notifications du cycle", modifier = Modifier.testTag("settings_cat_calendar_cycle")) { section = "calendar_cycle" }
-                    SettingsCategoryRow(AppleSvgIcons.Gamepad, AccentGold, "Jeux", "Notifications d'invitation et de tour", modifier = Modifier.testTag("settings_cat_games")) { section = "games" }
-                    SettingsCategoryRow(AppleSvgIcons.Wifi, palette.accent, "P2P et connexion locale", "En ligne ou hors-ligne (liaison directe)", modifier = Modifier.testTag("settings_cat_connection")) { section = "connection" }
-                }
-            }
-        }
-        // --- 1. PROFIL (ligne façon messagerie : avatar, nom, statut) ---
-        if (section == null) {
-            item {
+                val p = MikayalaColors
                 val days = remember(coupleSpace.anniversaryDate) {
                     java.util.concurrent.TimeUnit.MILLISECONDS.toDays(System.currentTimeMillis() - (coupleSpace.anniversaryDate.takeIf { it > 0L } ?: System.currentTimeMillis())).coerceAtLeast(0)
                 }
-                Row(
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = p.surfaceElevated,
+                    border = BorderStroke(0.5.dp, p.border),
+                    shadowElevation = 1.dp,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
+                        .clip(RoundedCornerShape(20.dp))
                         .clickable { showProfileModal = true }
-                        .padding(horizontal = 4.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(
-                        modifier = Modifier.size(60.dp).clip(CircleShape).background(com.example.mikayala.theme.MikayalaColors.accentSoft),
-                        contentAlignment = Alignment.Center
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (settings.avatarUrl.isNotBlank()) {
-                            coil.compose.AsyncImage(
-                                model = settings.avatarUrl,
-                                contentDescription = "Ma photo",
-                                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        } else {
-                            Icon(Icons.Rounded.Person, contentDescription = "Ma photo", tint = com.example.mikayala.theme.MikayalaColors.accent, modifier = Modifier.size(32.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(60.dp)
+                                .clip(CircleShape)
+                                .background(p.accentSoft)
+                                .border(1.5.dp, Brush.linearGradient(listOf(p.accent, p.secondary)), CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (settings.avatarUrl.isNotBlank()) {
+                                coil.compose.AsyncImage(
+                                    model = settings.avatarUrl,
+                                    contentDescription = "Ma photo",
+                                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                Icon(Icons.Rounded.Person, contentDescription = "Ma photo", tint = p.accent, modifier = Modifier.size(30.dp))
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(14.dp))
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(text = settings.displayName.ifBlank { "Mon profil" }, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = p.textPrimary)
+                            Text(text = settings.customStatus, fontSize = 13.sp, color = p.textSecondary, maxLines = 1)
+                            if (coupleSpace.isPaired) {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = p.secondarySoft,
+                                    modifier = Modifier.padding(top = 2.dp)
+                                ) {
+                                    Text(
+                                        text = "Avec ${settings.partnerNickname.ifBlank { "votre partenaire" }} · $days j ensemble",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = p.secondary,
+                                        maxLines = 1,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                        }
+                        Icon(Icons.Rounded.ChevronRight, contentDescription = "Modifier le profil", tint = p.textMuted)
+                    }
+                }
+            }
+        }
+        if (section == null) {
+            item {
+                val p = MikayalaColors
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    // Groupe 1 : Compte & Connexion
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = p.surfaceElevated,
+                        border = BorderStroke(0.5.dp, p.border),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 12.dp)) {
+                            SettingsCategoryRow(AppleSvgIcons.Person, p.accent, "Mon compte", "Profils, surnoms, jumelage, sauvegarde", modifier = Modifier.testTag("settings_cat_couple")) { section = "couple" }
+                            HorizontalDivider(thickness = 0.5.dp, color = p.border)
+                            SettingsCategoryRow(AppleSvgIcons.Wifi, p.secondary, "P2P et connexion locale", "En ligne ou hors-ligne (liaison directe)", modifier = Modifier.testTag("settings_cat_connection")) { section = "connection" }
                         }
                     }
-                    Spacer(modifier = Modifier.width(16.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(text = settings.displayName.ifBlank { "Mon profil" }, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
-                        Text(text = settings.customStatus, fontSize = 13.sp, color = TextSecondary, maxLines = 1)
-                        if (coupleSpace.isPaired) {
-                            Text(
-                                text = "Avec ${settings.partnerNickname.ifBlank { "votre partenaire" }} · $days jour${if (days > 1) "s" else ""} ensemble",
-                                fontSize = 12.sp, color = AccentRose, maxLines = 1
-                            )
+
+                    // Groupe 2 : Confidentialité & Alertes
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = p.surfaceElevated,
+                        border = BorderStroke(0.5.dp, p.border),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 12.dp)) {
+                            SettingsCategoryRow(AppleSvgIcons.Shield, p.accent, "Confidentialité et sécurité", "Présence, accusés de lecture, codes PIN, verrouillage", modifier = Modifier.testTag("settings_cat_privacy")) { section = "privacy" }
+                            HorizontalDivider(thickness = 0.5.dp, color = p.border)
+                            SettingsCategoryRow(AppleSvgIcons.Bell, AccentGold, "Notifications", "Aperçus, son, vibration, catégories", modifier = Modifier.testTag("settings_cat_notifications")) { section = "notifications" }
                         }
                     }
-                    Icon(Icons.Rounded.ChevronRight, contentDescription = "Modifier le profil", tint = TextMuted)
+
+                    // Groupe 3 : Conversations, Appels, Apparence & Stockage
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = p.surfaceElevated,
+                        border = BorderStroke(0.5.dp, p.border),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 12.dp)) {
+                            SettingsCategoryRow(AppleSvgIcons.Chat, p.secondary, "Conversations", "Fond d'écran, motifs, bulles, police, médias", modifier = Modifier.testTag("settings_cat_conversations")) { section = "conversations" }
+                            HorizontalDivider(thickness = 0.5.dp, color = p.border)
+                            SettingsCategoryRow(AppleSvgIcons.Phone, p.secondary, "Appels", "Notifications d'appel, micro et caméra", modifier = Modifier.testTag("settings_cat_calls")) { section = "calls" }
+                            HorizontalDivider(thickness = 0.5.dp, color = p.border)
+                            SettingsCategoryRow(AppleSvgIcons.Palette, p.accent, "Apparence", "Palette Violet & Vert, barre de navigation, thème, icône", modifier = Modifier.testTag("settings_cat_appearance")) { section = "appearance" }
+                            HorizontalDivider(thickness = 0.5.dp, color = p.border)
+                            SettingsCategoryRow(AppleSvgIcons.Storage, p.textSecondary, "Stockage et données", "Espace utilisé, cache, sauvegardes", modifier = Modifier.testTag("settings_cat_storage")) { section = "storage" }
+                        }
+                    }
+
+                    // Groupe 4 : Calendrier, Cycle & Jeux
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = p.surfaceElevated,
+                        border = BorderStroke(0.5.dp, p.border),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 12.dp)) {
+                            SettingsCategoryRow(AppleSvgIcons.Calendar, p.secondary, "Calendrier et cycle", "Anniversaire, rappels, notifications du cycle", modifier = Modifier.testTag("settings_cat_calendar_cycle")) { section = "calendar_cycle" }
+                            HorizontalDivider(thickness = 0.5.dp, color = p.border)
+                            SettingsCategoryRow(AppleSvgIcons.Gamepad, AccentGold, "Jeux", "Notifications d'invitation et de tour", modifier = Modifier.testTag("settings_cat_games")) { section = "games" }
+                        }
+                    }
                 }
             }
         }
@@ -1783,20 +1863,22 @@ fun SettingsScreen(
 
 @Composable
 private fun SettingsInfoRow(label: String, value: String) {
+    val p = MikayalaColors
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(label, fontSize = 15.sp, color = TextPrimary, modifier = Modifier.weight(1f))
-        Text(value, fontSize = 15.sp, color = TextSecondary, fontWeight = FontWeight.Medium)
+        Text(label, fontSize = 15.sp, color = p.textPrimary, modifier = Modifier.weight(1f))
+        Text(value, fontSize = 15.sp, color = p.textSecondary, fontWeight = FontWeight.Medium)
     }
 }
 
 @Composable
 private fun SettingsGroupTitle(text: String) {
+    val p = MikayalaColors
     Text(
         text = text.uppercase(),
-        fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp, color = AccentRose,
+        fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp, color = p.accent,
         modifier = Modifier.padding(top = 8.dp, start = 4.dp)
     )
 }
@@ -1809,6 +1891,7 @@ private fun SettingsSwitchRow(
     enabled: Boolean = true,
     onCheckedChange: (Boolean) -> Unit
 ) {
+    val p = MikayalaColors
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1817,20 +1900,21 @@ private fun SettingsSwitchRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            Text(text = title, fontSize = 16.sp, color = if (enabled) TextPrimary else TextSecondary)
-            Text(text = subtitle, fontSize = 13.sp, color = TextSecondary)
+            Text(text = title, fontSize = 16.sp, color = if (enabled) p.textPrimary else p.textSecondary)
+            Text(text = subtitle, fontSize = 13.sp, color = p.textSecondary)
         }
         Switch(
             checked = checked,
             enabled = enabled,
             onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = AccentRose)
+            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = p.secondary)
         )
     }
 }
 
 @Composable
 private fun SettingsRadioRow(selected: Boolean, title: String, subtitle: String, onClick: () -> Unit) {
+    val p = MikayalaColors
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1838,11 +1922,11 @@ private fun SettingsRadioRow(selected: Boolean, title: String, subtitle: String,
             .padding(horizontal = 4.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        RadioButton(selected = selected, onClick = onClick, colors = RadioButtonDefaults.colors(selectedColor = AccentRose))
+        RadioButton(selected = selected, onClick = onClick, colors = RadioButtonDefaults.colors(selectedColor = p.accent))
         Spacer(modifier = Modifier.width(8.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Text(text = title, fontSize = 15.sp, color = TextPrimary)
-            if (subtitle.isNotBlank()) Text(text = subtitle, fontSize = 12.sp, color = TextSecondary)
+            Text(text = title, fontSize = 15.sp, color = p.textPrimary)
+            if (subtitle.isNotBlank()) Text(text = subtitle, fontSize = 12.sp, color = p.textSecondary)
         }
     }
 }
@@ -2158,25 +2242,28 @@ private fun SettingsCategoryRow(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
+    val p = MikayalaColors
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = 56.dp)
+            .heightIn(min = 58.dp)
             .clickable(onClick = onClick)
             .padding(horizontal = 4.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
-            modifier = Modifier.size(44.dp).clip(CircleShape).background(tint.copy(alpha = 0.15f)),
+            modifier = Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(tint.copy(alpha = 0.15f)),
             contentAlignment = Alignment.Center
         ) {
-            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(21.dp))
+            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
         }
-        Spacer(modifier = Modifier.width(16.dp))
+        Spacer(modifier = Modifier.width(14.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Text(text = title, fontSize = 16.sp, fontWeight = FontWeight.Medium, color = TextPrimary)
-            Text(text = subtitle, fontSize = 13.sp, color = TextSecondary, maxLines = 2)
+            Text(text = title, fontSize = 15.5.sp, fontWeight = FontWeight.Medium, color = p.textPrimary)
+            Text(text = subtitle, fontSize = 12.5.sp, color = p.textSecondary, maxLines = 2)
         }
+        Spacer(modifier = Modifier.width(8.dp))
+        Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = p.textMuted, modifier = Modifier.size(18.dp))
     }
 }
 
@@ -2188,7 +2275,7 @@ private fun SettingRow(
     subtitle: String,
     onClick: () -> Unit
 ) {
-    // Même présentation que SettingsCategoryRow : une seule grammaire visuelle dans les Paramètres
+    val p = MikayalaColors
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -2198,16 +2285,17 @@ private fun SettingRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
-            modifier = Modifier.size(44.dp).clip(CircleShape).background(iconTint.copy(alpha = 0.15f)),
+            modifier = Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(iconTint.copy(alpha = 0.15f)),
             contentAlignment = Alignment.Center
         ) {
-            Icon(imageVector = icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(22.dp))
+            Icon(imageVector = icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(20.dp))
         }
-        Spacer(modifier = Modifier.width(16.dp))
+        Spacer(modifier = Modifier.width(14.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Text(text = title, fontSize = 16.sp, fontWeight = FontWeight.Medium, color = TextPrimary)
-            Text(text = subtitle, fontSize = 13.sp, color = TextSecondary, maxLines = 2)
+            Text(text = title, fontSize = 15.5.sp, fontWeight = FontWeight.Medium, color = p.textPrimary)
+            Text(text = subtitle, fontSize = 12.5.sp, color = p.textSecondary, maxLines = 2)
         }
-        Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = TextMuted, modifier = Modifier.size(20.dp))
+        Spacer(modifier = Modifier.width(8.dp))
+        Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = p.textMuted, modifier = Modifier.size(18.dp))
     }
 }

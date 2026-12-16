@@ -5,14 +5,36 @@ import android.media.PlaybackParams
 import android.net.Uri
 import android.os.Build
 import android.util.Log
-import androidx.compose.animation.core.*
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
@@ -20,30 +42,42 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.runtime.*
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.mikayala.theme.*
+import com.example.mikayala.theme.MikayalaColors
 import kotlinx.coroutines.delay
 import java.io.File
 
 /**
- * Lecteur audio de note vocale avec waveform interactive :
- * - Empêche les créations multiples de MediaPlayer lors d'appuis rapides
+ * Lecteur audio de note vocale façon WhatsApp avec waveform interactive :
+ * - Tap ou glissement horizontal (scrubbing) sur la waveform avec curseur rond animé
  * - Coordination globale : une seule lecture active à la fois dans l'application
  * - Maintien du MediaPlayer lors de la pause pour reprise exacte
  * - Libération rigoureuse des ressources (onDispose, erreurs, changement d'URL)
- * - Waveform utilisant les amplitudes réelles si disponibles, ou silhouette neutre élégante
  * - Vitesse de lecture dynamique (1x, 1.5x, 2x)
+ * - Badge avatar/micro et emplacement méta (heure + accusés) intégrables dans la bulle
  */
 @Composable
 fun VoicePlayerWaveform(
@@ -52,9 +86,14 @@ fun VoicePlayerWaveform(
     audioUrl: String? = null,
     amplitudes: List<Float>? = null,
     onRetryFetch: (() -> Unit)? = null,
+    onOutgoingBubble: Boolean = false,
+    senderAvatarUrl: String = "",
+    showAvatarBadge: Boolean = false,
+    metaContent: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val density = LocalDensity.current
     var isPlaying by remember { mutableStateOf(false) }
     var isPrepared by remember { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(false) }
@@ -63,12 +102,12 @@ fun VoicePlayerWaveform(
     var currentPositionMs by remember { mutableIntStateOf(0) }
     var actualDurationMs by remember(durationSeconds) { mutableIntStateOf((durationSeconds.coerceAtLeast(1)) * 1000) }
     var playbackSpeed by remember { mutableFloatStateOf(1f) }
+    var isDragging by remember { mutableStateOf(false) }
+    var dragFraction by remember { mutableFloatStateOf(0f) }
 
-    // Suivi direct de l'instance active du MediaPlayer pour libération sans fuite
     var activeMediaPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
     val speeds = listOf(1.0f, 1.5f, 2.0f)
 
-    // Coordination globale : si un autre composant démarre la lecture, mettre en pause celui-ci
     val currentlyPlayingGlobal by VoicePlaybackCoordinator.currentlyPlayingUrl.collectAsState()
     LaunchedEffect(currentlyPlayingGlobal) {
         val activeGlobal = currentlyPlayingGlobal
@@ -76,12 +115,11 @@ fun VoicePlayerWaveform(
             try {
                 activeMediaPlayer?.pause()
                 currentPositionMs = activeMediaPlayer?.currentPosition ?: currentPositionMs
-            } catch (ignored: Exception) {}
+            } catch (_: Exception) {}
             isPlaying = false
         }
     }
 
-    // Libération stricte et déterministe lors du changement d'URL ou démontage du composant
     DisposableEffect(audioUrl) {
         onDispose {
             val playerToRelease = activeMediaPlayer
@@ -98,11 +136,11 @@ fun VoicePlayerWaveform(
                     if (playerToRelease.isPlaying) {
                         playerToRelease.stop()
                     }
-                } catch (ignored: Exception) {}
+                } catch (_: Exception) {}
                 try {
                     playerToRelease.reset()
                     playerToRelease.release()
-                } catch (ignored: Exception) {}
+                } catch (_: Exception) {}
             }
         }
     }
@@ -112,7 +150,7 @@ fun VoicePlayerWaveform(
         try {
             player?.pause()
             currentPositionMs = player?.currentPosition ?: currentPositionMs
-        } catch (ignored: Exception) {}
+        } catch (_: Exception) {}
         isPlaying = false
         audioUrl?.let { VoicePlaybackCoordinator.notifyStopped(it) }
     }
@@ -124,12 +162,11 @@ fun VoicePlayerWaveform(
         if (player != null && isPrepared) {
             try {
                 player.seekTo(clamped)
-            } catch (ignored: Exception) {}
+            } catch (_: Exception) {}
         }
     }
 
     fun startOrResumePlayback() {
-        // Empêcher les doubles créations lors des clics rapides
         if (isLoading) return
 
         val urlStr = audioUrl?.trim()
@@ -139,10 +176,8 @@ fun VoicePlayerWaveform(
             return
         }
 
-        // Informer le coordinateur global pour stopper tout autre lecteur
         VoicePlaybackCoordinator.requestPlay(urlStr)
 
-        // Cas 1 : Lecteur déjà préparé -> Reprendre
         val existing = activeMediaPlayer
         if (existing != null && isPrepared) {
             try {
@@ -167,14 +202,12 @@ fun VoicePlayerWaveform(
             return
         }
 
-        // Cas 2 : Initialisation d'une nouvelle instance
         try {
             isLoading = true
             hasError = false
 
-            // Nettoyer toute instance résiduelle avant de créer la nouvelle
             existing?.let { old ->
-                try { old.reset(); old.release() } catch (ignored: Exception) {}
+                try { old.reset(); old.release() } catch (_: Exception) {}
             }
             activeMediaPlayer = null
 
@@ -195,8 +228,7 @@ fun VoicePlayerWaveform(
 
             player.setOnPreparedListener { mp ->
                 if (activeMediaPlayer !== mp) {
-                    // Une autre instance a été initialisée entre-temps
-                    try { mp.release() } catch (ignored: Exception) {}
+                    try { mp.release() } catch (_: Exception) {}
                     return@setOnPreparedListener
                 }
                 isPrepared = true
@@ -224,7 +256,7 @@ fun VoicePlayerWaveform(
                 currentPositionMs = 0
                 try {
                     it.seekTo(0)
-                } catch (ignored: Exception) {}
+                } catch (_: Exception) {}
                 VoicePlaybackCoordinator.notifyStopped(urlStr)
             }
 
@@ -237,7 +269,7 @@ fun VoicePlayerWaveform(
                 try {
                     mp.reset()
                     mp.release()
-                } catch (ignored: Exception) {}
+                } catch (_: Exception) {}
                 if (activeMediaPlayer === mp) {
                     activeMediaPlayer = null
                 }
@@ -253,32 +285,30 @@ fun VoicePlayerWaveform(
             isLoading = false
             isPlaying = false
             hasError = true
-            activeMediaPlayer?.let { try { it.release() } catch (ignored: Exception) {} }
+            activeMediaPlayer?.let { try { it.release() } catch (_: Exception) {} }
             activeMediaPlayer = null
             VoicePlaybackCoordinator.notifyStopped(urlStr)
             onRetryFetch?.invoke()
         }
     }
 
-    // Suivi continu de la position de lecture réelle
     LaunchedEffect(isPlaying) {
         if (isPlaying) {
             while (isPlaying) {
                 val player = activeMediaPlayer
-                if (player != null && isPrepared) {
+                if (player != null && isPrepared && !isDragging) {
                     try {
                         if (player.isPlaying) {
                             currentPositionMs = player.currentPosition
                         }
-                    } catch (ignored: Exception) {}
+                    } catch (_: Exception) {}
                 }
-                delay(60)
+                delay(50)
             }
         }
     }
 
-    // Construction de la waveform : réelles amplitudes si disponibles, sinon forme équilibrée propre
-    val barCount = 28
+    val barCount = 30
     val waveHeights: List<Dp> = remember(amplitudes, durationSeconds) {
         if (!amplitudes.isNullOrEmpty()) {
             val src = amplitudes
@@ -288,34 +318,128 @@ fun VoicePlayerWaveform(
                 (5 + (amp * 17)).toInt().dp
             }
         } else {
-            // Silhouette neutre et sobre style mémo vocal standard
             val basePattern = listOf(
-                0.3f, 0.45f, 0.7f, 0.55f, 0.85f, 0.6f, 0.95f, 0.75f,
-                0.5f, 0.65f, 0.8f, 0.9f, 0.6f, 0.75f, 0.85f, 0.5f,
-                0.7f, 0.9f, 0.65f, 0.8f, 0.55f, 0.75f, 0.95f, 0.6f,
-                0.8f, 0.5f, 0.4f, 0.3f
+                0.28f, 0.48f, 0.76f, 0.54f, 0.92f, 0.60f, 0.98f, 0.72f,
+                0.44f, 0.68f, 0.84f, 0.94f, 0.56f, 0.78f, 0.88f, 0.48f,
+                0.70f, 0.94f, 0.62f, 0.82f, 0.52f, 0.74f, 0.96f, 0.58f,
+                0.80f, 0.46f, 0.64f, 0.50f, 0.36f, 0.26f
             )
             List(barCount) { i ->
                 val factor = basePattern.getOrElse(i) { 0.5f }
-                (6 + (factor * 16)).toInt().dp
+                (5 + (factor * 17)).toInt().dp
             }
         }
     }
 
     val c = MikayalaColors
+    val activeAccent = when {
+        hasError -> c.danger
+        onOutgoingBubble -> Color.White
+        else -> c.secondary
+    }
+    val playBtnBg = when {
+        hasError -> c.danger
+        onOutgoingBubble -> Color.White.copy(alpha = 0.22f)
+        else -> c.secondary
+    }
+    val playBtnIconTint = Color.White
+    val barInactive = when {
+        onOutgoingBubble -> Color.White.copy(alpha = 0.32f)
+        else -> c.textMuted.copy(alpha = 0.34f)
+    }
+    val barActive = when {
+        onOutgoingBubble -> Color.White
+        else -> c.secondary
+    }
+    val thumbColor = when {
+        onOutgoingBubble -> Color(0xFF6EE7B7)
+        else -> c.secondary
+    }
+    val timerColor = if (onOutgoingBubble) Color.White.copy(alpha = 0.84f) else c.textMuted
+    val speedBg = if (onOutgoingBubble) Color.White.copy(alpha = 0.18f) else c.accentSoft
+    val speedText = if (onOutgoingBubble) Color.White else c.accent
+
+    val rawProgress = if (actualDurationMs > 0) {
+        (currentPositionMs.toFloat() / actualDurationMs.toFloat()).coerceIn(0f, 1f)
+    } else 0f
+    val displayedProgress = if (isDragging) dragFraction else rawProgress
+
+    val thumbScale by animateFloatAsState(
+        targetValue = if (isDragging) 1.38f else if (isPlaying) 1.1f else 1f,
+        animationSpec = spring(dampingRatio = 0.7f, stiffness = 420f),
+        label = "voice_thumb_scale"
+    )
+    val playScale by animateFloatAsState(
+        targetValue = if (isPlaying) 0.96f else 1f,
+        animationSpec = spring(dampingRatio = 0.75f, stiffness = 350f),
+        label = "voice_play_scale"
+    )
 
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(vertical = 3.dp),
+            .padding(vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // Bouton Play / Pause / Loading / Retry
+        // Optional WhatsApp Avatar + Mic Badge on incoming / outgoing voice bubble
+        if (showAvatarBadge) {
+            Box(
+                modifier = Modifier.size(40.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(if (onOutgoingBubble) Color.White.copy(alpha = 0.18f) else c.accentSoft),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (senderAvatarUrl.isNotBlank()) {
+                        coil.compose.AsyncImage(
+                            model = senderAvatarUrl,
+                            contentDescription = "Avatar",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Text(
+                            text = if (isSender) "Moi" else "💞",
+                            fontSize = if (isSender) 11.sp else 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (onOutgoingBubble) Color.White else c.accent
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .size(16.dp)
+                        .clip(CircleShape)
+                        .background(if (isPlaying) thumbColor else c.accent)
+                        .border(1.5.dp, if (onOutgoingBubble) Color(0xFF5A37B8) else c.surfaceElevated, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Mic,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(10.dp)
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+        }
+
+        // Play / Pause / Loading / Retry Circle
         Box(
             modifier = Modifier
                 .size(40.dp)
+                .graphicsLayer {
+                    scaleX = playScale
+                    scaleY = playScale
+                }
                 .clip(CircleShape)
-                .background(if (hasError) c.danger else c.secondary)
+                .background(playBtnBg)
                 .clickable {
                     when {
                         hasError -> {
@@ -333,7 +457,7 @@ fun VoicePlayerWaveform(
                 isLoading -> {
                     CircularProgressIndicator(
                         modifier = Modifier.size(18.dp),
-                        color = Color.White,
+                        color = playBtnIconTint,
                         strokeWidth = 2.dp
                     )
                 }
@@ -341,34 +465,35 @@ fun VoicePlayerWaveform(
                     Icon(
                         imageVector = Icons.Rounded.Refresh,
                         contentDescription = "Réessayer la lecture",
-                        tint = Color.White,
+                        tint = playBtnIconTint,
                         modifier = Modifier.size(20.dp)
                     )
                 }
-                isPlaying -> {
-                    Icon(
-                        imageVector = Icons.Rounded.Pause,
-                        contentDescription = "Mettre en pause",
-                        tint = Color.White,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
                 else -> {
-                    Icon(
-                        imageVector = Icons.Rounded.PlayArrow,
-                        contentDescription = "Lire la note vocale",
-                        tint = Color.White,
-                        modifier = Modifier.size(22.dp)
-                    )
+                    AnimatedContent(
+                        targetState = isPlaying,
+                        transitionSpec = {
+                            (fadeIn(tween(120)) + scaleIn(tween(140), initialScale = 0.78f)) togetherWith
+                                (fadeOut(tween(100)) + scaleOut(tween(100), targetScale = 0.78f))
+                        },
+                        label = "voice_play_pause_anim"
+                    ) { playing ->
+                        Icon(
+                            imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = if (playing) "Mettre en pause" else "Lire la note vocale",
+                            tint = playBtnIconTint,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
                 }
             }
         }
 
         Spacer(modifier = Modifier.width(10.dp))
 
-        // Waveform & Barre de progression
+        // Interactive Waveform + Scrubber Dot + Timer / Speed / Meta
         Column(modifier = Modifier.weight(1f)) {
-            Row(
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(26.dp)
@@ -378,29 +503,65 @@ fun VoicePlayerWaveform(
                             val targetMs = (fraction * actualDurationMs).toInt()
                             seekToPosition(targetMs)
                         }
+                    }
+                    .pointerInput(actualDurationMs) {
+                        detectHorizontalDragGestures(
+                            onDragStart = { startOffset ->
+                                isDragging = true
+                                dragFraction = (startOffset.x / size.width.toFloat()).coerceIn(0f, 1f)
+                            },
+                            onHorizontalDrag = { change, _ ->
+                                change.consume()
+                                dragFraction = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)
+                            },
+                            onDragEnd = {
+                                val targetMs = (dragFraction * actualDurationMs).toInt()
+                                seekToPosition(targetMs)
+                                isDragging = false
+                            },
+                            onDragCancel = {
+                                isDragging = false
+                            }
+                        )
                     },
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                verticalAlignment = Alignment.CenterVertically
+                contentAlignment = Alignment.CenterStart
             ) {
-                val progressFraction = if (actualDurationMs > 0) {
-                    (currentPositionMs.toFloat() / actualDurationMs.toFloat()).coerceIn(0f, 1f)
-                } else 0f
+                val trackWidthPx = with(density) { maxWidth.toPx() }
+                val thumbSizePx = with(density) { 10.dp.toPx() }
 
-                for (i in 0 until barCount) {
-                    val barFraction = i.toFloat() / barCount.toFloat()
-                    val isPast = barFraction <= progressFraction
-                    val renderedHeight = waveHeights[i]
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    for (i in 0 until barCount) {
+                        val barFraction = i.toFloat() / barCount.toFloat()
+                        val isPast = barFraction <= displayedProgress
+                        val renderedHeight = waveHeights[i]
 
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(renderedHeight)
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(
-                                if (isPast) c.secondary else c.textMuted.copy(alpha = 0.35f)
-                            )
-                    )
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(renderedHeight)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(if (isPast) barActive else barInactive)
+                        )
+                    }
                 }
+
+                // WhatsApp-style sliding scrubber dot
+                val thumbX = ((trackWidthPx - thumbSizePx) * displayedProgress).coerceAtLeast(0f)
+                Box(
+                    modifier = Modifier
+                        .graphicsLayer {
+                            translationX = thumbX
+                            scaleX = thumbScale
+                            scaleY = thumbScale
+                        }
+                        .size(10.dp)
+                        .clip(CircleShape)
+                        .background(thumbColor)
+                )
             }
 
             Spacer(modifier = Modifier.height(4.dp))
@@ -410,49 +571,62 @@ fun VoicePlayerWaveform(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                val currentSecs = currentPositionMs / 1000
+                val previewMs = if (isDragging) (dragFraction * actualDurationMs).toInt() else currentPositionMs
+                val currentSecs = previewMs / 1000
                 val totalSecs = (actualDurationMs / 1000).coerceAtLeast(durationSeconds).coerceAtLeast(1)
 
-                val displayTime = if (isPlaying || currentPositionMs > 0) {
-                    String.format("%02d:%02d / %02d:%02d", currentSecs / 60, currentSecs % 60, totalSecs / 60, totalSecs % 60)
+                val displayTime = if (isPlaying || currentPositionMs > 0 || isDragging) {
+                    String.format("%02d:%02d", currentSecs / 60, currentSecs % 60)
                 } else {
                     String.format("%02d:%02d", totalSecs / 60, totalSecs % 60)
                 }
 
-                Text(
-                    text = displayTime,
-                    fontSize = 11.sp,
-                    color = c.textMuted,
-                    fontWeight = FontWeight.Medium
-                )
-
-                // Sélecteur de vitesse WhatsApp (1x, 1.5x, 2x)
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = c.accentSoft,
-                    modifier = Modifier.clickable {
-                        val nextIdx = (speeds.indexOf(playbackSpeed) + 1) % speeds.size
-                        val newSpeed = speeds[nextIdx]
-                        playbackSpeed = newSpeed
-                        val player = activeMediaPlayer
-                        if (player != null && isPrepared && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                            try {
-                                player.playbackParams = player.playbackParams.setSpeed(newSpeed)
-                            } catch (e: Exception) {
-                                try {
-                                    player.playbackParams = PlaybackParams().setSpeed(newSpeed)
-                                } catch (ignored: Exception) {}
-                            }
-                        }
-                    }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
-                        text = "${if (playbackSpeed == 1.0f) "1" else if (playbackSpeed == 1.5f) "1.5" else "2"}x",
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = c.accent,
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                        text = displayTime,
+                        fontSize = 11.sp,
+                        color = timerColor,
+                        fontWeight = FontWeight.Medium,
+                        style = TextStyle(fontFeatureSettings = "tnum")
                     )
+
+                    // Compact Speed Chip (1x, 1.5x, 2x)
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = speedBg,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                val nextIdx = (speeds.indexOf(playbackSpeed) + 1) % speeds.size
+                                val newSpeed = speeds[nextIdx]
+                                playbackSpeed = newSpeed
+                                val player = activeMediaPlayer
+                                if (player != null && isPrepared && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                                    try {
+                                        player.playbackParams = player.playbackParams.setSpeed(newSpeed)
+                                    } catch (_: Exception) {
+                                        try {
+                                            player.playbackParams = PlaybackParams().setSpeed(newSpeed)
+                                        } catch (_: Exception) {}
+                                    }
+                                }
+                            }
+                    ) {
+                        Text(
+                            text = "${if (playbackSpeed == 1.0f) "1" else if (playbackSpeed == 1.5f) "1.5" else "2"}x",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = speedText,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+
+                if (metaContent != null) {
+                    metaContent()
                 }
             }
         }
