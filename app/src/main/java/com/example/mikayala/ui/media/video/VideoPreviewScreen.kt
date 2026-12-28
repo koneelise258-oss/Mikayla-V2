@@ -31,10 +31,12 @@ import java.io.File
 fun VideoPreviewScreen(
     videoFile: File,
     initialCaption: String = "",
+    initialViewOnce: Boolean = false,
     onBackToEditor: () -> Unit,
-    onSend: (caption: String) -> Unit
+    onSend: (caption: String, isViewOnce: Boolean) -> Unit
 ) {
     var caption by remember { mutableStateOf(initialCaption) }
+    var isViewOnce by remember { mutableStateOf(initialViewOnce) }
     var isPlaying by remember { mutableStateOf(true) }
     var videoViewRef by remember { mutableStateOf<VideoView?>(null) }
 
@@ -175,8 +177,27 @@ fun VideoPreviewScreen(
 
                 Spacer(modifier = Modifier.width(8.dp))
 
+                IconButton(
+                    onClick = { isViewOnce = !isViewOnce },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .background(
+                            if (isViewOnce) VibrantCyan.copy(alpha = 0.28f) else Color(0x55000000),
+                            CircleShape
+                        )
+                ) {
+                    Text(
+                        text = "1",
+                        color = if (isViewOnce) VibrantCyan else Color.White,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                Spacer(modifier = Modifier.width(6.dp))
+
                 FilledIconButton(
-                    onClick = { onSend(caption) },
+                    onClick = { onSend(caption, isViewOnce) },
                     colors = IconButtonDefaults.filledIconButtonColors(containerColor = VibrantCyan),
                     modifier = Modifier.size(48.dp)
                 ) {

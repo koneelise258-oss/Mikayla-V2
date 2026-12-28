@@ -36,8 +36,15 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.mikayala.theme.SoftChatStyles
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
@@ -82,6 +89,85 @@ fun ChatWallpaperImage(
             Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = dim.coerceIn(0f, 0.9f))))
         }
     }
+}
+
+/**
+ * Motif discret dessiné par-dessus le fond du chat (partagé entre le chat et l'aperçu Fond d'écran).
+ * Pour « hearts », utilise le chemin propre SoftChatStyles.heartPath avec tailles et inclinaisons variées.
+ */
+@Composable
+fun ChatWallpaperPatternOverlay(
+    pattern: String,
+    primaryColor: Color,
+    secondaryColor: Color,
+    isDark: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val alphaPrimary = if (isDark) 0.055f else 0.075f
+    val alphaSecondary = if (isDark) 0.045f else 0.065f
+    Spacer(
+        modifier = modifier.drawWithCache {
+            val step = 76.dp.toPx()
+            val cols = (size.width / step).toInt() + 2
+            val rows = (size.height / step).toInt() + 2
+            val stroke = Stroke(width = 1.35.dp.toPx())
+            val thinStroke = 1.15.dp.toPx()
+            val c1 = primaryColor.copy(alpha = alphaPrimary)
+            val c2 = secondaryColor.copy(alpha = alphaSecondary)
+            val baseHeart = 13.dp.toPx()
+            onDrawBehind {
+                for (r in 0..rows) {
+                    for (c in 0..cols) {
+                        val cx = c * step + if (r % 2 == 1) step * 0.5f else 0f
+                        val cy = r * step
+                        val tint = if ((r + c) % 2 == 0) c1 else c2
+                        when (pattern) {
+                            "hearts" -> {
+                                val hash = (r * 31 + c * 17)
+                                val scale = 0.72f + (hash and 3) * 0.22f
+                                val angle = ((hash % 5) - 2) * 9f
+                                val path = SoftChatStyles.heartPath(cx, cy, baseHeart * scale)
+                                rotate(degrees = angle, pivot = Offset(cx, cy)) {
+                                    if (hash % 4 == 0) {
+                                        drawPath(path = path, color = tint)
+                                    } else {
+                                        drawPath(path = path, color = tint, style = stroke)
+                                    }
+                                }
+                            }
+                            "botanical" -> {
+                                val s = 12.dp.toPx()
+                                drawOval(
+                                    color = tint,
+                                    topLeft = Offset(cx - s * 0.4f, cy - s * 0.7f),
+                                    size = Size(s * 0.8f, s * 1.4f),
+                                    style = stroke
+                                )
+                                drawLine(tint, Offset(cx, cy - s * 0.6f), Offset(cx, cy + s * 0.85f), strokeWidth = thinStroke)
+                            }
+                            else -> {
+                                val s = 9.dp.toPx()
+                                when ((r + c) % 3) {
+                                    0 -> drawRoundRect(
+                                        color = tint,
+                                        topLeft = Offset(cx - s, cy - s * 0.7f),
+                                        size = Size(s * 2f, s * 1.4f),
+                                        cornerRadius = CornerRadius(s * 0.6f, s * 0.6f),
+                                        style = stroke
+                                    )
+                                    1 -> drawCircle(color = tint, radius = s * 0.75f, center = Offset(cx, cy), style = stroke)
+                                    else -> {
+                                        drawLine(tint, Offset(cx - s * 0.6f, cy), Offset(cx + s * 0.6f, cy), strokeWidth = thinStroke)
+                                        drawLine(tint, Offset(cx, cy - s * 0.6f), Offset(cx, cy + s * 0.6f), strokeWidth = thinStroke)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    )
 }
 
 /**

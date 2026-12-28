@@ -30,8 +30,7 @@ class PhotoEditorViewModel : ViewModel() {
                     bitmap
                 } else if (uri != null) {
                     withContext(Dispatchers.IO) {
-                        val inputStream = context.contentResolver.openInputStream(uri)
-                        BitmapFactory.decodeStream(inputStream)
+                        com.example.mikayala.util.ImageDecode.decodeOriented(context, uri, 2560)
                     }
                 } else null
 

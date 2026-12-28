@@ -13,6 +13,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Backspace
 import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.*
@@ -87,6 +88,7 @@ private const val RECENTS_MAX = 32
 @Composable
 fun EmojiPicker(
     onEmojiSelected: (String) -> Unit,
+    onBackspace: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -192,6 +194,21 @@ fun EmojiPicker(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(text = tab.icon, fontSize = 20.sp)
+                }
+            }
+            if (onBackspace != null) {
+                item(key = "backspace") {
+                    IconButton(
+                        onClick = onBackspace,
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(
+                            imageVector = androidx.compose.material.icons.Icons.AutoMirrored.Rounded.Backspace,
+                            contentDescription = "Effacer",
+                            tint = c.textSecondary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
             }
         }

@@ -221,11 +221,11 @@ data class UserSettingsEntity(
     val antiScreenshotEnabled: Boolean = false,
     val lastSeenPrivacy: String = "couple_only", // "everyone", "couple_only", "nobody"
     val readReceiptsEnabled: Boolean = true,
-    val disappearingMessagesDays: Int = 0, // 0 = désactivé, 1 = 24h, 7 = 7j, 90 = 90j
     val enterIsSend: Boolean = false,
     val mediaVisibilityInGallery: Boolean = false,
     val autoDownloadMedia: String = "wifi_and_data", // "wifi_and_data", "wifi_only", "never"
     val photoUploadQuality: String = "hd", // "hd", "standard"
+    val voicePlaybackSpeed: Float = 1f,
     val chatTheme: String = "twilight", // "twilight", "sunset", "rose_gold", "cyber_cyan", "matte_black", "custom_image"
     val customWallpaperUri: String = "",
     val wallpaperOpacity: Float = 0.8f,

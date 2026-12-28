@@ -2,14 +2,20 @@ package com.example.mikayala.theme
 
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 
 /**
- * Styles de conversation et thèmes personnalisables (Paramètres > Apparence & Conversations).
+ * Styles de conversation et thèmes personnalisables (Paramètres > Apparence & Discussions).
  * Tous les identifiants historiques sont conservés pour assurer la compatibilité des préférences.
  */
 object SoftChatStyles {
-    data class Bubble(val background: Color, val text: Color, val outlined: Boolean)
+    data class Bubble(
+        val background: Color,
+        val text: Color,
+        val outlined: Boolean,
+        val brush: Brush? = null
+    )
 
     val ACCENT_THEMES = listOf(
         "violet_emerald" to "Violet & Émeraude (défaut)",
@@ -21,6 +27,7 @@ object SoftChatStyles {
 
     val BUBBLES = listOf(
         "gradient_pink" to "Violet royal",
+        "love_gradient" to "Dégradé love",
         "emerald_luxury" to "Vert émeraude",
         "neon_cyan" to "Améthyste douce",
         "dark_gold" to "Sable & or",
@@ -28,6 +35,10 @@ object SoftChatStyles {
     )
 
     val WALLPAPERS = listOf(
+        "love_blush" to "Rosée d'amour",
+        "love_sunset" to "Coucher rose",
+        "love_starry" to "Nuit étoilée",
+        "love_lavender" to "Lavande douce",
         "twilight" to "Violet nuit",
         "cyber_cyan" to "Émeraude brume",
         "sunset" to "Aurore violet-vert",
@@ -48,8 +59,20 @@ object SoftChatStyles {
         "compact" to "Compacte"
     )
 
+    private val loveBubbleBrush = Brush.linearGradient(
+        listOf(Color(0xFF7C3AED), Color(0xFFBE2D78))
+    )
+
     fun bubble(style: String, p: MikayalaPalette, isSender: Boolean): Bubble {
         if (!isSender) return Bubble(p.bubbleIncoming, p.textPrimary, outlined = !p.isDark)
+        if (style == "love_gradient") {
+            return Bubble(
+                background = Color(0xFF7C3AED),
+                text = Color.White,
+                outlined = false,
+                brush = loveBubbleBrush
+            )
+        }
         val bg = when (style) {
             "emerald_luxury" -> if (p.isDark) Color(0xFF125A43) else Color(0xFFD1FAE5)
             "neon_cyan" -> if (p.isDark) Color(0xFF4C2E7A) else Color(0xFFF3E8FF)
@@ -69,6 +92,22 @@ object SoftChatStyles {
 
     fun wallpaper(theme: String, p: MikayalaPalette): Brush {
         return when (theme) {
+            "love_blush" -> Brush.verticalGradient(
+                if (p.isDark) listOf(Color(0xFF2A1220), Color(0xFF1B1026), Color(0xFF110B1A))
+                else listOf(Color(0xFFFFF0F4), Color(0xFFFBEAF5), Color(0xFFF3E9FF))
+            )
+            "love_sunset" -> Brush.verticalGradient(
+                if (p.isDark) listOf(Color(0xFF2B1426), Color(0xFF2A1A1C), Color(0xFF14101C))
+                else listOf(Color(0xFFFFE9E3), Color(0xFFFFE3EE), Color(0xFFEDE4FF))
+            )
+            "love_starry" -> Brush.verticalGradient(
+                if (p.isDark) listOf(Color(0xFF0D0B24), Color(0xFF1A1236), Color(0xFF0B1020))
+                else listOf(Color(0xFFE8E9FF), Color(0xFFF1EAFF), Color(0xFFFDF0F8))
+            )
+            "love_lavender" -> Brush.verticalGradient(
+                if (p.isDark) listOf(Color(0xFF1A1330), Color(0xFF151A2A), Color(0xFF0D1218))
+                else listOf(Color(0xFFF1EBFF), Color(0xFFEAF3FF), Color(0xFFE8F8F2))
+            )
             "cyber_cyan" -> Brush.verticalGradient(
                 if (p.isDark) listOf(Color(0xFF091B16), Color(0xFF0D231C), Color(0xFF081410))
                 else listOf(Color(0xFFE9F8F2), Color(0xFFF2FBF7), Color(0xFFE6F4EE))
@@ -84,5 +123,14 @@ object SoftChatStyles {
             "matte_black" -> SolidColor(if (p.isDark) Color(0xFF09080E) else Color(0xFFF1EFF5))
             else -> SolidColor(p.background)
         }
+    }
+
+    /** Cœur propre, centré en (cx, cy), de largeur s. */
+    fun heartPath(cx: Float, cy: Float, s: Float): Path = Path().apply {
+        val top = cy - s * 0.22f
+        moveTo(cx, cy + s * 0.45f)
+        cubicTo(cx - s * 0.75f, cy - s * 0.02f, cx - s * 0.45f, cy - s * 0.62f, cx, top)
+        cubicTo(cx + s * 0.45f, cy - s * 0.62f, cx + s * 0.75f, cy - s * 0.02f, cx, cy + s * 0.45f)
+        close()
     }
 }

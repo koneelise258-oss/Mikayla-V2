@@ -99,6 +99,7 @@ dependencies {
   implementation(libs.androidx.compose.material3)
   implementation(libs.androidx.compose.material.icons.extended)
   implementation(libs.coil.compose)
+  implementation(libs.androidx.exifinterface)
   // Media3 ExoPlayer for robust video playback
   implementation(libs.androidx.media3.exoplayer)
   implementation(libs.androidx.media3.ui)
@@ -142,6 +143,9 @@ dependencies {
   implementation(libs.androidx.camera.lifecycle)
   implementation(libs.androidx.camera.view)
   implementation(libs.guava)
+
+  // Liaison directe sans Internet (Google Nearby Connections)
+  implementation(libs.play.services.nearby)
   
   // Ktor Engine (Required for Supabase 3.x)
   implementation(libs.ktor.client.core)

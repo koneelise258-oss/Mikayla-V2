@@ -115,6 +115,7 @@ class MainActivity : FragmentActivity() {
                             androidx.lifecycle.Lifecycle.Event.ON_STOP -> {
                                 backgroundSince[0] = System.currentTimeMillis()
                                 com.example.mikayala.util.AppForeground.isResumed = false
+                                repository.flushMessagesCacheNow()
                                 repository.onAppBackground()
                             }
                             androidx.lifecycle.Lifecycle.Event.ON_START -> {

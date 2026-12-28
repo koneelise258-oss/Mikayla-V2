@@ -17,10 +17,13 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -41,33 +44,40 @@ fun PartnerProfileBottomSheet(
     repository: MikayalaRepository,
     onDismiss: () -> Unit,
     onStartCall: (isVideo: Boolean) -> Unit,
-    onOpenSearch: () -> Unit
+    onOpenSearch: () -> Unit,
+    onJumpToMessage: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
-    val userSettings by repository.userSettings.collectAsState()
-    val coupleSpace by repository.activeCoupleSpace.collectAsState()
-    val rawMessages by repository.allMessages.collectAsState()
+    val userSettings by repository.userSettings.collectAsStateWithLifecycle()
+    val coupleSpace by repository.activeCoupleSpace.collectAsStateWithLifecycle()
+    val rawMessages by repository.allMessages.collectAsStateWithLifecycle()
     val myUserId = remember { repository.getCurrentUserId() }
     val messages = remember(rawMessages, myUserId) {
-        rawMessages.filter { !it.deletedFor.contains(myUserId) }
+        rawMessages.filter { !it.deletedFor.contains(myUserId) && !it.isDeletedForEveryone }
     }
 
     val c = MikayalaColors
-    val isPartnerOnline by repository.isPartnerOnline.collectAsState()
+    val isPartnerOnline by repository.isPartnerOnline.collectAsStateWithLifecycle()
     var isMuted by remember { mutableStateOf(false) }
-    var selectedMediaTab by remember { mutableIntStateOf(0) } // 0: Médias, 1: Liens, 2: Favoris
+    var selectedMediaTab by remember { mutableIntStateOf(0) } // 0: Médias, 1: Vocaux, 2: Documents, 3: Liens, 4: Favoris
 
     val isOnline = isPartnerOnline && userSettings.connectionMode == com.example.mikayala.data.model.ConnectionMode.ONLINE
     val partnerName = userSettings.partnerNickname.ifBlank { "Votre partenaire" }
 
     val mediaMessages = remember(messages) {
-        messages.filter { it.type in setOf("image", "photo", "video", "audio", "voice") }
+        messages.filter { it.type in setOf("image", "photo", "video") && !it.isViewOnce }.reversed()
+    }
+    val voiceMessages = remember(messages) {
+        messages.filter { it.type in setOf("audio", "voice") }.reversed()
+    }
+    val documentMessages = remember(messages) {
+        messages.filter { it.type == "document" }.reversed()
     }
     val linkMessages = remember(messages) {
-        messages.filter { com.example.mikayala.util.ChatTextHelpers.containsLink(it.content) }
+        messages.filter { com.example.mikayala.util.ChatTextHelpers.containsLink(it.content) }.reversed()
     }
     val starredMessages = remember(messages) {
-        messages.filter { it.isStarred }
+        messages.filter { it.isStarred }.reversed()
     }
 
     ModalBottomSheet(
@@ -312,19 +322,23 @@ fun PartnerProfileBottomSheet(
                     Spacer(modifier = Modifier.height(10.dp))
 
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         listOf(
                             0 to "Médias (${mediaMessages.size})",
-                            1 to "Liens (${linkMessages.size})",
-                            2 to "Favoris (${starredMessages.size})"
+                            1 to "Vocaux (${voiceMessages.size})",
+                            2 to "Documents (${documentMessages.size})",
+                            3 to "Liens (${linkMessages.size})",
+                            4 to "Favoris (${starredMessages.size})"
                         ).forEach { (idx, label) ->
                             val selected = selectedMediaTab == idx
                             FilterChip(
                                 selected = selected,
                                 onClick = { selectedMediaTab = idx },
-                                label = { Text(label, fontSize = 11.sp) },
+                                label = { Text(label, fontSize = 11.5.sp) },
                                 colors = FilterChipDefaults.filterChipColors(
                                     selectedContainerColor = c.secondarySoft,
                                     selectedLabelColor = c.secondary,
@@ -343,8 +357,9 @@ fun PartnerProfileBottomSheet(
                                 Text("Aucun média partagé pour le moment", fontSize = 12.sp, color = c.textMuted, modifier = Modifier.padding(vertical = 8.dp))
                             } else {
                                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    items(mediaMessages) { msg ->
+                                    items(mediaMessages, key = { it.id }) { msg ->
                                         Surface(
+                                            onClick = { onJumpToMessage(msg.id) },
                                             shape = RoundedCornerShape(10.dp),
                                             color = c.surface,
                                             border = BorderStroke(0.5.dp, c.border),
@@ -352,12 +367,8 @@ fun PartnerProfileBottomSheet(
                                         ) {
                                             Box(contentAlignment = Alignment.Center) {
                                                 Icon(
-                                                    imageVector = when (msg.type) {
-                                                        "video" -> com.example.mikayala.ui.icons.AppleSvgIcons.Video
-                                                        "audio", "voice" -> com.example.mikayala.ui.icons.AppleSvgIcons.Mic
-                                                        else -> Icons.Rounded.Image
-                                                    },
-                                                    contentDescription = "Média",
+                                                    imageVector = if (msg.type == "video") com.example.mikayala.ui.icons.AppleSvgIcons.Video else Icons.Rounded.Image,
+                                                    contentDescription = "Voir le média",
                                                     tint = c.secondary,
                                                     modifier = Modifier.size(24.dp)
                                                 )
@@ -368,23 +379,88 @@ fun PartnerProfileBottomSheet(
                             }
                         }
                         1 -> {
-                            if (linkMessages.isEmpty()) {
-                                Text("Aucun lien partagé pour le moment", fontSize = 12.sp, color = c.textMuted, modifier = Modifier.padding(vertical = 8.dp))
+                            if (voiceMessages.isEmpty()) {
+                                Text("Aucun vocal partagé pour le moment", fontSize = 12.sp, color = c.textMuted, modifier = Modifier.padding(vertical = 8.dp))
                             } else {
                                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    linkMessages.take(3).forEach { msg ->
-                                        Text(text = "• ${msg.content}", fontSize = 12.sp, color = c.secondary, maxLines = 1)
+                                    voiceMessages.take(5).forEach { msg ->
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .clickable { onJumpToMessage(msg.id) }
+                                                .padding(vertical = 6.dp, horizontal = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Icon(com.example.mikayala.ui.icons.AppleSvgIcons.Mic, contentDescription = null, tint = c.accent, modifier = Modifier.size(16.dp))
+                                            Text("Note vocale (${msg.duration}s)", fontSize = 12.5.sp, color = c.textPrimary, modifier = Modifier.weight(1f))
+                                            Text("Voir", fontSize = 11.5.sp, color = c.secondary, fontWeight = FontWeight.Medium)
+                                        }
                                     }
                                 }
                             }
                         }
                         2 -> {
+                            if (documentMessages.isEmpty()) {
+                                Text("Aucun document partagé pour le moment", fontSize = 12.sp, color = c.textMuted, modifier = Modifier.padding(vertical = 8.dp))
+                            } else {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    documentMessages.take(5).forEach { msg ->
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .clickable { onJumpToMessage(msg.id) }
+                                                .padding(vertical = 6.dp, horizontal = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.Description, contentDescription = null, tint = c.secondary, modifier = Modifier.size(16.dp))
+                                            Text(msg.content.ifBlank { "Document" }, fontSize = 12.5.sp, color = c.textPrimary, maxLines = 1, modifier = Modifier.weight(1f))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        3 -> {
+                            if (linkMessages.isEmpty()) {
+                                Text("Aucun lien partagé pour le moment", fontSize = 12.sp, color = c.textMuted, modifier = Modifier.padding(vertical = 8.dp))
+                            } else {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    linkMessages.take(5).forEach { msg ->
+                                        Text(
+                                            text = "• ${msg.content}",
+                                            fontSize = 12.sp,
+                                            color = c.secondary,
+                                            maxLines = 1,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .clickable { onJumpToMessage(msg.id) }
+                                                .padding(vertical = 5.dp, horizontal = 4.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        4 -> {
                             if (starredMessages.isEmpty()) {
                                 Text("Aucun message favori", fontSize = 12.sp, color = c.textMuted, modifier = Modifier.padding(vertical = 8.dp))
                             } else {
                                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    starredMessages.take(3).forEach { msg ->
-                                        Text(text = "★ ${msg.content}", fontSize = 12.sp, color = c.textPrimary, maxLines = 1)
+                                    starredMessages.take(5).forEach { msg ->
+                                        Text(
+                                            text = "★ ${msg.content.ifBlank { msg.type }}",
+                                            fontSize = 12.sp,
+                                            color = c.textPrimary,
+                                            maxLines = 1,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .clickable { onJumpToMessage(msg.id) }
+                                                .padding(vertical = 5.dp, horizontal = 4.dp)
+                                        )
                                     }
                                 }
                             }

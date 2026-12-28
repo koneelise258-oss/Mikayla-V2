@@ -2,9 +2,25 @@ package com.example.mikayala
 
 import android.app.Application
 import android.util.Log
+import coil.ImageLoader
+import coil.ImageLoaderFactory
+import coil.disk.DiskCache
+import coil.memory.MemoryCache
 import com.example.mikayala.services.MyFirebaseMessagingService
 
-class MikayalaApplication : Application() {
+class MikayalaApplication : Application(), ImageLoaderFactory {
+    override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)
+        .memoryCache { MemoryCache.Builder(this).maxSizePercent(0.20).build() }
+        .diskCache {
+            DiskCache.Builder()
+                .directory(cacheDir.resolve("images"))
+                .maxSizeBytes(250L * 1024 * 1024)
+                .build()
+        }
+        .respectCacheHeaders(false)
+        .crossfade(true)
+        .build()
+
     override fun onCreate() {
         Log.d("MikayalaStartup", "Application.onCreate started")
         super.onCreate()

@@ -67,15 +67,29 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.mikayala.ui.chat.StickerMessageItem
+import com.example.mikayala.ui.chat.StickerPickerPanel
+import com.example.mikayala.ui.chat.backspace
+import com.example.mikayala.ui.chat.encodeSticker
+import com.example.mikayala.ui.chat.insert
+import com.example.mikayala.ui.components.ChatWallpaperPatternOverlay
+import com.example.mikayala.util.P2PSocketManager
+import com.example.mikayala.util.P2PState
+import com.example.mikayala.util.VoicePlayer
 import com.example.mikayala.data.model.MessageEntity
 import com.example.mikayala.data.repository.MikayalaRepository
 import com.example.mikayala.utils.VoiceNoteManager
@@ -105,9 +119,13 @@ fun ChatScreen(
     repository: MikayalaRepository,
     onStartCall: (isVideo: Boolean) -> Unit,
     searchMode: String? = null,
-    onCloseSearch: () -> Unit = {}
+    onCloseSearch: () -> Unit = {},
+    pendingJumpMessageId: String? = null,
+    onJumpHandled: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
     val coroutineScope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     val voiceNoteManager = remember { VoiceNoteManager(context) }
@@ -123,10 +141,7 @@ fun ChatScreen(
         contract = ActivityResultContracts.PickMultipleVisualMedia(10)
     ) { uris: List<Uri> ->
         if (uris.size > 1) {
-            uris.forEach { u ->
-                val mt = context.contentResolver.getType(u) ?: ""
-                if (mt.startsWith("video")) repository.sendVideoMedia(u) else repository.sendImageMedia(u)
-            }
+            repository.sendMediaBatch(uris)
             Toast.makeText(context, "${uris.size} médias en cours d'envoi", Toast.LENGTH_SHORT).show()
             return@rememberLauncherForActivityResult
         }
@@ -252,9 +267,10 @@ fun ChatScreen(
     var showQuizComposer by remember { mutableStateOf(false) }
     var showEventComposer by remember { mutableStateOf(false) }
 
-    val rawMessages by repository.allMessages.collectAsState()
+    val rawMessages by repository.allMessages.collectAsStateWithLifecycle()
     val myUserId = remember { repository.getCurrentUserId() }
-    val activeCoupleId = repository.activeCoupleSpace.collectAsState().value.id
+    val activeCoupleSpaceState by repository.activeCoupleSpace.collectAsStateWithLifecycle()
+    val activeCoupleId = activeCoupleSpaceState.id
     val baseMessages = remember(rawMessages, myUserId, activeCoupleId) {
         rawMessages.filter {
             !it.deletedFor.contains(myUserId) &&
@@ -303,22 +319,38 @@ fun ChatScreen(
         searchCursorIdx = if (messages.isEmpty()) 0 else messages.lastIndex
     }
 
-    val isPartnerTyping by repository.isPartnerTyping.collectAsState()
-    val isPartnerRecording by repository.isPartnerRecordingAudio.collectAsState()
-    val userSettings by repository.userSettings.collectAsState()
+    val isPartnerTyping by repository.isPartnerTyping.collectAsStateWithLifecycle()
+    val isPartnerRecording by repository.isPartnerRecordingAudio.collectAsStateWithLifecycle()
+    val userSettings by repository.userSettings.collectAsStateWithLifecycle()
+    val videoThumbnailUrls by repository.videoThumbnailUrls.collectAsStateWithLifecycle()
+    val p2pState by P2PSocketManager.p2pState.collectAsStateWithLifecycle()
+    val voicePlayerState by VoicePlayer.state.collectAsStateWithLifecycle()
 
-    // Pagination : bouton « Messages précédents » en haut de la conversation
-    val hasOlderMessages by repository.hasOlderMessages.collectAsState()
+    val rows = remember(messages) {
+        com.example.mikayala.ui.chat.buildChatRows(messages, ::getDayHeaderText)
+    }
+    val viewerMediaItems = remember(messages) {
+        messages.filter {
+            it.type in setOf("image", "photo", "video") && !it.isViewOnce && !it.isDeletedForEveryone
+        }
+    }
+    var viewerInitialMessageId by remember { mutableStateOf<String?>(null) }
+
+    // Pagination : chargement automatique en haut + bouton de secours
+    val hasOlderMessages by repository.hasOlderMessages.collectAsStateWithLifecycle()
     var loadingOlder by remember { mutableStateOf(false) }
-    val hasOlderHeader = hasOlderMessages && searchMode == null && activeFilterChip == "all" && messages.isNotEmpty()
+    val hasOlderHeader = hasOlderMessages && searchMode == null && activeFilterChip == "all" && rows.isNotEmpty()
 
     var selectedMessageIds by remember { mutableStateOf(setOf<String>()) }
     // Brouillon conservé (comme WhatsApp) : le texte commencé revient après fermeture de l'appli
     val draftPrefs = remember { context.getSharedPreferences("mikayala_prefs", android.content.Context.MODE_PRIVATE) }
-    var textInput by remember { mutableStateOf(draftPrefs.getString("chat_draft", "") ?: "") }
-    LaunchedEffect(textInput) {
+    var textInput by remember {
+        val initial = draftPrefs.getString("chat_draft", "") ?: ""
+        mutableStateOf(TextFieldValue(initial, TextRange(initial.length)))
+    }
+    LaunchedEffect(textInput.text) {
         kotlinx.coroutines.delay(600)
-        draftPrefs.edit().putString("chat_draft", textInput.take(4000)).apply()
+        draftPrefs.edit().putString("chat_draft", textInput.text.take(4000)).apply()
     }
     var replyToMessage by remember { mutableStateOf<MessageEntity?>(null) }
     var editingMessageId by remember { mutableStateOf<String?>(null) }
@@ -326,6 +358,7 @@ fun ChatScreen(
 
     var showAttachmentSheet by remember { mutableStateOf(false) }
     var showEmojiBar by remember { mutableStateOf(false) }
+    var emojiPanelTab by remember { mutableIntStateOf(0) } // 0 = Émojis, 1 = Stickers
 
     BackHandler(enabled = selectedMessageIds.isNotEmpty() || searchMode != null || showEmojiBar || showAttachmentSheet) {
         if (selectedMessageIds.isNotEmpty()) {
@@ -340,7 +373,7 @@ fun ChatScreen(
         }
     }
 
-    val voiceRecordingState by voiceNoteManager.recordingState.collectAsState()
+    val voiceRecordingState by voiceNoteManager.recordingState.collectAsStateWithLifecycle()
 
     val timeFormat = remember { SimpleDateFormat("HH:mm", Locale.FRANCE) }
 
@@ -362,9 +395,9 @@ fun ChatScreen(
         }
         loveFxSeenId = lastMessageId
     }
-    LaunchedEffect(lastMessageId) {
-        if (messages.isNotEmpty()) {
-            val target = messages.size - 1 + if (hasOlderHeader) 1 else 0
+    LaunchedEffect(lastMessageId, rows.size) {
+        if (rows.isNotEmpty()) {
+            val target = rows.size - 1 + if (hasOlderHeader) 1 else 0
             if (!initialScrollDone) {
                 listState.scrollToItem(target)
                 initialScrollDone = true
@@ -379,25 +412,54 @@ fun ChatScreen(
         }
     }
 
-    val coupleSpace by repository.activeCoupleSpace.collectAsState()
+    val coupleSpace = activeCoupleSpaceState
     // Conversation visible : les notifications de messages n'ont plus lieu d'être (comme WhatsApp)
     LaunchedEffect(messages.size) {
         if (com.example.mikayala.util.AppForeground.isResumed) {
             com.example.mikayala.util.NotificationHelper.clearChatNotifications(context)
         }
     }
+    // Enchaînement automatique de la note vocale reçue non écoutée suivante
+    DisposableEffect(messages, repository) {
+        VoicePlayer.onFinished = { finishedId ->
+            val idx = messages.indexOfFirst { it.id == finishedId }
+            if (idx >= 0) {
+                val nextVoice = messages.drop(idx + 1).firstOrNull { m ->
+                    m.type in setOf("audio", "voice") &&
+                        !m.isDeletedForEveryone &&
+                        !repository.isMessageFromMe(m) &&
+                        !m.isViewed
+                }
+                if (nextVoice != null) {
+                    val ref = nextVoice.mediaUrl ?: nextVoice.storagePath
+                    if (!ref.isNullOrBlank()) {
+                        coroutineScope.launch {
+                            val file = com.example.mikayala.util.VoiceFiles.ensureLocalFile(context, nextVoice.id, ref)
+                            if (file != null) {
+                                repository.markVoiceAsListened(nextVoice.id)
+                                VoicePlayer.toggle(context, nextVoice.id, file)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        onDispose {
+            VoicePlayer.onFinished = null
+        }
+    }
     DisposableEffect(Unit) {
         com.example.mikayala.util.NotificationHelper.clearChatNotifications(context)
-        com.example.mikayala.util.P2PSocketManager.isChatScreenActive = true
-        com.example.mikayala.util.P2PSocketManager.sendReadAckAll()
+        P2PSocketManager.isChatScreenActive = true
+        P2PSocketManager.sendReadAckAll()
         onDispose {
-            com.example.mikayala.util.P2PSocketManager.isChatScreenActive = false
+            P2PSocketManager.isChatScreenActive = false
             voiceNoteManager.release()
         }
     }
 
     // Accusés : à chaque nouveau message ET au retour au premier plan, uniquement si l'écran est visible
-    val chatLifecycleState by androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
+    val chatLifecycleState by androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsStateWithLifecycle()
     val chatVisible = chatLifecycleState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
     LaunchedEffect(lastMessageId, coupleSpace.id, chatVisible) {
         val coupleId = coupleSpace.id
@@ -421,8 +483,8 @@ fun ChatScreen(
     }
 
     // Broadcast typing status with debounce
-    LaunchedEffect(textInput) {
-        val isTyping = textInput.isNotBlank()
+    LaunchedEffect(textInput.text) {
+        val isTyping = textInput.text.isNotBlank()
         repository.sendTypingBroadcast(isTyping)
         if (isTyping) {
             delay(3500)
@@ -453,7 +515,7 @@ fun ChatScreen(
     }
 
     val jumpToMessageById: (String) -> Unit = { targetId ->
-        val idx = messages.indexOfFirst { it.id == targetId }
+        val idx = rows.indexOfFirst { r -> r.items.any { it.id == targetId } }
         if (idx != -1) {
             val scrollIdx = idx + if (hasOlderHeader) 1 else 0
             coroutineScope.launch {
@@ -465,12 +527,45 @@ fun ChatScreen(
         }
     }
 
+    LaunchedEffect(pendingJumpMessageId, rows.size) {
+        if (!pendingJumpMessageId.isNullOrBlank() && rows.isNotEmpty()) {
+            jumpToMessageById(pendingJumpMessageId)
+            onJumpHandled()
+        }
+    }
+
+    // Chargement automatique des anciens messages quand on atteint le haut de la liste
+    val shouldLoadOlder by remember(hasOlderHeader, loadingOlder) {
+        derivedStateOf { hasOlderHeader && !loadingOlder && listState.firstVisibleItemIndex <= 1 && listState.layoutInfo.totalItemsCount > 4 }
+    }
+    LaunchedEffect(shouldLoadOlder) {
+        if (shouldLoadOlder && initialScrollDone) {
+            val prevFirstIndex = listState.firstVisibleItemIndex
+            val prevFirstOffset = listState.firstVisibleItemScrollOffset
+            val prevCount = rows.size
+            loadingOlder = true
+            val n = repository.loadOlderMessages()
+            loadingOlder = false
+            if (n > 0) {
+                val added = (rows.size - prevCount).coerceAtLeast(0)
+                if (added > 0) {
+                    listState.scrollToItem(prevFirstIndex + added, prevFirstOffset)
+                }
+            }
+        }
+    }
+
+    // Carte locale d'anniversaire mensuel / annuel (calculée sans message serveur)
+    val anniversaryText = remember(coupleSpace.anniversaryDate) {
+        computeAnniversaryBanner(coupleSpace.anniversaryDate)
+    }
+
     val palette = MikayalaColors
     val wallpaperBrush = remember(userSettings.chatTheme, palette) {
         SoftChatStyles.wallpaper(userSettings.chatTheme, palette)
     }
 
-    val showScrollToBottom by remember(messages.size) {
+    val showScrollToBottom by remember(rows.size) {
         derivedStateOf {
             val info = listState.layoutInfo
             val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
@@ -517,68 +612,207 @@ fun ChatScreen(
         }
 
         Column(modifier = Modifier.fillMaxSize()) {
-            // iOS 18 Frosted Filter Chips Row
-            val filterItems = listOf(
-                "all" to "Tous",
-                "unread" to "Non lus",
-                "media" to "Médias",
-                "links" to "Liens",
-                "starred" to "Favoris",
-                "games" to "Jeux"
-            )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                filterItems.forEach { (key, label) ->
-                    val selected = (if (searchMode == "starred") "starred" else activeFilterChip) == key
-                    val chipScale by animateFloatAsState(
-                        targetValue = if (selected) 1.03f else 1f,
-                        animationSpec = AppleMotion.bouncySpring(),
-                        label = "chip_scale_$key"
-                    )
-                    val chipTint by animateColorAsState(
-                        targetValue = if (selected) palette.secondarySoft else palette.surface.copy(alpha = if (palette.isDark) 0.70f else 0.80f),
-                        animationSpec = tween(180),
-                        label = "chip_tint_$key"
-                    )
-                    val chipBorder by animateColorAsState(
-                        targetValue = if (selected) palette.secondary else palette.borderStrong.copy(alpha = 0.65f),
-                        animationSpec = tween(180),
-                        label = "chip_border_$key"
-                    )
+            // Pastille discrète P2P si connecté directement sans Internet
+            AnimatedVisibility(visible = p2pState is P2PState.Connected) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp, bottom = 2.dp),
+                    contentAlignment = Alignment.Center
+                ) {
                     Surface(
-                        shape = RoundedCornerShape(20.dp),
-                        color = chipTint,
-                        border = BorderStroke(0.65.dp, chipBorder),
-                        shadowElevation = if (selected) 2.dp else 0.dp,
-                        modifier = Modifier
-                            .graphicsLayer {
-                                scaleX = chipScale
-                                scaleY = chipScale
-                            }
-                            .heightIn(min = 34.dp)
-                            .clip(RoundedCornerShape(20.dp))
-                            .clickable {
-                                if (searchMode == "starred" && key != "starred") onCloseSearch()
-                                activeFilterChip = key
-                            }
-                            .testTag("chat_filter_$key")
+                        shape = CircleShape,
+                        color = palette.secondarySoft,
+                        border = BorderStroke(0.6.dp, palette.secondary.copy(alpha = 0.45f))
                     ) {
-                        Box(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                            contentAlignment = Alignment.Center
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Text(
-                                text = label,
-                                fontSize = 12.sp,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                color = if (selected) palette.secondary else palette.textSecondary
+                            Icon(
+                                imageVector = AppleSvgIcons.Wifi,
+                                contentDescription = null,
+                                tint = palette.secondary,
+                                modifier = Modifier.size(13.dp)
                             )
+                            Text(
+                                text = "Connecté sans Internet",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.secondary
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Mini-lecteur compact quand un vocal est en cours de lecture
+            AnimatedVisibility(visible = voicePlayerState.id != null) {
+                val activeDur = voicePlayerState.durationMs.coerceAtLeast(1L)
+                val progress = (voicePlayerState.positionMs.toFloat() / activeDur.toFloat()).coerceIn(0f, 1f)
+                Surface(
+                    color = palette.surfaceElevated,
+                    border = BorderStroke(0.5.dp, palette.border),
+                    shadowElevation = 2.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(
+                                onClick = {
+                                    if (voicePlayerState.isPlaying) VoicePlayer.pause()
+                                    else {
+                                        val msg = messages.firstOrNull { it.id == voicePlayerState.id }
+                                        val ref = msg?.mediaUrl ?: msg?.storagePath
+                                        if (msg != null && !ref.isNullOrBlank()) {
+                                            coroutineScope.launch {
+                                                val file = com.example.mikayala.util.VoiceFiles.ensureLocalFile(context, msg.id, ref)
+                                                if (file != null) VoicePlayer.toggle(context, msg.id, file)
+                                            }
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (voicePlayerState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                    contentDescription = if (voicePlayerState.isPlaying) "Pause" else "Lecture",
+                                    tint = palette.accent
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Note vocale",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = palette.textPrimary
+                                )
+                                Text(
+                                    text = "${formatShortDuration(voicePlayerState.positionMs)} / ${formatShortDuration(voicePlayerState.durationMs)}",
+                                    fontSize = 11.sp,
+                                    color = palette.textSecondary
+                                )
+                            }
+                            Surface(
+                                onClick = {
+                                    val nextSpeed = when (voicePlayerState.speed) {
+                                        1f -> 1.5f
+                                        1.5f -> 2f
+                                        else -> 1f
+                                    }
+                                    VoicePlayer.setSpeed(nextSpeed)
+                                    repository.setVoicePlaybackSpeed(nextSpeed)
+                                },
+                                shape = CircleShape,
+                                color = palette.accentSoft,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .padding(horizontal = 4.dp)
+                            ) {
+                                Text(
+                                    text = when (voicePlayerState.speed) {
+                                        1.5f -> "1,5×"
+                                        2f -> "2×"
+                                        else -> "1×"
+                                    },
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = palette.accent,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = { VoicePlayer.stop() },
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(
+                                    imageVector = AppleSvgIcons.Close,
+                                    contentDescription = "Arrêter la lecture",
+                                    tint = palette.textSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                        LinearProgressIndicator(
+                            progress = { progress },
+                            color = palette.accent,
+                            trackColor = palette.border,
+                            modifier = Modifier.fillMaxWidth().height(2.dp)
+                        )
+                    }
+                }
+            }
+
+            // Filtres affichés uniquement pendant la recherche ou si un filtre est actif
+            AnimatedVisibility(visible = searchMode != null || activeFilterChip != "all") {
+                val filterItems = listOf(
+                    "all" to "Tous",
+                    "unread" to "Non lus",
+                    "media" to "Médias",
+                    "links" to "Liens",
+                    "starred" to "Favoris",
+                    "games" to "Jeux"
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    filterItems.forEach { (key, label) ->
+                        val selected = (if (searchMode == "starred") "starred" else activeFilterChip) == key
+                        val chipScale by animateFloatAsState(
+                            targetValue = if (selected) 1.03f else 1f,
+                            animationSpec = AppleMotion.bouncySpring(),
+                            label = "chip_scale_$key"
+                        )
+                        val chipTint by animateColorAsState(
+                            targetValue = if (selected) palette.secondarySoft else palette.surface.copy(alpha = if (palette.isDark) 0.70f else 0.80f),
+                            animationSpec = tween(180),
+                            label = "chip_tint_$key"
+                        )
+                        val chipBorder by animateColorAsState(
+                            targetValue = if (selected) palette.secondary else palette.borderStrong.copy(alpha = 0.65f),
+                            animationSpec = tween(180),
+                            label = "chip_border_$key"
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = chipTint,
+                            border = BorderStroke(0.65.dp, chipBorder),
+                            shadowElevation = if (selected) 2.dp else 0.dp,
+                            modifier = Modifier
+                                .graphicsLayer {
+                                    scaleX = chipScale
+                                    scaleY = chipScale
+                                }
+                                .heightIn(min = 38.dp)
+                                .clip(RoundedCornerShape(20.dp))
+                                .clickable {
+                                    if (searchMode == "starred" && key != "starred") onCloseSearch()
+                                    activeFilterChip = key
+                                }
+                                .testTag("chat_filter_$key")
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = label,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = if (selected) palette.secondary else palette.textSecondary
+                                )
+                            }
                         }
                     }
                 }
@@ -622,17 +856,20 @@ fun ChatScreen(
                             )
                         }
 
+                        val copyableSelected = remember(selectedMessageIds, messages) {
+                            messages.filter { it.id in selectedMessageIds && !it.isViewOnce }
+                        }
                         Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                            IconButton(onClick = {
-                                val combinedText = messages
-                                    .filter { it.id in selectedMessageIds }
-                                    .joinToString("\n") { it.content }
-                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                clipboard.setPrimaryClip(ClipData.newPlainText("Copied Messages", combinedText))
-                                Toast.makeText(context, "Messages copiés", Toast.LENGTH_SHORT).show()
-                                selectedMessageIds = emptySet()
-                            }) {
-                                Icon(AppleSvgIcons.Copy, contentDescription = "Copier", tint = palette.secondary, modifier = Modifier.size(20.dp))
+                            if (copyableSelected.isNotEmpty()) {
+                                IconButton(onClick = {
+                                    val combinedText = copyableSelected.joinToString("\n") { it.content }
+                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    clipboard.setPrimaryClip(ClipData.newPlainText("Messages copiés", combinedText))
+                                    Toast.makeText(context, "Messages copiés", Toast.LENGTH_SHORT).show()
+                                    selectedMessageIds = emptySet()
+                                }) {
+                                    Icon(AppleSvgIcons.Copy, contentDescription = "Copier", tint = palette.secondary, modifier = Modifier.size(20.dp))
+                                }
                             }
 
                             IconButton(onClick = {
@@ -857,7 +1094,7 @@ fun ChatScreen(
                                     color = palette.accent
                                 )
                                 Text(
-                                    text = pin.content.ifBlank { "Média épinglé" },
+                                    text = messagePreviewText(pin),
                                     fontSize = 12.sp,
                                     color = palette.textPrimary,
                                     maxLines = 1
@@ -985,6 +1222,41 @@ fun ChatScreen(
                         verticalArrangement = Arrangement.spacedBy(if (userSettings.uiDensity == "compact") 2.dp else 3.dp),
                         contentPadding = PaddingValues(top = 8.dp, bottom = 14.dp)
                     ) {
+                        if (anniversaryText != null && searchMode == null && activeFilterChip == "all") {
+                            item(key = "couple_anniversary_card") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 8.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(18.dp),
+                                        color = palette.accentSoft,
+                                        border = BorderStroke(0.6.dp, palette.accent.copy(alpha = 0.45f))
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = AppleSvgIcons.HeartFilled,
+                                                contentDescription = null,
+                                                tint = palette.accent,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Text(
+                                                text = anniversaryText,
+                                                fontSize = 12.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = palette.accent
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         if (hasOlderHeader) {
                             item(key = "older_messages_header") {
                                 Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -1004,9 +1276,19 @@ fun ChatScreen(
                                 }
                             }
                         }
-                        itemsIndexed(messages, key = { _, item -> item.id }) { index, message ->
-                            val currentDay = remember(message.createdAt) { getDayHeaderText(message.createdAt) }
-                            val prev = messages.getOrNull(index - 1)
+                        itemsIndexed(
+                            items = rows,
+                            key = { _, row -> row.key },
+                            contentType = { _, row ->
+                                when (row) {
+                                    is com.example.mikayala.ui.chat.ChatRow.Album -> "album"
+                                    is com.example.mikayala.ui.chat.ChatRow.Single -> row.message.type
+                                }
+                            }
+                        ) { index, row ->
+                            val firstMsg = row.items.first()
+                            val currentDay = remember(firstMsg.createdAt) { getDayHeaderText(firstMsg.createdAt) }
+                            val prev = rows.getOrNull(index - 1)?.items?.lastOrNull()
                             val previousDay = if (prev != null) {
                                 remember(prev.createdAt) { getDayHeaderText(prev.createdAt) }
                             } else null
@@ -1020,14 +1302,11 @@ fun ChatScreen(
                                     previousSenderId = prev.senderId,
                                     previousCreatedAt = prev.createdAt,
                                     previousDeleted = prev.isDeletedForEveryone,
-                                    currentSenderId = message.senderId,
-                                    currentCreatedAt = message.createdAt,
-                                    currentDeleted = message.isDeletedForEveryone
+                                    currentSenderId = firstMsg.senderId,
+                                    currentCreatedAt = firstMsg.createdAt,
+                                    currentDeleted = firstMsg.isDeletedForEveryone
                                 )
 
-                            val isSelected = message.id in selectedMessageIds
-
-                            // Apparition / suppression / déplacement des messages en douceur
                             Box(
                                 modifier = Modifier.fillMaxWidth().animateItem(
                                     fadeInSpec = androidx.compose.animation.core.tween(220),
@@ -1038,51 +1317,93 @@ fun ChatScreen(
                                     fadeOutSpec = androidx.compose.animation.core.tween(160)
                                 )
                             ) {
-                                if (message.type == "call_event" && !message.isDeletedForEveryone) {
-                                    CallEventRow(
-                                        content = message.content,
-                                        isMine = repository.isMessageFromMe(message),
-                                        timeFormatted = timeFormat.format(Date(message.createdAt)),
-                                        modifier = Modifier.longPressFirst {
-                                            if (selectedMessageIds.isEmpty()) selectedMessageForOptions = message
-                                        }
-                                    )
-                                } else MessageBubble(
-                                    message = message,
-                                    repository = repository,
-                                    currentUserId = myUserId,
-                                    timeFormatted = timeFormat.format(Date(message.createdAt)),
-                                    userSettings = userSettings,
-                                    searchHighlightQuery = if (searchMode == "search") searchQuery else "",
-                                    isHighlighted = highlightedMessageId == message.id,
-                                    isGroupedWithPrev = isGroupedWithPrev,
-                                    isSelected = isSelected,
-                                    isMultiSelectActive = selectedMessageIds.isNotEmpty(),
-                                    onJumpToMessage = jumpToMessageById,
-                                    onToggleSelect = {
-                                        selectedMessageIds = if (isSelected) {
-                                            selectedMessageIds - message.id
-                                        } else {
-                                            selectedMessageIds + message.id
-                                        }
-                                    },
-                                    onLongPress = {
-                                        if (selectedMessageIds.isEmpty()) {
-                                            selectedMessageForOptions = message
-                                        } else {
-                                            selectedMessageIds = if (isSelected) {
-                                                selectedMessageIds - message.id
-                                            } else {
-                                                selectedMessageIds + message.id
+                                when (row) {
+                                    is com.example.mikayala.ui.chat.ChatRow.Album -> {
+                                        val albumIds = remember(row.items) { row.items.map { it.id }.toSet() }
+                                        val isAlbumSelected = row.items.all { it.id in selectedMessageIds }
+                                        val isAlbumHighlighted = highlightedMessageId != null && highlightedMessageId in albumIds
+                                        com.example.mikayala.ui.chat.AlbumMessageItem(
+                                            items = row.items,
+                                            isSender = repository.isMessageFromMe(firstMsg),
+                                            currentUserId = myUserId,
+                                            timeFormatted = timeFormat.format(Date(row.items.last().createdAt)),
+                                            isSelected = isAlbumSelected,
+                                            isHighlighted = isAlbumHighlighted,
+                                            videoThumbnailUrls = videoThumbnailUrls,
+                                            onRequestVideoThumbnail = { m -> repository.requestVideoThumbnail(m.id, m.coupleId) },
+                                            onItemClick = { clicked ->
+                                                if (selectedMessageIds.isNotEmpty()) {
+                                                    selectedMessageIds = if (isAlbumSelected) selectedMessageIds - albumIds else selectedMessageIds + albumIds
+                                                } else if (!clicked.mediaUrl.isNullOrBlank()) {
+                                                    viewerInitialMessageId = clicked.id
+                                                } else {
+                                                    repository.retryFailedOrRefreshMedia(clicked)
+                                                }
+                                            },
+                                            onRetryItem = { m -> repository.retryFailedOrRefreshMedia(m) },
+                                            onLongPress = {
+                                                selectedMessageIds = if (isAlbumSelected) {
+                                                    selectedMessageIds - albumIds
+                                                } else {
+                                                    selectedMessageIds + albumIds
+                                                }
                                             }
-                                        }
-                                    },
-                                    onReply = { replyToMessage = message },
-                                    onToggleReaction = { emoji -> repository.toggleReaction(message.id, emoji) },
-                                    onViewOnceClicked = {
-                                        repository.markViewOnceAsViewed(message.id)
+                                        )
                                     }
-                                )
+
+                                    is com.example.mikayala.ui.chat.ChatRow.Single -> {
+                                        val message = row.message
+                                        val isSelected = message.id in selectedMessageIds
+                                        if (message.type == "call_event" && !message.isDeletedForEveryone) {
+                                            CallEventRow(
+                                                content = message.content,
+                                                isMine = repository.isMessageFromMe(message),
+                                                timeFormatted = timeFormat.format(Date(message.createdAt)),
+                                                modifier = Modifier.longPressFirst {
+                                                    if (selectedMessageIds.isEmpty()) selectedMessageForOptions = message
+                                                }
+                                            )
+                                        } else MessageBubble(
+                                            message = message,
+                                            repository = repository,
+                                            currentUserId = myUserId,
+                                            timeFormatted = timeFormat.format(Date(message.createdAt)),
+                                            userSettings = userSettings,
+                                            videoThumbnailUrls = videoThumbnailUrls,
+                                            onRequestVideoThumbnail = { m -> repository.requestVideoThumbnail(m.id, m.coupleId) },
+                                            onOpenMediaViewer = { id -> viewerInitialMessageId = id },
+                                            searchHighlightQuery = if (searchMode == "search") searchQuery else "",
+                                            isHighlighted = highlightedMessageId == message.id,
+                                            isGroupedWithPrev = isGroupedWithPrev,
+                                            isSelected = isSelected,
+                                            isMultiSelectActive = selectedMessageIds.isNotEmpty(),
+                                            onJumpToMessage = jumpToMessageById,
+                                            onToggleSelect = {
+                                                selectedMessageIds = if (isSelected) {
+                                                    selectedMessageIds - message.id
+                                                } else {
+                                                    selectedMessageIds + message.id
+                                                }
+                                            },
+                                            onLongPress = {
+                                                if (selectedMessageIds.isEmpty()) {
+                                                    selectedMessageForOptions = message
+                                                } else {
+                                                    selectedMessageIds = if (isSelected) {
+                                                        selectedMessageIds - message.id
+                                                    } else {
+                                                        selectedMessageIds + message.id
+                                                    }
+                                                }
+                                            },
+                                            onReply = { replyToMessage = message },
+                                            onToggleReaction = { emoji -> repository.toggleReaction(message.id, emoji) },
+                                            onViewOnceClicked = {
+                                                repository.markViewOnceAsViewed(message.id)
+                                            }
+                                        )
+                                    }
+                                }
                             }
                         }
 
@@ -1117,7 +1438,7 @@ fun ChatScreen(
                                 .size(48.dp)
                                 .clip(CircleShape)
                                 .clickable {
-                                    val target = messages.size - 1 + if (hasOlderHeader) 1 else 0
+                                    val target = rows.size - 1 + if (hasOlderHeader) 1 else 0
                                     if (target >= 0) coroutineScope.launch { listState.animateScrollToItem(target) }
                                 }
                                 .testTag("chat_scroll_bottom_fab")
@@ -1193,7 +1514,7 @@ fun ChatScreen(
                                     color = palette.accent
                                 )
                                 Text(
-                                    text = reply.content.ifBlank { "Média" },
+                                    text = messagePreviewText(reply),
                                     fontSize = 12.sp,
                                     color = palette.textSecondary,
                                     maxLines = 1
@@ -1232,15 +1553,13 @@ fun ChatScreen(
                         Text(text = "Modification du message", fontSize = 12.sp, color = palette.accent, fontWeight = FontWeight.SemiBold)
                         IconButton(onClick = {
                             editingMessageId = null
-                            textInput = ""
+                            textInput = TextFieldValue()
                         }) {
                             Icon(AppleSvgIcons.Close, contentDescription = "Annuler", tint = palette.textSecondary, modifier = Modifier.size(16.dp))
                         }
                     }
                 }
             }
-
-            // Quick Emoji Drawer removed in favor of premium EmojiPicker below
 
             // Barre de saisie & Enregistreur vocal WhatsApp haute fidélité
             VoiceNoteRecorder(
@@ -1251,51 +1570,126 @@ fun ChatScreen(
                 },
                 onSendText = {
                     val currentEditId = editingMessageId
+                    val contentToSend = textInput.text
                     if (currentEditId != null) {
-                        repository.editMessage(currentEditId, textInput)
+                        repository.editMessage(currentEditId, contentToSend)
                         editingMessageId = null
+                        textInput = TextFieldValue()
                     } else {
                         repository.sendMessage(
-                            content = textInput,
+                            content = contentToSend,
                             type = "text",
                             replyToId = replyToMessage?.id,
-                            replyToContent = replyToMessage?.content
+                            replyToContent = replyToMessage?.let(::messagePreviewText)
                         )
-                        if (com.example.mikayala.ui.effects.LoveEffects.isLoveMessage(textInput)) {
+                        if (com.example.mikayala.ui.effects.LoveEffects.isLoveMessage(contentToSend)) {
                             com.example.mikayala.ui.effects.LoveEffects.burst(com.example.mikayala.ui.effects.LoveEffects.Theme.LOVE)
                         }
-                        textInput = ""
+                        textInput = TextFieldValue()
                         replyToMessage = null
                     }
                 },
                 onSendVoiceNote = { file, duration ->
                     repository.sendVoiceNote(file.absolutePath, duration)
-                    Toast.makeText(context, "Vocal en cours d'envoi... 🎙️", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, "Vocal en cours d'envoi…", Toast.LENGTH_SHORT).show()
                 },
                 onRequestRecordPermission = {
                     recordAudioLauncher.launch(android.Manifest.permission.RECORD_AUDIO)
                 },
                 hasRecordPermission = { hasRecordAudioPermission() },
-                onAttachmentClick = { showAttachmentSheet = true },
+                onAttachmentClick = {
+                    showEmojiBar = false
+                    showAttachmentSheet = true
+                },
                 onCameraClick = {
+                    showEmojiBar = false
                     inAppCameraMode = CameraCaptureMode.PHOTO
                     showInAppCamera = true
                 },
-                onEmojiClick = { showEmojiBar = !showEmojiBar },
+                onEmojiClick = {
+                    val opening = !showEmojiBar
+                    showEmojiBar = opening
+                    if (opening) {
+                        keyboardController?.hide()
+                        focusManager.clearFocus()
+                    }
+                },
                 showEmojiBar = showEmojiBar,
+                onInputFocused = {
+                    if (showEmojiBar) showEmojiBar = false
+                },
                 enterIsSend = userSettings.enterIsSend
             )
 
-            // Full Premium Emoji Picker Panel
+            // Panneau deux onglets : Émojis / Stickers
             AnimatedVisibility(visible = showEmojiBar) {
-                EmojiPicker(
-                    onEmojiSelected = { emoji ->
-                        textInput += emoji
-                    },
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(300.dp)
-                )
+                        .background(palette.surface)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(0 to "Émojis", 1 to "Stickers").forEach { (tabIdx, label) ->
+                            val selected = emojiPanelTab == tabIdx
+                            Surface(
+                                onClick = { emojiPanelTab = tabIdx },
+                                shape = CircleShape,
+                                color = if (selected) palette.accentSoft else palette.surfaceElevated,
+                                border = BorderStroke(0.6.dp, if (selected) palette.accent else palette.border),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 40.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = label,
+                                        fontSize = 13.sp,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                        color = if (selected) palette.accent else palette.textSecondary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (emojiPanelTab == 0) {
+                        EmojiPicker(
+                            onEmojiSelected = { emoji ->
+                                textInput = textInput.insert(emoji)
+                            },
+                            onBackspace = {
+                                textInput = textInput.backspace()
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                        )
+                    } else {
+                        StickerPickerPanel(
+                            onSendBuiltInSticker = { sticker ->
+                                repository.sendMessage(
+                                    content = encodeSticker(sticker),
+                                    type = "sticker",
+                                    replyToId = replyToMessage?.id,
+                                    replyToContent = replyToMessage?.let(::messagePreviewText)
+                                )
+                                replyToMessage = null
+                            },
+                            onSendPhotoSticker = { file ->
+                                repository.sendPhotoSticker(file)
+                                replyToMessage = null
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                        )
+                    }
+                }
             }
         }
 
@@ -1494,6 +1888,30 @@ fun ChatScreen(
             )
         }
 
+        // Visionneuse plein écran (HorizontalPager photos + vidéos)
+        viewerInitialMessageId?.let { initialId ->
+            com.example.mikayala.ui.chat.MediaViewerDialog(
+                items = viewerMediaItems,
+                initialMessageId = initialId,
+                partnerNickname = userSettings.partnerNickname,
+                isFromMe = { repository.isMessageFromMe(it) },
+                onRetryMedia = { m -> repository.retryFailedOrRefreshMedia(m) },
+                onReply = { m -> replyToMessage = m },
+                onReactHeart = { m -> repository.toggleReaction(m.id, "❤️") },
+                onSaveToVault = { m ->
+                    coroutineScope.launch {
+                        val ok = repository.saveMessageToVault(m)
+                        Toast.makeText(
+                            context,
+                            if (ok) "Ajouté au coffre" else "Non ajouté au coffre : vérifiez la connexion",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                },
+                onDismiss = { viewerInitialMessageId = null }
+            )
+        }
+
         // Option Bottom Sheet Modal
         selectedMessageForOptions?.let { message ->
             MessageOptionBottomSheet(
@@ -1506,7 +1924,7 @@ fun ChatScreen(
                 },
                 onEdit = {
                     editingMessageId = message.id
-                    textInput = message.content
+                    textInput = TextFieldValue(message.content, TextRange(message.content.length))
                     selectedMessageForOptions = null
                 },
                 onToggleStar = { repository.toggleStarred(message.id) },
@@ -1580,9 +1998,9 @@ fun ChatScreen(
                         VideoEditorScreen(
                             videoUri = target.uri,
                             onDismiss = { activeMediaEditorTarget = null },
-                            onComplete = { exportedFile, caption ->
+                            onComplete = { exportedFile, caption, isViewOnce ->
                                 activeMediaEditorTarget = null
-                                repository.sendEditedVideoMedia(exportedFile, caption)
+                                repository.sendEditedVideoMedia(exportedFile, caption, isViewOnce)
                                 Toast.makeText(context, "Vidéo éditée en cours d'envoi... 🎬", Toast.LENGTH_SHORT).show()
                             }
                         )
@@ -1612,72 +2030,39 @@ private fun getDayHeaderText(timestamp: Long): String {
     }
 }
 
-@Composable
-private fun ChatWallpaperPatternOverlay(
-    pattern: String,
-    primaryColor: Color,
-    secondaryColor: Color,
-    isDark: Boolean,
-    modifier: Modifier = Modifier
-) {
-    val alphaPrimary = if (isDark) 0.055f else 0.075f
-    val alphaSecondary = if (isDark) 0.045f else 0.065f
-    Spacer(
-        modifier = modifier.drawWithCache {
-            val step = 76.dp.toPx()
-            val cols = (size.width / step).toInt() + 2
-            val rows = (size.height / step).toInt() + 2
-            val stroke = Stroke(width = 1.4.dp.toPx())
-            val thinStroke = 1.2.dp.toPx()
-            val c1 = primaryColor.copy(alpha = alphaPrimary)
-            val c2 = secondaryColor.copy(alpha = alphaSecondary)
-            onDrawBehind {
-                for (r in 0..rows) {
-                    for (c in 0..cols) {
-                        val cx = c * step + if (r % 2 == 1) step * 0.5f else 0f
-                        val cy = r * step
-                        val tint = if ((r + c) % 2 == 0) c1 else c2
-                        when (pattern) {
-                            "hearts" -> {
-                                val s = 7.dp.toPx()
-                                drawCircle(color = tint, radius = s * 0.55f, center = Offset(cx - s * 0.45f, cy - s * 0.2f), style = stroke)
-                                drawCircle(color = tint, radius = s * 0.55f, center = Offset(cx + s * 0.45f, cy - s * 0.2f), style = stroke)
-                                drawLine(tint, Offset(cx - s * 0.9f, cy + s * 0.1f), Offset(cx, cy + s * 1.1f), strokeWidth = thinStroke)
-                                drawLine(tint, Offset(cx + s * 0.9f, cy + s * 0.1f), Offset(cx, cy + s * 1.1f), strokeWidth = thinStroke)
-                            }
-                            "botanical" -> {
-                                val s = 12.dp.toPx()
-                                drawOval(
-                                    color = tint,
-                                    topLeft = Offset(cx - s * 0.4f, cy - s * 0.7f),
-                                    size = androidx.compose.ui.geometry.Size(s * 0.8f, s * 1.4f),
-                                    style = stroke
-                                )
-                                drawLine(tint, Offset(cx, cy - s * 0.6f), Offset(cx, cy + s * 0.85f), strokeWidth = thinStroke)
-                            }
-                            else -> {
-                                val s = 9.dp.toPx()
-                                when ((r + c) % 3) {
-                                    0 -> drawRoundRect(
-                                        color = tint,
-                                        topLeft = Offset(cx - s, cy - s * 0.7f),
-                                        size = androidx.compose.ui.geometry.Size(s * 2f, s * 1.4f),
-                                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(s * 0.6f, s * 0.6f),
-                                        style = stroke
-                                    )
-                                    1 -> drawCircle(color = tint, radius = s * 0.75f, center = Offset(cx, cy), style = stroke)
-                                    else -> {
-                                        drawLine(tint, Offset(cx - s * 0.6f, cy), Offset(cx + s * 0.6f, cy), strokeWidth = thinStroke)
-                                        drawLine(tint, Offset(cx, cy - s * 0.6f), Offset(cx, cy + s * 0.6f), strokeWidth = thinStroke)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    )
+private fun messagePreviewText(m: MessageEntity): String = when (m.type) {
+    "sticker" -> "Sticker"
+    "audio", "voice" -> "Note vocale"
+    "image", "photo" -> if (m.isViewOnce) "Photo à vue unique" else m.content.ifBlank { "Photo" }
+    "video" -> if (m.isViewOnce) "Vidéo à vue unique" else m.content.ifBlank { "Vidéo" }
+    "document" -> m.content.ifBlank { "Document" }
+    "location" -> "Position"
+    "contact" -> m.content.ifBlank { "Contact" }
+    else -> m.content.ifBlank { "Média" }
+}
+
+private fun formatShortDuration(ms: Long): String {
+    val totalSec = (ms / 1000L).coerceAtLeast(0L)
+    val min = totalSec / 60L
+    val sec = totalSec % 60L
+    return "%d:%02d".format(Locale.FRANCE, min, sec)
+}
+
+private fun computeAnniversaryBanner(anniversaryMillis: Long): String? {
+    if (anniversaryMillis <= 0L) return null
+    val start = Calendar.getInstance().apply { timeInMillis = anniversaryMillis }
+    val today = Calendar.getInstance()
+    if (today.timeInMillis <= start.timeInMillis) return null
+    if (start.get(Calendar.DAY_OF_MONTH) != today.get(Calendar.DAY_OF_MONTH)) return null
+    val months = (today.get(Calendar.YEAR) - start.get(Calendar.YEAR)) * 12 +
+        (today.get(Calendar.MONTH) - start.get(Calendar.MONTH))
+    if (months <= 0) return null
+    return if (months % 12 == 0) {
+        val years = months / 12
+        if (years == 1) "Joyeux 1 an ensemble !" else "Joyeux $years ans ensemble !"
+    } else {
+        "Joyeux $months mois ensemble !"
+    }
 }
 
 @Composable
@@ -1862,6 +2247,9 @@ private fun MessageBubble(
     currentUserId: String,
     timeFormatted: String,
     userSettings: com.example.mikayala.data.model.UserSettingsEntity,
+    videoThumbnailUrls: Map<String, String> = emptyMap(),
+    onRequestVideoThumbnail: (MessageEntity) -> Unit = {},
+    onOpenMediaViewer: (String) -> Unit = {},
     searchHighlightQuery: String = "",
     isHighlighted: Boolean = false,
     isGroupedWithPrev: Boolean = false,
@@ -2063,7 +2451,7 @@ private fun MessageBubble(
                 )
                 .graphicsLayer { translationX = swipeAnim.value }
                 .fillMaxWidth()
-                .padding(top = if (isGroupedWithPrev) 0.dp else 5.dp),
+                .padding(top = if (isGroupedWithPrev) 2.dp else 10.dp),
             horizontalAlignment = if (isSender) Alignment.End else Alignment.Start
         ) {
             // Clickable Bubble (Single tap toggles selection in multi-select mode or reactions, long press selects/options)
@@ -2145,12 +2533,8 @@ private fun MessageBubble(
                     timeFormatted = timeFormatted,
                     groupedReactions = groupedReactions,
                     onToggleReaction = onToggleReaction,
-                    onRetryMedia = {
-                        val path = message.storagePath ?: ""
-                        if (path.isNotEmpty()) {
-                            repository.retryFetchMediaUrl(message.id, path)
-                        }
-                    },
+                    onOpenViewer = { onOpenMediaViewer(message.id) },
+                    onRetryMedia = { repository.retryFailedOrRefreshMedia(message) },
                     onViewOnceOpened = { onViewOnceClicked() }
                 )
             }
@@ -2160,14 +2544,13 @@ private fun MessageBubble(
                     message = message,
                     isSender = isSender,
                     timeFormatted = timeFormatted,
+                    thumbnailUrl = videoThumbnailUrls[message.id],
+                    onRequestThumbnail = { onRequestVideoThumbnail(message) },
                     groupedReactions = groupedReactions,
                     onToggleReaction = onToggleReaction,
-                    onRetryMedia = {
-                        val path = message.storagePath ?: ""
-                        if (path.isNotEmpty()) {
-                            repository.retryFetchMediaUrl(message.id, path)
-                        }
-                    }
+                    onOpenViewer = { onOpenMediaViewer(message.id) },
+                    onRetryMedia = { repository.retryFailedOrRefreshMedia(message) },
+                    onViewOnceOpened = { onViewOnceClicked() }
                 )
             }
 
@@ -2194,6 +2577,7 @@ private fun MessageBubble(
                                 durationSeconds = message.duration,
                                 isSender = isSender,
                                 audioUrl = message.mediaUrl ?: message.storagePath,
+                                messageId = message.id,
                                 onRetryFetch = {
                                     val path = message.storagePath ?: ""
                                     if (path.isNotEmpty()) {
@@ -2203,6 +2587,11 @@ private fun MessageBubble(
                                 onOutgoingBubble = isOutgoingSolidBubble,
                                 showAvatarBadge = true,
                                 senderAvatarUrl = if (isSender) userSettings.avatarUrl else userSettings.partnerAvatarUrl,
+                                isListened = message.isViewed,
+                                isLoveTheme = userSettings.chatTheme.startsWith("love_"),
+                                initialSpeed = userSettings.voicePlaybackSpeed,
+                                onSpeedChanged = { repository.setVoicePlaybackSpeed(it) },
+                                onStartedPlaying = { repository.markVoiceAsListened(message.id) },
                                 metaContent = {
                                     BubbleMetaRow(
                                         timeFormatted = timeFormatted,
@@ -2217,6 +2606,34 @@ private fun MessageBubble(
                         }
                     }
 
+                    ReactionsBadgeRow(
+                        reactions = groupedReactions,
+                        onToggleReaction = onToggleReaction
+                    )
+                }
+            }
+
+            "sticker" -> {
+                Column(horizontalAlignment = if (isSender) Alignment.End else Alignment.Start) {
+                    StickerMessageItem(
+                        message = message,
+                        isSender = isSender,
+                        timeFormatted = timeFormatted,
+                        metaContent = {
+                            BubbleMetaRow(
+                                timeFormatted = timeFormatted,
+                                isStarred = message.isStarred,
+                                isEdited = false,
+                                isSender = isSender,
+                                status = message.status,
+                                onOutgoingSolidBubble = false,
+                                onMediaOverlay = true
+                            )
+                        },
+                        onSavedToMyStickers = {
+                            Toast.makeText(context, "Ajouté à « Mes stickers »", Toast.LENGTH_SHORT).show()
+                        }
+                    )
                     ReactionsBadgeRow(
                         reactions = groupedReactions,
                         onToggleReaction = onToggleReaction
@@ -2840,11 +3257,36 @@ private fun MessageBubble(
                 }
                 Column(horizontalAlignment = if (isSender) Alignment.End else Alignment.Start) {
                     if (bigEmojiCount in 1..3 && searchHighlightQuery.isBlank()) {
+                        val isSingleRedHeart = message.content.trim() == "❤️"
+                        val animationsEnabled = remember {
+                            try {
+                                android.provider.Settings.Global.getFloat(
+                                    context.contentResolver,
+                                    android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
+                                    1f
+                                ) > 0f
+                            } catch (_: Throwable) { true }
+                        }
+                        val heartBeatScale = if (isSingleRedHeart && animationsEnabled) {
+                            val inf = rememberInfiniteTransition(label = "single_heart_beat")
+                            val s by inf.animateFloat(
+                                initialValue = 1f,
+                                targetValue = 1.09f,
+                                animationSpec = infiniteRepeatable(tween(750, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+                                label = "single_heart_scale"
+                            )
+                            s
+                        } else 1f
                         Text(
                             text = message.content.trim(),
                             fontSize = when (bigEmojiCount) { 1 -> 52.sp; 2 -> 42.sp; else -> 34.sp },
                             lineHeight = 60.sp,
-                            modifier = Modifier.padding(horizontal = 4.dp)
+                            modifier = Modifier
+                                .padding(horizontal = 4.dp)
+                                .graphicsLayer {
+                                    scaleX = heartBeatScale
+                                    scaleY = heartBeatScale
+                                }
                         )
                         Surface(
                             shape = RoundedCornerShape(12.dp),
@@ -2865,13 +3307,14 @@ private fun MessageBubble(
                     } else {
                         Surface(
                             shape = bubbleShape,
-                            color = resolvedBubble.background,
+                            color = if (resolvedBubble.brush != null) Color.Transparent else resolvedBubble.background,
                             border = if (resolvedBubble.outlined) BorderStroke(0.6.dp, palette.borderStrong) else if (!palette.isDark && !isSender) BorderStroke(0.5.dp, palette.border) else null,
                             shadowElevation = 1.dp,
                             modifier = Modifier.widthIn(min = minOf(88.dp, bubbleMaxWidth), max = bubbleMaxWidth)
                         ) {
                             Column(
                                 modifier = Modifier
+                                    .then(if (resolvedBubble.brush != null) Modifier.background(resolvedBubble.brush) else Modifier)
                                     .padding(
                                         start = 12.dp,
                                         end = 11.dp,
@@ -3063,25 +3506,81 @@ private fun BubbleMetaRow(
 }
 
 @Composable
+private fun ViewOnceBubble(
+    isVideo: Boolean,
+    isSender: Boolean,
+    isViewed: Boolean,
+    isStarred: Boolean,
+    status: String,
+    timeFormatted: String,
+    onClick: () -> Unit
+) {
+    val c = MikayalaColors
+    val canOpen = !isSender && !isViewed
+    val label = when {
+        isViewed -> "Ouverte"
+        isSender && isVideo -> "Vidéo à vue unique"
+        isSender -> "Photo à vue unique"
+        isVideo -> "Vidéo"
+        else -> "Photo"
+    }
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = if (isViewed) c.surfaceSunken else c.surfaceElevated,
+        border = BorderStroke(1.dp, if (isViewed) c.border else c.accent),
+        shadowElevation = 1.dp,
+        modifier = Modifier
+            .widthIn(min = 190.dp, max = 250.dp)
+            .clickable(enabled = canOpen) { onClick() }
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(24.dp)
+                        .clip(CircleShape)
+                        .background(if (isViewed) c.surfaceElevated else c.accentSoft)
+                        .border(1.2.dp, if (isViewed) c.textMuted else c.accent, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "1",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (isViewed) c.textMuted else c.accent
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = label,
+                    fontSize = 13.5.sp,
+                    fontWeight = if (isViewed) FontWeight.Normal else FontWeight.SemiBold,
+                    color = if (isViewed) c.textMuted else c.textPrimary
+                )
+            }
+            Spacer(modifier = Modifier.height(4.dp))
+            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+                BubbleMetaRow(timeFormatted, isStarred, false, isSender, status, false)
+            }
+        }
+    }
+}
+
+@Composable
 fun ImageMessageItem(
     message: MessageEntity,
     isSender: Boolean,
     timeFormatted: String,
     groupedReactions: List<GroupedReaction> = emptyList(),
     onToggleReaction: (String) -> Unit = {},
+    onOpenViewer: () -> Unit = {},
     onRetryMedia: () -> Unit,
     onViewOnceOpened: () -> Unit
 ) {
+    val context = LocalContext.current
     val c = MikayalaColors
-    var showFullScreenPhoto by remember { mutableStateOf(false) }
+    var showViewOnceDialog by remember { mutableStateOf(false) }
     var loadState by remember(message.mediaUrl) { mutableStateOf("INIT") }
-
-    LaunchedEffect(message.id, message.storagePath, message.mediaUrl) {
-        Log.d(
-            "ChatScreen",
-            "[MIKAYALA_MEDIA_UI] messageId=${message.id} type=${message.type} storagePath=${message.storagePath} mediaUrl=${message.mediaUrl} loadState=$loadState"
-        )
-    }
 
     val hasCaption = message.content.isNotBlank() &&
         message.content != "Photo partagée 🖼️" &&
@@ -3093,40 +3592,22 @@ fun ImageMessageItem(
         modifier = Modifier.widthIn(max = 264.dp)
     ) {
         if (message.isViewOnce) {
-            Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = if (message.isViewed) c.surfaceSunken else c.surfaceElevated,
-                border = BorderStroke(1.dp, if (message.isViewed) c.border else c.accent),
-                shadowElevation = 1.dp,
-                modifier = Modifier
-                    .widthIn(min = 190.dp, max = 250.dp)
-                    .clickable(enabled = !message.isViewed) {
-                        showFullScreenPhoto = true
-                        onViewOnceOpened()
-                    }
-            ) {
-                Column(modifier = Modifier.padding(12.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = if (message.isViewed) Icons.Rounded.VisibilityOff else Icons.Rounded.Lock,
-                            contentDescription = null,
-                            tint = if (message.isViewed) c.textSecondary else c.accent,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = if (message.isViewed) "Photo vue" else "Photo éphémère 🔒",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (message.isViewed) c.textSecondary else c.textPrimary
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
-                        BubbleMetaRow(timeFormatted, message.isStarred, false, isSender, message.status, false)
+            ViewOnceBubble(
+                isVideo = false,
+                isSender = isSender,
+                isViewed = message.isViewed,
+                isStarred = message.isStarred,
+                status = message.status,
+                timeFormatted = timeFormatted,
+                onClick = {
+                    if (!isSender && !message.isViewed) {
+                        if (message.mediaUrl.isNullOrBlank() && !message.storagePath.isNullOrBlank()) {
+                            onRetryMedia()
+                        }
+                        showViewOnceDialog = true
                     }
                 }
-            }
+            )
         } else {
             Surface(
                 shape = RoundedCornerShape(18.dp),
@@ -3137,8 +3618,10 @@ fun ImageMessageItem(
                     .width(248.dp)
                     .clip(RoundedCornerShape(18.dp))
                     .clickable {
-                        if (!message.mediaUrl.isNullOrEmpty()) {
-                            showFullScreenPhoto = true
+                        if (message.status == "failed") {
+                            onRetryMedia()
+                        } else if (!message.mediaUrl.isNullOrEmpty()) {
+                            onOpenViewer()
                         } else if (!message.storagePath.isNullOrEmpty()) {
                             onRetryMedia()
                         }
@@ -3156,41 +3639,32 @@ fun ImageMessageItem(
                     ) {
                         if (!message.mediaUrl.isNullOrEmpty()) {
                             coil.compose.AsyncImage(
-                                model = message.mediaUrl,
+                                model = com.example.mikayala.util.mediaRequest(context, message.mediaUrl, message.storagePath),
                                 contentDescription = "Photo partagée",
                                 contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                                onLoading = {
-                                    loadState = "LOADING"
-                                    Log.d("ChatScreen", "[MIKAYALA_MEDIA_UI] messageId=${message.id} type=image storagePath=${message.storagePath} mediaUrl=${message.mediaUrl} loadState=LOADING")
-                                },
-                                onSuccess = {
-                                    loadState = "SUCCESS"
-                                    Log.d("ChatScreen", "[MIKAYALA_MEDIA_UI] messageId=${message.id} type=image storagePath=${message.storagePath} mediaUrl=${message.mediaUrl} loadState=SUCCESS")
-                                },
-                                onError = { errorState ->
-                                    loadState = "ERROR"
-                                    Log.e("ChatScreen", "[MIKAYALA_MEDIA_UI_ERROR] messageId=${message.id} type=image url=${message.mediaUrl} error=${errorState.result.throwable.message}")
-                                },
+                                onLoading = { loadState = "LOADING" },
+                                onSuccess = { loadState = "SUCCESS" },
+                                onError = { loadState = "ERROR" },
                                 modifier = Modifier.fillMaxSize()
                             )
-                            if (loadState == "LOADING") {
+                            if (message.status == "pending" || loadState == "LOADING") {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .background(Color(0x55000000)),
+                                        .background(Color.Black.copy(alpha = 0.35f)),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     CircularProgressIndicator(
-                                        color = c.secondary,
+                                        color = Color.White,
                                         strokeWidth = 2.dp,
                                         modifier = Modifier.size(28.dp)
                                     )
                                 }
-                            } else if (loadState == "ERROR") {
+                            } else if (message.status == "failed" || loadState == "ERROR") {
                                 Column(
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .background(c.surfaceElevated.copy(alpha = 0.92f))
+                                        .background(c.surfaceElevated.copy(alpha = 0.90f))
                                         .padding(8.dp),
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.Center
@@ -3203,16 +3677,15 @@ fun ImageMessageItem(
                                     )
                                     Spacer(modifier = Modifier.height(4.dp))
                                     Text(
-                                        text = "Erreur de chargement",
+                                        text = if (message.status == "failed") "Échec d’envoi" else "Erreur de chargement",
                                         fontSize = 11.sp,
                                         color = c.textSecondary
                                     )
-                                    Spacer(modifier = Modifier.height(4.dp))
                                     TextButton(
                                         onClick = onRetryMedia,
                                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                                     ) {
-                                        Text(text = "Réessayer", fontSize = 11.sp, color = c.secondary)
+                                        Text(text = "Réessayer", fontSize = 12.sp, color = c.secondary)
                                     }
                                 }
                             }
@@ -3241,13 +3714,12 @@ fun ImageMessageItem(
                                         onClick = onRetryMedia,
                                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
                                     ) {
-                                        Text(text = "Rafraîchir", fontSize = 10.sp, color = c.secondary)
+                                        Text(text = "Rafraîchir", fontSize = 11.sp, color = c.secondary)
                                     }
                                 }
                             }
                         }
 
-                        // Pilule WhatsApp sur l'image quand il n'y a pas de légende
                         if (!hasCaption) {
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
@@ -3284,18 +3756,22 @@ fun ImageMessageItem(
             }
         }
 
-        // Persistent Emoji Reactions Row
         ReactionsBadgeRow(
             reactions = groupedReactions,
             onToggleReaction = onToggleReaction
         )
     }
 
-    if (showFullScreenPhoto && !message.mediaUrl.isNullOrEmpty()) {
-        FullScreenPhotoDialog(
-            imageUrl = message.mediaUrl,
-            onRetry = onRetryMedia,
-            onDismiss = { showFullScreenPhoto = false }
+    if (showViewOnceDialog) {
+        com.example.mikayala.ui.chat.ViewOnceDialog(
+            url = message.mediaUrl,
+            isVideo = false,
+            onRetryFetch = onRetryMedia,
+            onConsumedAndClosed = {
+                showViewOnceDialog = false
+                onViewOnceOpened()
+            },
+            onDismissWithoutConsuming = { showViewOnceDialog = false }
         )
     }
 }
@@ -3305,366 +3781,228 @@ fun VideoMessageItem(
     message: MessageEntity,
     isSender: Boolean,
     timeFormatted: String,
+    thumbnailUrl: String? = null,
+    onRequestThumbnail: () -> Unit = {},
     groupedReactions: List<GroupedReaction> = emptyList(),
     onToggleReaction: (String) -> Unit = {},
-    onRetryMedia: () -> Unit
+    onOpenViewer: () -> Unit = {},
+    onRetryMedia: () -> Unit,
+    onViewOnceOpened: () -> Unit = {}
 ) {
+    val context = LocalContext.current
     val c = MikayalaColors
-    var showFullScreenVideo by remember { mutableStateOf(false) }
-    val hasCaption = message.content.isNotBlank() && message.content != "Vidéo partagée 🎬"
+    var showViewOnceDialog by remember { mutableStateOf(false) }
+    val hasCaption = message.content.isNotBlank() &&
+        message.content != "Vidéo partagée 🎬" &&
+        message.content != "Vidéo éphémère 🎬"
+
+    LaunchedEffect(message.id, message.isViewOnce) {
+        if (!message.isViewOnce) onRequestThumbnail()
+    }
 
     Column(
         horizontalAlignment = if (isSender) Alignment.End else Alignment.Start,
         modifier = Modifier.widthIn(max = 264.dp)
     ) {
-        Surface(
-            shape = RoundedCornerShape(18.dp),
-            color = c.surfaceElevated,
-            border = BorderStroke(0.5.dp, c.borderStrong),
-            shadowElevation = 2.dp,
-            modifier = Modifier
-                .width(248.dp)
-                .clip(RoundedCornerShape(18.dp))
-                .clickable {
-                    if (!message.mediaUrl.isNullOrEmpty()) {
-                        showFullScreenVideo = true
-                    } else if (!message.storagePath.isNullOrEmpty()) {
-                        onRetryMedia()
+        if (message.isViewOnce) {
+            ViewOnceBubble(
+                isVideo = true,
+                isSender = isSender,
+                isViewed = message.isViewed,
+                isStarred = message.isStarred,
+                status = message.status,
+                timeFormatted = timeFormatted,
+                onClick = {
+                    if (!isSender && !message.isViewed) {
+                        if (message.mediaUrl.isNullOrBlank() && !message.storagePath.isNullOrBlank()) {
+                            onRetryMedia()
+                        }
+                        showViewOnceDialog = true
                     }
                 }
-        ) {
-            Column {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(176.dp)
-                        .padding(3.dp)
-                        .clip(RoundedCornerShape(15.dp))
-                        .background(Color(0xFF0F172A)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (!message.mediaUrl.isNullOrEmpty()) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(
-                                    Brush.verticalGradient(
-                                        listOf(Color(0xFF1F1633), Color(0xFF0E1D19))
-                                    )
-                                ),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Surface(
-                                shape = CircleShape,
-                                color = c.secondary,
-                                shadowElevation = 6.dp,
-                                modifier = Modifier.size(52.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.PlayArrow,
-                                        contentDescription = "Lire vidéo",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(32.dp)
-                                    )
-                                }
-                            }
-
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = Color.Black.copy(alpha = 0.6f),
-                                modifier = Modifier
-                                    .align(Alignment.TopStart)
-                                    .padding(8.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Videocam,
-                                        contentDescription = null,
-                                        tint = c.secondary,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("VIDÉO", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                                }
-                            }
-                        }
-                    } else {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(12.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center
-                        ) {
-                            CircularProgressIndicator(
-                                color = c.secondary,
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.size(28.dp)
-                            )
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text("Préparation de la vidéo…", fontSize = 11.sp, color = Color.White.copy(alpha = 0.75f))
-                            if (!message.storagePath.isNullOrEmpty()) {
-                                Spacer(modifier = Modifier.height(4.dp))
-                                TextButton(
-                                    onClick = onRetryMedia,
-                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
-                                ) {
-                                    Text("Rafraîchir", fontSize = 10.sp, color = c.secondary)
-                                }
-                            }
+            )
+        } else {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = c.surfaceElevated,
+                border = BorderStroke(0.5.dp, c.borderStrong),
+                shadowElevation = 2.dp,
+                modifier = Modifier
+                    .width(248.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .clickable {
+                        if (message.status == "failed") {
+                            onRetryMedia()
+                        } else if (!message.mediaUrl.isNullOrEmpty()) {
+                            onOpenViewer()
+                        } else if (!message.storagePath.isNullOrEmpty()) {
+                            onRetryMedia()
                         }
                     }
-
-                    if (!hasCaption) {
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = Color.Black.copy(alpha = 0.56f),
-                            modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .padding(6.dp)
-                        ) {
-                            Box(modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)) {
-                                BubbleMetaRow(timeFormatted, message.isStarred, false, isSender, message.status, false, onMediaOverlay = true)
-                            }
-                        }
-                    }
-                }
-
-                if (hasCaption) {
-                    Column(
+            ) {
+                Column {
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                            .height(176.dp)
+                            .padding(3.dp)
+                            .clip(RoundedCornerShape(15.dp))
+                            .background(c.surfaceSunken),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Text(
-                            text = message.content,
-                            fontSize = 13.5.sp,
-                            color = c.textPrimary
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
-                            BubbleMetaRow(timeFormatted, message.isStarred, false, isSender, message.status, false)
+                        if (!thumbnailUrl.isNullOrBlank()) {
+                            val thumbKey = if (message.coupleId.isNotBlank()) {
+                                com.example.mikayala.util.ImageDecode.videoThumbnailPath(message.coupleId, message.id)
+                            } else null
+                            coil.compose.AsyncImage(
+                                model = com.example.mikayala.util.mediaRequest(context, thumbnailUrl, thumbKey),
+                                contentDescription = "Aperçu vidéo",
+                                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+
+                        when {
+                            message.status == "pending" -> {
+                                Box(
+                                    modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.35f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    CircularProgressIndicator(
+                                        color = Color.White,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(28.dp)
+                                    )
+                                }
+                            }
+                            message.status == "failed" -> {
+                                Column(
+                                    modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.56f)),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center
+                                ) {
+                                    Icon(Icons.Rounded.Refresh, contentDescription = "Réessayer", tint = Color.White, modifier = Modifier.size(26.dp))
+                                    TextButton(onClick = onRetryMedia) {
+                                        Text("Réessayer", fontSize = 12.sp, color = Color.White)
+                                    }
+                                }
+                            }
+                            !message.mediaUrl.isNullOrEmpty() -> {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = c.secondary.copy(alpha = 0.92f),
+                                    shadowElevation = 6.dp,
+                                    modifier = Modifier.size(52.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.PlayArrow,
+                                            contentDescription = "Lire vidéo",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(32.dp)
+                                        )
+                                    }
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = Color.Black.copy(alpha = 0.6f),
+                                    modifier = Modifier
+                                        .align(Alignment.TopStart)
+                                        .padding(8.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Videocam,
+                                            contentDescription = null,
+                                            tint = c.secondary,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("VIDÉO", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                                    }
+                                }
+                            }
+                            else -> {
+                                Column(
+                                    modifier = Modifier.fillMaxSize().padding(12.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center
+                                ) {
+                                    CircularProgressIndicator(
+                                        color = c.secondary,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(28.dp)
+                                    )
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Text("Préparation de la vidéo…", fontSize = 11.sp, color = c.textSecondary)
+                                    if (!message.storagePath.isNullOrEmpty()) {
+                                        TextButton(
+                                            onClick = onRetryMedia,
+                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                                        ) {
+                                            Text("Rafraîchir", fontSize = 11.sp, color = c.secondary)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (!hasCaption) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = Color.Black.copy(alpha = 0.56f),
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(6.dp)
+                            ) {
+                                Box(modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)) {
+                                    BubbleMetaRow(timeFormatted, message.isStarred, false, isSender, message.status, false, onMediaOverlay = true)
+                                }
+                            }
+                        }
+                    }
+
+                    if (hasCaption) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = message.content,
+                                fontSize = 13.5.sp,
+                                color = c.textPrimary
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+                                BubbleMetaRow(timeFormatted, message.isStarred, false, isSender, message.status, false)
+                            }
                         }
                     }
                 }
             }
         }
 
-        // Persistent Emoji Reactions Row
         ReactionsBadgeRow(
             reactions = groupedReactions,
             onToggleReaction = onToggleReaction
         )
     }
 
-    if (showFullScreenVideo && !message.mediaUrl.isNullOrEmpty()) {
-        FullScreenVideoDialog(
-            videoUrl = message.mediaUrl,
-            onDismiss = { showFullScreenVideo = false }
+    if (showViewOnceDialog) {
+        com.example.mikayala.ui.chat.ViewOnceDialog(
+            url = message.mediaUrl,
+            isVideo = true,
+            onRetryFetch = onRetryMedia,
+            onConsumedAndClosed = {
+                showViewOnceDialog = false
+                onViewOnceOpened()
+            },
+            onDismissWithoutConsuming = { showViewOnceDialog = false }
         )
-    }
-}
-
-@Composable
-fun FullScreenPhotoDialog(
-    imageUrl: String,
-    onRetry: () -> Unit = {},
-    onDismiss: () -> Unit
-) {
-    var loadError by remember { mutableStateOf(false) }
-    var scale by remember { mutableFloatStateOf(1f) }
-    var panOffset by remember { mutableStateOf(Offset.Zero) }
-    val transformState = rememberTransformableState { zoomChange, offsetChange, _ ->
-        val nextScale = (scale * zoomChange).coerceIn(1f, 4f)
-        scale = nextScale
-        panOffset = if (nextScale > 1.02f) panOffset + offsetChange else Offset.Zero
-    }
-
-    androidx.compose.ui.window.Dialog(
-        onDismissRequest = onDismiss,
-        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black)
-                .transformable(state = transformState)
-                .pointerInput(Unit) {
-                    detectTapGestures(
-                        onDoubleTap = {
-                            if (scale > 1.2f) {
-                                scale = 1f
-                                panOffset = Offset.Zero
-                            } else {
-                                scale = 2.5f
-                            }
-                        }
-                    )
-                },
-            contentAlignment = Alignment.Center
-        ) {
-            coil.compose.AsyncImage(
-                model = imageUrl,
-                contentDescription = "Photo plein écran",
-                contentScale = androidx.compose.ui.layout.ContentScale.Fit,
-                onError = {
-                    loadError = true
-                    Log.e("ChatScreen", "[MIKAYALA_MEDIA_UI_ERROR] FullScreenPhotoDialog error loading $imageUrl: ${it.result.throwable.message}")
-                },
-                onSuccess = {
-                    loadError = false
-                },
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        scaleX = scale
-                        scaleY = scale
-                        translationX = panOffset.x
-                        translationY = panOffset.y
-                    }
-            )
-
-            if (loadError) {
-                Column(
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .background(Color.Black.copy(alpha = 0.85f), RoundedCornerShape(16.dp))
-                        .padding(20.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Icon(Icons.Rounded.BrokenImage, contentDescription = null, tint = AccentRose, modifier = Modifier.size(36.dp))
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text("Impossible de charger la photo", color = Color.White, fontSize = 13.sp)
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Button(
-                        onClick = onRetry,
-                        colors = ButtonDefaults.buttonColors(containerColor = MikayalaColors.secondary)
-                    ) {
-                        Text("Recharger l'image", color = Color.White, fontSize = 12.sp)
-                    }
-                }
-            }
-
-            IconButton(
-                onClick = onDismiss,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .statusBarsPadding()
-                    .padding(16.dp)
-                    .size(48.dp)
-                    .background(Color.Black.copy(alpha = 0.6f), CircleShape)
-            ) {
-                Icon(
-                    imageVector = AppleSvgIcons.Close,
-                    contentDescription = "Fermer",
-                    tint = Color.White,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-        }
-    }
-}
-
-@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-@Composable
-fun FullScreenVideoDialog(
-    videoUrl: String,
-    onDismiss: () -> Unit
-) {
-    val context = LocalContext.current
-    var hasError by remember { mutableStateOf(false) }
-    var errorMessage by remember { mutableStateOf("") }
-
-    val exoPlayer = remember(videoUrl) {
-        androidx.media3.exoplayer.ExoPlayer.Builder(context).build().apply {
-            val mediaItem = androidx.media3.common.MediaItem.fromUri(videoUrl)
-            setMediaItem(mediaItem)
-            prepare()
-            playWhenReady = true
-            addListener(object : androidx.media3.common.Player.Listener {
-                override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-                    hasError = true
-                    errorMessage = error.localizedMessage ?: "Erreur de lecture"
-                    Log.e("ChatScreen", "[MIKAYALA_MEDIA_UI_ERROR] Video playback error for $videoUrl: ${error.message}", error)
-                }
-            })
-        }
-    }
-
-    DisposableEffect(exoPlayer) {
-        onDispose {
-            try {
-                exoPlayer.stop()
-                exoPlayer.release()
-            } catch (ignored: Exception) {}
-        }
-    }
-
-    androidx.compose.ui.window.Dialog(
-        onDismissRequest = onDismiss,
-        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black)
-        ) {
-            androidx.compose.ui.viewinterop.AndroidView(
-                factory = { ctx ->
-                    androidx.media3.ui.PlayerView(ctx).apply {
-                        player = exoPlayer
-                        useController = true
-                        setShowBuffering(androidx.media3.ui.PlayerView.SHOW_BUFFERING_ALWAYS)
-                    }
-                },
-                modifier = Modifier.fillMaxSize()
-            )
-
-            if (hasError) {
-                Column(
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .background(Color.Black.copy(alpha = 0.85f), RoundedCornerShape(16.dp))
-                        .padding(20.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Icon(Icons.Rounded.VideocamOff, contentDescription = null, tint = AccentRose, modifier = Modifier.size(36.dp))
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text("Impossible de lire cette vidéo", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(errorMessage, color = TextSecondary, fontSize = 11.sp)
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Button(
-                        onClick = {
-                            hasError = false
-                            exoPlayer.prepare()
-                            exoPlayer.play()
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = VibrantCyan)
-                    ) {
-                        Text("Réessayer 🔄", color = Color.White, fontSize = 12.sp)
-                    }
-                }
-            }
-
-            IconButton(
-                onClick = onDismiss,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(16.dp)
-                    .background(Color.Black.copy(alpha = 0.6f), CircleShape)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Close,
-                    contentDescription = "Fermer",
-                    tint = Color.White
-                )
-            }
-        }
     }
 }
 
@@ -3694,6 +4032,11 @@ internal fun autoCapitalizeMessageInput(input: String, previousText: String): St
     }
 
     return base
+}
+
+internal fun autoCapitalizeMessageInput(input: TextFieldValue, previous: TextFieldValue): TextFieldValue {
+    val nextText = autoCapitalizeMessageInput(input.text, previous.text)
+    return if (nextText == input.text) input else input.copy(text = nextText)
 }
 
 @Composable

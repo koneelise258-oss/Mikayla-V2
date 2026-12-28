@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.mikayala.data.model.MessageEntity
 import com.example.mikayala.theme.*
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.*
 
@@ -46,6 +47,7 @@ fun MessageOptionBottomSheet(
     onSelect: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var showInfoDialog by remember { mutableStateOf(false) }
 
     val c = MikayalaColors
@@ -184,7 +186,7 @@ fun MessageOptionBottomSheet(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 QuickAction(Icons.Rounded.Reply, "Répondre", Modifier.weight(1f)) { onReply(); onDismiss() }
-                if (message.content.isNotBlank()) {
+                if (message.content.isNotBlank() && !message.isViewOnce) {
                     QuickAction(Icons.Rounded.ContentCopy, "Copier", Modifier.weight(1f)) {
                         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                         clipboard.setPrimaryClip(ClipData.newPlainText("Mikayla Message", message.content))
@@ -214,25 +216,49 @@ fun MessageOptionBottomSheet(
                         OptionItem(Icons.Rounded.Edit, "Modifier", c.textPrimary) { onEdit(); onDismiss() }
                         HorizontalDivider(color = c.border, thickness = 0.5.dp, modifier = Modifier.padding(start = 48.dp))
                     }
-                    OptionItem(Icons.Rounded.PushPin, if (message.isPinned) "Détacher" else "Épingler", c.textPrimary) {
-                        onTogglePin(); onDismiss()
-                    }
-                    HorizontalDivider(color = c.border, thickness = 0.5.dp, modifier = Modifier.padding(start = 48.dp))
-                    OptionItem(Icons.Rounded.Lock, "Mettre dans le coffre", c.textPrimary) { onSaveToVault(); onDismiss() }
-                    HorizontalDivider(color = c.border, thickness = 0.5.dp, modifier = Modifier.padding(start = 48.dp))
-                    OptionItem(Icons.Rounded.Checklist, "Sélectionner", c.textPrimary) { onSelect(); onDismiss() }
-                    HorizontalDivider(color = c.border, thickness = 0.5.dp, modifier = Modifier.padding(start = 48.dp))
-                    OptionItem(Icons.Rounded.Share, "Partager", c.textPrimary) {
-                        try {
-                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                type = "text/plain"
-                                putExtra(Intent.EXTRA_SUBJECT, "Mikayla")
-                                putExtra(Intent.EXTRA_TEXT, message.content)
-                            }
-                            context.startActivity(Intent.createChooser(shareIntent, "Partager"))
-                        } catch (_: Exception) {
+                    if (!message.isViewOnce) {
+                        OptionItem(Icons.Rounded.PushPin, if (message.isPinned) "Détacher" else "Épingler", c.textPrimary) {
+                            onTogglePin(); onDismiss()
                         }
-                        onDismiss()
+                        HorizontalDivider(color = c.border, thickness = 0.5.dp, modifier = Modifier.padding(start = 48.dp))
+                        OptionItem(Icons.Rounded.Lock, "Mettre dans le coffre", c.textPrimary) { onSaveToVault(); onDismiss() }
+                        HorizontalDivider(color = c.border, thickness = 0.5.dp, modifier = Modifier.padding(start = 48.dp))
+                    }
+                    OptionItem(Icons.Rounded.Checklist, "Sélectionner", c.textPrimary) { onSelect(); onDismiss() }
+                    if (!message.isViewOnce) {
+                        HorizontalDivider(color = c.border, thickness = 0.5.dp, modifier = Modifier.padding(start = 48.dp))
+                        OptionItem(Icons.Rounded.Share, "Partager", c.textPrimary) {
+                            val isRealMedia = message.type in setOf("image", "photo", "video", "audio", "voice", "document") &&
+                                !message.mediaUrl.isNullOrBlank()
+                            if (isRealMedia) {
+                                val url = message.mediaUrl.orEmpty()
+                                Toast.makeText(context, "Préparation du partage…", Toast.LENGTH_SHORT).show()
+                                scope.launch {
+                                    val ok = com.example.mikayala.util.MediaShareSave.shareMediaFile(
+                                        context = context,
+                                        urlOrPath = url,
+                                        type = message.type,
+                                        storagePath = message.storagePath,
+                                        baseName = "mikayla_${message.id.take(8)}"
+                                    )
+                                    if (!ok) {
+                                        Toast.makeText(context, "Impossible de partager ce fichier", Toast.LENGTH_SHORT).show()
+                                    }
+                                    onDismiss()
+                                }
+                            } else {
+                                try {
+                                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(Intent.EXTRA_SUBJECT, "Mikayla")
+                                        putExtra(Intent.EXTRA_TEXT, message.content)
+                                    }
+                                    context.startActivity(Intent.createChooser(shareIntent, "Partager"))
+                                } catch (_: Exception) {
+                                }
+                                onDismiss()
+                            }
+                        }
                     }
                     HorizontalDivider(color = c.border, thickness = 0.5.dp, modifier = Modifier.padding(start = 48.dp))
                     OptionItem(Icons.Rounded.Info, "Infos", c.textPrimary) { showInfoDialog = true }

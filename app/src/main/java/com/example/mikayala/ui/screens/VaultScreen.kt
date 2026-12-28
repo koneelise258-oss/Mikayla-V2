@@ -16,6 +16,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -81,7 +84,7 @@ private fun VaultContent(
     repository: MikayalaRepository
 ) {
     val context = LocalContext.current
-    val vaultItems by repository.allVaultItems.collectAsState()
+    val vaultItems by repository.allVaultItems.collectAsStateWithLifecycle()
     val vaultScreenScope = rememberCoroutineScope()
     // À l'ouverture : rechargement depuis le serveur (ajouts et suppressions faits sur l'autre téléphone)
     LaunchedEffect(Unit) { repository.refreshVault() }
@@ -104,35 +107,20 @@ private fun VaultContent(
         vaultItems.filter { item ->
             (selectedCategory == "tout" || item.category == selectedCategory) &&
                     (searchQuery.isBlank() || item.title.contains(searchQuery, ignoreCase = true) || item.caption.contains(searchQuery, ignoreCase = true))
-        }
+        }.sortedByDescending { it.dateAdded }
     }
 
     val palette = MikayalaColors
 
     // Aperçu plein écran (avant : petite fenêtre recadrée, et « Supprimer » sans confirmation :
     // un appui de trop effaçait la photo pour les deux)
-    val settingsForVault by repository.userSettings.collectAsState()
-    selectedItemForPreview?.let { item ->
-        var previewUrl by remember(item.id, item.mediaUrl) { mutableStateOf<String?>(null) }
-        var loadingPreview by remember(item.id) { mutableStateOf(item.type == "photo" && item.mediaUrl.isNotBlank()) }
-        var confirmDelete by remember(item.id) { mutableStateOf(false) }
-        var scale by remember(item.id) { mutableStateOf(1f) }
-        var offset by remember(item.id) { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
-        LaunchedEffect(item.id, item.mediaUrl) {
-            if (item.type == "photo" && item.mediaUrl.isNotBlank()) {
-                previewUrl = repository.resolveVaultMediaUrl(item.mediaUrl)
-            }
-            loadingPreview = false
-        }
-        val addedByMe = item.addedBy.isNotBlank() && item.addedBy == repository.getCurrentUserId()
-        val whoAdded = when {
-            addedByMe -> "Ajouté par toi"
-            item.addedBy.isNotBlank() -> "Ajouté par ${settingsForVault.partnerNickname.ifBlank { "ton partenaire" }}"
-            else -> ""
-        }
-        val whenAdded = remember(item.dateAdded) {
-            if (item.dateAdded > 0) java.text.SimpleDateFormat("d MMM yyyy 'à' HH'h'mm", java.util.Locale.FRANCE).format(java.util.Date(item.dateAdded)) else ""
-        }
+    val settingsForVault by repository.userSettings.collectAsStateWithLifecycle()
+    selectedItemForPreview?.let { initialItem ->
+        val startIndex = filteredItems.indexOfFirst { it.id == initialItem.id }.coerceAtLeast(0)
+        val pagerState = rememberPagerState(initialPage = startIndex) { filteredItems.size.coerceAtLeast(1) }
+        val currentItem = filteredItems.getOrNull(pagerState.currentPage) ?: initialItem
+        var confirmDelete by remember(currentItem.id) { mutableStateOf(false) }
+
         Dialog(
             onDismissRequest = { selectedItemForPreview = null },
             properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
@@ -142,49 +130,77 @@ private fun VaultContent(
                     .fillMaxSize()
                     .background(Color.Black)
             ) {
-                val resolved = previewUrl
-                if (resolved != null) {
-                    AsyncImage(
-                        model = resolved,
-                        contentDescription = item.title,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .pointerInput(item.id) {
-                                detectTransformGestures { _, pan, zoom, _ ->
-                                    scale = (scale * zoom).coerceIn(1f, 5f)
-                                    offset = if (scale > 1f) offset + pan else androidx.compose.ui.geometry.Offset.Zero
+                HorizontalPager(
+                    state = pagerState,
+                    modifier = Modifier.fillMaxSize()
+                ) { pageIdx ->
+                    val item = filteredItems.getOrNull(pageIdx) ?: return@HorizontalPager
+                    var previewUrl by remember(item.id, item.mediaUrl) { mutableStateOf<String?>(null) }
+                    var loadingPreview by remember(item.id) { mutableStateOf(item.type == "photo" && item.mediaUrl.isNotBlank()) }
+                    var scale by remember(item.id) { mutableStateOf(1f) }
+                    var offset by remember(item.id) { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
+                    LaunchedEffect(item.id, item.mediaUrl) {
+                        if (item.type == "photo" && item.mediaUrl.isNotBlank()) {
+                            previewUrl = repository.resolveVaultMediaUrl(item.mediaUrl)
+                        }
+                        loadingPreview = false
+                    }
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        val resolved = previewUrl
+                        if (resolved != null) {
+                            AsyncImage(
+                                model = resolved,
+                                contentDescription = item.title,
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .pointerInput(item.id) {
+                                        detectTransformGestures { _, pan, zoom, _ ->
+                                            scale = (scale * zoom).coerceIn(1f, 5f)
+                                            offset = if (scale > 1f) offset + pan else androidx.compose.ui.geometry.Offset.Zero
+                                        }
+                                    }
+                                    .pointerInput(item.id) {
+                                        detectTapGestures(onDoubleTap = {
+                                            scale = if (scale > 1f) 1f else 2.5f
+                                            offset = androidx.compose.ui.geometry.Offset.Zero
+                                        })
+                                    }
+                                    .graphicsLayer(scaleX = scale, scaleY = scale, translationX = offset.x, translationY = offset.y)
+                            )
+                        } else if (loadingPreview) {
+                            CircularProgressIndicator(color = Color.White, modifier = Modifier.align(Alignment.Center))
+                        } else {
+                            Column(modifier = Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(
+                                    text = when (item.type) {
+                                        "photo" -> "📸"
+                                        "video" -> "🎬"
+                                        "audio" -> "🎙️"
+                                        "letter" -> "💌"
+                                        else -> "📝"
+                                    },
+                                    fontSize = 64.sp
+                                )
+                                if (item.type == "photo") {
+                                    Text("Photo indisponible (vérifiez la connexion)", color = Color.White.copy(alpha = 0.7f), fontSize = 13.sp)
                                 }
                             }
-                            .pointerInput(item.id) {
-                                detectTapGestures(onDoubleTap = {
-                                    scale = if (scale > 1f) 1f else 2.5f
-                                    offset = androidx.compose.ui.geometry.Offset.Zero
-                                })
-                            }
-                            .graphicsLayer(scaleX = scale, scaleY = scale, translationX = offset.x, translationY = offset.y)
-                    )
-                } else if (loadingPreview) {
-                    CircularProgressIndicator(color = Color.White, modifier = Modifier.align(Alignment.Center))
-                } else {
-                    Column(modifier = Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(
-                            text = when (item.type) {
-                                "photo" -> "📸"
-                                "video" -> "🎬"
-                                "audio" -> "🎙️"
-                                "letter" -> "💌"
-                                else -> "📝"
-                            },
-                            fontSize = 64.sp
-                        )
-                        if (item.type == "photo") {
-                            Text("Photo indisponible (vérifie la connexion)", color = Color.White.copy(alpha = 0.7f), fontSize = 13.sp)
                         }
                     }
                 }
 
-                // Barre du haut : fermer / supprimer
+                val addedByMe = currentItem.addedBy.isNotBlank() && currentItem.addedBy == repository.getCurrentUserId()
+                val whoAdded = when {
+                    addedByMe -> "Ajouté par toi"
+                    currentItem.addedBy.isNotBlank() -> "Ajouté par ${settingsForVault.partnerNickname.ifBlank { "ton partenaire" }}"
+                    else -> ""
+                }
+                val whenAdded = remember(currentItem.dateAdded) {
+                    if (currentItem.dateAdded > 0) java.text.SimpleDateFormat("d MMM yyyy 'à' HH'h'mm", java.util.Locale.FRANCE).format(java.util.Date(currentItem.dateAdded)) else ""
+                }
+
+                // Barre du haut : fermer / compteur / supprimer
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -194,11 +210,19 @@ private fun VaultContent(
                         .padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(onClick = { selectedItemForPreview = null }) {
+                    IconButton(onClick = { selectedItemForPreview = null }, modifier = Modifier.size(48.dp)) {
                         Icon(Icons.Rounded.Close, contentDescription = "Fermer", tint = Color.White)
                     }
+                    if (filteredItems.size > 1) {
+                        Text(
+                            text = "${pagerState.currentPage + 1} / ${filteredItems.size}",
+                            color = Color.White.copy(alpha = 0.85f),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
                     Spacer(modifier = Modifier.weight(1f))
-                    IconButton(onClick = { confirmDelete = true }) {
+                    IconButton(onClick = { confirmDelete = true }, modifier = Modifier.size(48.dp)) {
                         Icon(AppleSvgIcons.Trash, contentDescription = "Supprimer", tint = Color.White, modifier = Modifier.size(20.dp))
                     }
                 }
@@ -212,10 +236,10 @@ private fun VaultContent(
                         .navigationBarsPadding()
                         .padding(horizontal = 20.dp, vertical = 16.dp)
                 ) {
-                    Text(item.title, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                    if (item.caption.isNotBlank()) {
+                    Text(currentItem.title, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                    if (currentItem.caption.isNotBlank()) {
                         Spacer(modifier = Modifier.height(4.dp))
-                        Text(item.caption, color = Color.White.copy(alpha = 0.85f), fontSize = 14.sp)
+                        Text(currentItem.caption, color = Color.White.copy(alpha = 0.85f), fontSize = 14.sp)
                     }
                     val meta = listOf(whoAdded, whenAdded).filter { it.isNotBlank() }.joinToString(" · ")
                     if (meta.isNotBlank()) {
@@ -233,7 +257,7 @@ private fun VaultContent(
                             TextButton(onClick = {
                                 confirmDelete = false
                                 vaultScreenScope.launch {
-                                    val ok = repository.deleteVaultItem(item.id)
+                                    val ok = repository.deleteVaultItem(currentItem.id)
                                     if (ok) {
                                         selectedItemForPreview = null
                                         Toast.makeText(context, "Élément supprimé du coffre", Toast.LENGTH_SHORT).show()

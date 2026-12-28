@@ -25,9 +25,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.mikayala.BuildConfig
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -54,17 +57,20 @@ import com.example.mikayala.ui.icons.AppleSvgIcons
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
-    repository: MikayalaRepository
+    repository: MikayalaRepository,
+    onOpenWallpaper: () -> Unit = {},
+    onOpenOfflineLink: () -> Unit = {}
 ) {
     val context = LocalContext.current
-    val settings by repository.userSettings.collectAsState()
-    val coupleSpace by repository.activeCoupleSpace.collectAsState()
-    val rawMessages by repository.allMessages.collectAsState()
+    val settings by repository.userSettings.collectAsStateWithLifecycle()
+    val coupleSpace by repository.activeCoupleSpace.collectAsStateWithLifecycle()
+    val rawMessages by repository.allMessages.collectAsStateWithLifecycle()
     val myUserId = remember { repository.getCurrentUserId() }
     val messages = remember(rawMessages, myUserId) {
         rawMessages.filter { !it.deletedFor.contains(myUserId) }
     }
-    val vaultItems by repository.allVaultItems.collectAsState()
+    val vaultItems by repository.allVaultItems.collectAsStateWithLifecycle()
+    var settingsSearch by remember { mutableStateOf("") }
 
     // Dialog & BottomSheet state toggles
     var showProfileModal by remember { mutableStateOf(false) }
@@ -74,14 +80,13 @@ fun SettingsScreen(
     var showPairingDialog by remember { mutableStateOf(false) }
     var showDissolveDialog by remember { mutableStateOf(false) }
     var showClearChatDialog by remember { mutableStateOf(false) }
-    var showOfflineP2PScreen by remember { mutableStateOf(false) }
     var showAnniversaryDialog by remember { mutableStateOf(false) }
     var showOnboardingScreen by remember { mutableStateOf(false) }
     var showSupabaseDialog by remember { mutableStateOf(false) }
 
     val isAnyModalOrSubScreenOpen = showProfileModal || showAppIconModal ||
             showPinDialog || showDecoyPinDialog || showPairingDialog ||
-            showDissolveDialog || showClearChatDialog || showOfflineP2PScreen ||
+            showDissolveDialog || showClearChatDialog ||
             showAnniversaryDialog || showOnboardingScreen || showSupabaseDialog
 
     BackHandler(enabled = isAnyModalOrSubScreenOpen) {
@@ -92,7 +97,6 @@ fun SettingsScreen(
         showPairingDialog = false
         showDissolveDialog = false
         showClearChatDialog = false
-        showOfflineP2PScreen = false
         showAnniversaryDialog = false
         showOnboardingScreen = false
         showSupabaseDialog = false
@@ -105,33 +109,6 @@ fun SettingsScreen(
             onBackToApp = { showOnboardingScreen = false }
         )
         return
-    }
-
-    if (showOfflineP2PScreen) {
-        OfflineP2PLinkScreen(
-            repository = repository,
-            onBack = { showOfflineP2PScreen = false }
-        )
-        return
-    }
-
-    // Photo pickers for Custom Wallpaper & Custom App Icon
-    val wallpaperPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri: Uri? ->
-        uri?.let {
-            // Copie dans l'application : l'autorisation de lecture de la galerie est temporaire,
-            // la photo resterait sinon illisible après un redémarrage.
-            // La photo est redimensionnée et convertie en JPEG : une photo trop lourde ou dans un
-            // format non lisible par Android (ex. HEIC sur Android 8) donnait un fond vide.
-            val saved = saveChatWallpaper(context, it)
-            if (saved != null) {
-                repository.updateWallpaper("custom_image", saved)
-                Toast.makeText(context, "Fond de conversation appliqué", Toast.LENGTH_SHORT).show()
-            } else {
-                Toast.makeText(context, "Impossible de lire cette photo", Toast.LENGTH_LONG).show()
-            }
-        }
     }
 
 
@@ -161,7 +138,7 @@ fun SettingsScreen(
         }
     }
 
-    val isUploadingAvatar by repository.isUploadingAvatar.collectAsState()
+    val isUploadingAvatar by repository.isUploadingAvatar.collectAsStateWithLifecycle()
 
     val myAvatarPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -723,7 +700,7 @@ fun SettingsScreen(
                         showClearChatDialog = false
                         Toast.makeText(context, "Historique effacé", Toast.LENGTH_SHORT).show()
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFC4605C))
+                    colors = ButtonDefaults.buttonColors(containerColor = MikayalaColors.danger)
                 ) {
                     Text("Effacer", fontWeight = FontWeight.Bold)
                 }
@@ -751,7 +728,7 @@ fun SettingsScreen(
                         repository.clearSession()
                         Toast.makeText(context, "Espace couple réinitialisé & Déconnexion.", Toast.LENGTH_SHORT).show()
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFC4605C))
+                    colors = ButtonDefaults.buttonColors(containerColor = MikayalaColors.danger)
                 ) {
                     Text("Dissocier", fontWeight = FontWeight.Bold)
                 }
@@ -852,12 +829,27 @@ fun SettingsScreen(
                 if (!systemEnabled) {
                     Surface(
                         shape = RoundedCornerShape(14.dp),
-                        color = Color(0x33C4605C),
+                        color = MikayalaColors.danger.copy(alpha = 0.16f),
                         modifier = Modifier.fillMaxWidth().clickable { openAppNotificationSettings(context) }
                     ) {
                         Column(modifier = Modifier.padding(14.dp)) {
-                            Text("Notifications bloquées par Android", fontWeight = FontWeight.Bold, color = Color(0xFFD98C97), fontSize = 15.sp)
+                            Text("Notifications bloquées par Android", fontWeight = FontWeight.Bold, color = MikayalaColors.danger, fontSize = 15.sp)
                             Text("Aucune notification ne peut s'afficher. Touchez ici pour les autoriser dans les réglages du téléphone.", color = TextSecondary, fontSize = 12.sp)
+                        }
+                    }
+                } else {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MikayalaColors.secondarySoft,
+                        modifier = Modifier.fillMaxWidth().clickable { openAppNotificationSettings(context) }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Rounded.NotificationsActive, contentDescription = null, tint = MikayalaColors.secondary, modifier = Modifier.size(18.dp))
+                            Text("Notifications autorisées par Android", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = MikayalaColors.secondary)
                         }
                     }
                 }
@@ -953,14 +945,14 @@ fun SettingsScreen(
                     SettingsInfoRow("Messages chargés", "${messages.size}")
                     SettingsInfoRow("Éléments du coffre", "${vaultItems.size}")
                     Spacer(modifier = Modifier.height(8.dp))
-                    SettingsCategoryRow(Icons.Rounded.CleaningServices, AccentGold, "Vider le cache", "Libère de la place. Les messages, le coffre et vos réglages ne sont pas touchés.") {
+                    SettingsCategoryRow(Icons.Rounded.CleaningServices, AccentGold, "Vider le cache", "Libère de la place sans toucher aux messages, stickers ni médias en cours d'envoi.") {
                         scope.launch {
                             val freed = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.example.mikayala.util.StorageStats.clearCache(context) }
                             Toast.makeText(context, "${fmt(freed)} libérés", Toast.LENGTH_SHORT).show()
                             refresh++
                         }
                     }
-                    SettingsCategoryRow(Icons.Rounded.DeleteSweep, Color(0xFFC4605C), "Effacer toutes les discussions", "Une confirmation sera demandée") { showClearChatDialog = true }
+                    SettingsCategoryRow(Icons.Rounded.DeleteSweep, MikayalaColors.danger, "Effacer toutes les discussions", "Une confirmation sera demandée") { showClearChatDialog = true }
                     Text(
                         "Les messages et le coffre sont sauvegardés sur le serveur du couple : ils reviennent après une réinstallation.",
                         fontSize = 12.sp, color = TextSecondary, modifier = Modifier.padding(4.dp)
@@ -1004,13 +996,37 @@ fun SettingsScreen(
         if (section == null) {
             item {
                 val p = MikayalaColors
-                Text(
-                    text = "Paramètres",
-                    fontSize = 26.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = p.textPrimary,
-                    modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Paramètres",
+                        fontSize = 26.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = p.textPrimary,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                    OutlinedTextField(
+                        value = settingsSearch,
+                        onValueChange = { settingsSearch = it },
+                        placeholder = { Text("Rechercher un réglage…", fontSize = 14.sp, color = p.textMuted) },
+                        leadingIcon = { Icon(AppleSvgIcons.Search, contentDescription = null, tint = p.textSecondary, modifier = Modifier.size(18.dp)) },
+                        trailingIcon = if (settingsSearch.isNotEmpty()) {
+                            {
+                                IconButton(onClick = { settingsSearch = "" }, modifier = Modifier.size(48.dp)) {
+                                    Icon(AppleSvgIcons.Close, contentDescription = "Effacer la recherche", tint = p.textSecondary, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        } else null,
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = p.accent,
+                            unfocusedBorderColor = p.border,
+                            focusedContainerColor = p.surfaceElevated,
+                            unfocusedContainerColor = p.surfaceElevated
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             }
         }
         // --- 1. PROFIL HERO CARD EN HAUT (style iOS 18 & WhatsApp) ---
@@ -1095,64 +1111,104 @@ fun SettingsScreen(
         if (section == null) {
             item {
                 val p = MikayalaColors
+                val q = settingsSearch.trim().lowercase()
+                fun match(vararg words: String) = q.isEmpty() || words.any { it.lowercase().contains(q) }
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    // Groupe 1 : Compte & Connexion
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = p.surfaceElevated,
-                        border = BorderStroke(0.5.dp, p.border),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.padding(horizontal = 12.dp)) {
-                            SettingsCategoryRow(AppleSvgIcons.Person, p.accent, "Mon compte", "Profils, surnoms, jumelage, sauvegarde", modifier = Modifier.testTag("settings_cat_couple")) { section = "couple" }
-                            HorizontalDivider(thickness = 0.5.dp, color = p.border)
-                            SettingsCategoryRow(AppleSvgIcons.Wifi, p.secondary, "P2P et connexion locale", "En ligne ou hors-ligne (liaison directe)", modifier = Modifier.testTag("settings_cat_connection")) { section = "connection" }
+                    // Groupe 1 : Profil, Couple & Connexion
+                    if (match("profil", "compte", "couple", "jumelage", "sauvegarde") || match("p2p", "sans internet", "hors-ligne", "connexion", "local")) {
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = p.surfaceElevated,
+                            border = BorderStroke(0.5.dp, p.border),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(horizontal = 12.dp)) {
+                                if (match("profil", "compte", "couple", "jumelage", "sauvegarde")) {
+                                    SettingsCategoryRow(AppleSvgIcons.Person, p.accent, "Couple et compte", "Profils, surnoms, jumelage, sauvegarde", modifier = Modifier.testTag("settings_cat_couple")) { section = "couple" }
+                                }
+                                if (match("profil", "compte", "couple", "jumelage", "sauvegarde") && match("p2p", "sans internet", "hors-ligne", "connexion", "local")) {
+                                    HorizontalDivider(thickness = 0.5.dp, color = p.border)
+                                }
+                                if (match("p2p", "sans internet", "hors-ligne", "connexion", "local")) {
+                                    SettingsCategoryRow(AppleSvgIcons.Wifi, p.secondary, "Liaison sans Internet", "Connexion directe entre vos deux téléphones", modifier = Modifier.testTag("settings_cat_connection")) { section = "connection" }
+                                }
+                            }
                         }
                     }
 
-                    // Groupe 2 : Confidentialité & Alertes
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = p.surfaceElevated,
-                        border = BorderStroke(0.5.dp, p.border),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.padding(horizontal = 12.dp)) {
-                            SettingsCategoryRow(AppleSvgIcons.Shield, p.accent, "Confidentialité et sécurité", "Présence, accusés de lecture, codes PIN, verrouillage", modifier = Modifier.testTag("settings_cat_privacy")) { section = "privacy" }
-                            HorizontalDivider(thickness = 0.5.dp, color = p.border)
-                            SettingsCategoryRow(AppleSvgIcons.Bell, AccentGold, "Notifications", "Aperçus, son, vibration, catégories", modifier = Modifier.testTag("settings_cat_notifications")) { section = "notifications" }
+                    // Groupe 2 : Confidentialité & Notifications
+                    if (match("confidentialité", "sécurité", "pin", "verrouillage", "empreinte", "lecture", "capture") || match("notifications", "son", "vibration", "alerte")) {
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = p.surfaceElevated,
+                            border = BorderStroke(0.5.dp, p.border),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(horizontal = 12.dp)) {
+                                if (match("confidentialité", "sécurité", "pin", "verrouillage", "empreinte", "lecture", "capture")) {
+                                    SettingsCategoryRow(AppleSvgIcons.Shield, p.accent, "Confidentialité", "Présence, accusés de lecture, codes PIN, verrouillage", modifier = Modifier.testTag("settings_cat_privacy")) { section = "privacy" }
+                                }
+                                if (match("confidentialité", "sécurité", "pin", "verrouillage", "empreinte", "lecture", "capture") && match("notifications", "son", "vibration", "alerte")) {
+                                    HorizontalDivider(thickness = 0.5.dp, color = p.border)
+                                }
+                                if (match("notifications", "son", "vibration", "alerte")) {
+                                    SettingsCategoryRow(AppleSvgIcons.Bell, AccentGold, "Notifications", "Aperçus, son, vibration, catégories", modifier = Modifier.testTag("settings_cat_notifications")) { section = "notifications" }
+                                }
+                            }
                         }
                     }
 
-                    // Groupe 3 : Conversations, Appels, Apparence & Stockage
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = p.surfaceElevated,
-                        border = BorderStroke(0.5.dp, p.border),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.padding(horizontal = 12.dp)) {
-                            SettingsCategoryRow(AppleSvgIcons.Chat, p.secondary, "Conversations", "Fond d'écran, motifs, bulles, police, médias", modifier = Modifier.testTag("settings_cat_conversations")) { section = "conversations" }
-                            HorizontalDivider(thickness = 0.5.dp, color = p.border)
-                            SettingsCategoryRow(AppleSvgIcons.Phone, p.secondary, "Appels", "Notifications d'appel, micro et caméra", modifier = Modifier.testTag("settings_cat_calls")) { section = "calls" }
-                            HorizontalDivider(thickness = 0.5.dp, color = p.border)
-                            SettingsCategoryRow(AppleSvgIcons.Palette, p.accent, "Apparence", "Palette Violet & Vert, barre de navigation, thème, icône", modifier = Modifier.testTag("settings_cat_appearance")) { section = "appearance" }
-                            HorizontalDivider(thickness = 0.5.dp, color = p.border)
-                            SettingsCategoryRow(AppleSvgIcons.Storage, p.textSecondary, "Stockage et données", "Espace utilisé, cache, sauvegardes", modifier = Modifier.testTag("settings_cat_storage")) { section = "storage" }
+                    // Groupe 3 : Discussions, Appels, Apparence & Stockage
+                    val showConv = match("discussions", "conversations", "fond", "écran", "wallpaper", "bulle", "police", "média", "galerie", "téléchargement")
+                    val showCalls = match("appels", "micro", "caméra", "audio", "vidéo")
+                    val showApp = match("apparence", "thème", "sombre", "clair", "icône", "couleur", "violet", "vert")
+                    val showStor = match("stockage", "données", "cache", "espace", "effacer")
+                    if (showConv || showCalls || showApp || showStor) {
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = p.surfaceElevated,
+                            border = BorderStroke(0.5.dp, p.border),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(horizontal = 12.dp)) {
+                                if (showConv) {
+                                    SettingsCategoryRow(AppleSvgIcons.Chat, p.secondary, "Discussions", "Fond d'écran, bulles, police, médias", modifier = Modifier.testTag("settings_cat_conversations")) { section = "conversations" }
+                                    if (showCalls || showApp || showStor) HorizontalDivider(thickness = 0.5.dp, color = p.border)
+                                }
+                                if (showCalls) {
+                                    SettingsCategoryRow(AppleSvgIcons.Phone, p.secondary, "Appels", "Notifications d'appel, micro et caméra", modifier = Modifier.testTag("settings_cat_calls")) { section = "calls" }
+                                    if (showApp || showStor) HorizontalDivider(thickness = 0.5.dp, color = p.border)
+                                }
+                                if (showApp) {
+                                    SettingsCategoryRow(AppleSvgIcons.Palette, p.accent, "Apparence", "Palette Violet & Vert, barre de navigation, thème, icône", modifier = Modifier.testTag("settings_cat_appearance")) { section = "appearance" }
+                                    if (showStor) HorizontalDivider(thickness = 0.5.dp, color = p.border)
+                                }
+                                if (showStor) {
+                                    SettingsCategoryRow(AppleSvgIcons.Storage, p.textSecondary, "Stockage et données", "Espace utilisé, cache, téléchargement auto", modifier = Modifier.testTag("settings_cat_storage")) { section = "storage" }
+                                }
+                            }
                         }
                     }
 
                     // Groupe 4 : Calendrier, Cycle & Jeux
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = p.surfaceElevated,
-                        border = BorderStroke(0.5.dp, p.border),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.padding(horizontal = 12.dp)) {
-                            SettingsCategoryRow(AppleSvgIcons.Calendar, p.secondary, "Calendrier et cycle", "Anniversaire, rappels, notifications du cycle", modifier = Modifier.testTag("settings_cat_calendar_cycle")) { section = "calendar_cycle" }
-                            HorizontalDivider(thickness = 0.5.dp, color = p.border)
-                            SettingsCategoryRow(AppleSvgIcons.Gamepad, AccentGold, "Jeux", "Notifications d'invitation et de tour", modifier = Modifier.testTag("settings_cat_games")) { section = "games" }
+                    val showCal = match("calendrier", "cycle", "anniversaire", "rappel")
+                    val showGames = match("jeux", "morpion", "quiz", "tour")
+                    if (showCal || showGames) {
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = p.surfaceElevated,
+                            border = BorderStroke(0.5.dp, p.border),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(horizontal = 12.dp)) {
+                                if (showCal) {
+                                    SettingsCategoryRow(AppleSvgIcons.Calendar, p.secondary, "Calendrier et cycle", "Anniversaire, rappels, notifications du cycle", modifier = Modifier.testTag("settings_cat_calendar_cycle")) { section = "calendar_cycle" }
+                                    if (showGames) HorizontalDivider(thickness = 0.5.dp, color = p.border)
+                                }
+                                if (showGames) {
+                                    SettingsCategoryRow(AppleSvgIcons.Gamepad, AccentGold, "Jeux", "Notifications d'invitation et de tour", modifier = Modifier.testTag("settings_cat_games")) { section = "games" }
+                                }
+                            }
                         }
                     }
                 }
@@ -1455,44 +1511,31 @@ fun SettingsScreen(
                         onCheckedChange = { on -> repository.updateUiSettings { it.copy(showBubbleTails = on) } }
                     )
 
-                    Text("Fond de conversation", fontSize = 14.sp, color = TextSecondary, modifier = Modifier.padding(start = 4.dp, top = 8.dp))
-                    SoftChatStyles.WALLPAPERS.forEach { (id, label) ->
-                        SettingsRadioRow(settings.chatTheme == id || (id == "twilight" && settings.chatTheme !in SoftChatStyles.WALLPAPERS.map { it.first } && settings.chatTheme != "custom_image"), label, "") {
-                            repository.updateWallpaper(id, "")
+                    SettingsCategoryRow(
+                        icon = Icons.Rounded.Wallpaper,
+                        tint = palette.accent,
+                        title = "Fond d'écran",
+                        subtitle = "Thèmes Love, couleurs, motifs ou ma photo avec aperçu en direct"
+                    ) {
+                        onOpenWallpaper()
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    SettingsSwitchRow(
+                        title = "Afficher les médias reçus dans la galerie",
+                        subtitle = "Enregistre automatiquement les photos et vidéos reçues (hors vue unique) dans la galerie",
+                        checked = settings.mediaVisibilityInGallery,
+                        onCheckedChange = { on -> repository.updateUiSettings { it.copy(mediaVisibilityInGallery = on) } }
+                    )
+                    Text("Téléchargement automatique des médias", fontSize = 14.sp, color = TextSecondary, modifier = Modifier.padding(start = 4.dp, top = 8.dp))
+                    listOf(
+                        "wifi_and_data" to "Wi-Fi et données mobiles",
+                        "wifi_only" to "Wi-Fi uniquement",
+                        "never" to "Manuel uniquement"
+                    ).forEach { (id, label) ->
+                        SettingsRadioRow(settings.autoDownloadMedia == id, label, "") {
+                            repository.updateUiSettings { it.copy(autoDownloadMedia = id) }
                         }
                     }
-                    SettingsRadioRow(settings.chatTheme == "custom_image", "Ma photo", if (settings.chatTheme == "custom_image") "Touchez pour en choisir une autre" else "Choisir une photo de la galerie") {
-                        wallpaperPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                    }
-
-                    Text("Motif en filigrane", fontSize = 14.sp, color = TextSecondary, modifier = Modifier.padding(start = 4.dp, top = 8.dp))
-                    SoftChatStyles.PATTERNS.forEach { (id, label) ->
-                        SettingsRadioRow(settings.chatWallpaperPattern == id, label, "") {
-                            repository.updateUiSettings { it.copy(chatWallpaperPattern = id) }
-                        }
-                    }
-
-                    Text("Visibilité du fond : ${(settings.wallpaperOpacity * 100).toInt()} %", fontSize = 13.sp, color = TextSecondary, modifier = Modifier.padding(start = 4.dp, top = 4.dp))
-                    Slider(
-                        value = settings.wallpaperOpacity,
-                        onValueChange = { repository.updateWallpaperControls(it, settings.wallpaperBlur) },
-                        valueRange = 0.25f..1f,
-                        colors = SliderDefaults.colors(thumbColor = palette.secondary, activeTrackColor = palette.secondary)
-                    )
-                    Text("Flou de la photo : ${settings.wallpaperBlur.toInt()}", fontSize = 13.sp, color = TextSecondary, modifier = Modifier.padding(start = 4.dp, top = 2.dp))
-                    Slider(
-                        value = settings.wallpaperBlur.coerceIn(0f, 25f),
-                        onValueChange = { repository.updateWallpaperControls(settings.wallpaperOpacity, it) },
-                        valueRange = 0f..25f,
-                        colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent)
-                    )
-                    Text("Assombrir la photo : ${(settings.wallpaperDim * 100).toInt()} %", fontSize = 13.sp, color = TextSecondary, modifier = Modifier.padding(start = 4.dp, top = 2.dp))
-                    Slider(
-                        value = settings.wallpaperDim.coerceIn(0f, 0.85f),
-                        onValueChange = { v -> repository.updateUiSettings { it.copy(wallpaperDim = v) } },
-                        valueRange = 0f..0.85f,
-                        colors = SliderDefaults.colors(thumbColor = palette.secondary, activeTrackColor = palette.secondary)
-                    )
                 }
             }
             item { SettingsGroupTitle("Texte") }
@@ -1510,7 +1553,7 @@ fun SettingsScreen(
             }
             item { SettingsGroupTitle("Historique") }
             item {
-                SettingsCategoryRow(Icons.Rounded.DeleteSweep, Color(0xFFC4605C), "Effacer toutes les discussions", "Supprime l'historique de cet appareil (une confirmation sera demandée)") {
+                SettingsCategoryRow(Icons.Rounded.DeleteSweep, MikayalaColors.danger, "Effacer toutes les discussions", "Supprime l'historique de cet appareil (une confirmation sera demandée)") {
                     showClearChatDialog = true
                 }
             }
@@ -1519,7 +1562,7 @@ fun SettingsScreen(
         if (section == "couple") {
             item { RecoveryCodeCard(repository) }
             item {
-                SettingsCategoryRow(Icons.Rounded.Logout, Color(0xFFC4605C), "Se déconnecter", "Quitte votre compte sur cet appareil. Le couple et les messages sont conservés.") {
+                SettingsCategoryRow(Icons.AutoMirrored.Rounded.Logout, MikayalaColors.danger, "Se déconnecter", "Quitte votre compte sur cet appareil. Le couple et les messages sont conservés.") {
                     showSignOutDialog = true
                 }
             }
@@ -1625,7 +1668,7 @@ fun SettingsScreen(
                             .fillMaxWidth()
                             .clickable {
                                 repository.updateConnectionMode(ConnectionMode.OFFLINE_P2P)
-                                showOfflineP2PScreen = true
+                                onOpenOfflineLink()
                             }
                     ) {
                         Row(
@@ -1688,7 +1731,7 @@ fun SettingsScreen(
                                 selected = !isOnline,
                                 onClick = {
                                     repository.updateConnectionMode(ConnectionMode.OFFLINE_P2P)
-                                    showOfflineP2PScreen = true
+                                    onOpenOfflineLink()
                                 },
                                 colors = RadioButtonDefaults.colors(selectedColor = AccentRose)
                             )
@@ -1696,7 +1739,7 @@ fun SettingsScreen(
                     }
 
                     Button(
-                        onClick = { showOfflineP2PScreen = true },
+                        onClick = { onOpenOfflineLink() },
                         colors = ButtonDefaults.buttonColors(containerColor = if (!isOnline) AccentRose else CardDarkElevated),
                         border = BorderStroke(1.dp, if (!isOnline) AccentRose else BorderSubtleWhite),
                         shape = RoundedCornerShape(12.dp),
@@ -1721,26 +1764,35 @@ fun SettingsScreen(
         }
         }
 
-        // --- 7. FOOTER: DISSOCIATION ---
+        // --- 7. FOOTER: DISSOCIATION & À PROPOS ---
         if (section == null) {
         item {
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = Color(0x22C4605C),
-                border = BorderStroke(1.dp, Color(0x44C4605C)),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { showDissolveDialog = true }
-            ) {
-                Row(
-                    modifier = Modifier.padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MikayalaColors.danger.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, MikayalaColors.danger.copy(alpha = 0.28f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showDissolveDialog = true }
                 ) {
-                    Icon(Icons.Rounded.LinkOff, contentDescription = null, tint = Color(0xFFC4605C), modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(text = "Dissocier l'Espace Couple", color = Color(0xFFC4605C), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Icon(Icons.Rounded.LinkOff, contentDescription = null, tint = MikayalaColors.danger, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(text = "Dissocier l'Espace Couple", color = MikayalaColors.danger, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    }
                 }
+                Text(
+                    text = "À propos · Mikayla version ${BuildConfig.VERSION_NAME}",
+                    fontSize = 12.sp,
+                    color = MikayalaColors.textMuted,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
+                )
             }
         }
         }
@@ -1767,7 +1819,7 @@ fun SettingsScreen(
                             Toast.makeText(context, "Déconnexion impossible : vérifiez votre connexion Internet", Toast.LENGTH_LONG).show()
                         }
                     }
-                }) { Text(if (signingOut) "Déconnexion…" else "Se déconnecter", color = Color(0xFFC4605C)) }
+                }) { Text(if (signingOut) "Déconnexion…" else "Se déconnecter", color = MikayalaColors.danger) }
             },
             dismissButton = { TextButton(enabled = !signingOut, onClick = { showSignOutDialog = false }) { Text("Annuler") } }
         )
@@ -2117,46 +2169,6 @@ private fun RecoveryCodeCard(repository: com.example.mikayala.data.repository.Mi
             dismissButton = { TextButton(onClick = { confirmRenew = false }) { Text("Annuler") } }
         )
     }
-}
-
-/** Enregistre le fond de conversation (max 1600 px, JPEG) et renvoie son adresse, ou null si illisible. */
-private fun saveChatWallpaper(context: Context, uri: Uri): String? = try {
-    val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    context.contentResolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it, null, bounds) }
-    val maxSide = maxOf(bounds.outWidth, bounds.outHeight)
-    if (maxSide <= 0) null else {
-        var sample = 1
-        while (maxSide / (sample * 2) >= 1600) sample *= 2
-        val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
-        val decoded = context.contentResolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it, null, opts) }
-        // Respecter l'orientation de la photo (sinon elle peut apparaître couchée)
-        val degrees = if (android.os.Build.VERSION.SDK_INT >= 24) try {
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                when (android.media.ExifInterface(input).getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, 1)) {
-                    android.media.ExifInterface.ORIENTATION_ROTATE_90 -> 90f
-                    android.media.ExifInterface.ORIENTATION_ROTATE_180 -> 180f
-                    android.media.ExifInterface.ORIENTATION_ROTATE_270 -> 270f
-                    else -> 0f
-                }
-            } ?: 0f
-        } catch (_: Exception) { 0f } else 0f
-        val bitmap = if (decoded != null && degrees != 0f) {
-            val m = android.graphics.Matrix().apply { postRotate(degrees) }
-            android.graphics.Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, m, true)
-                .also { if (it !== decoded) decoded.recycle() }
-        } else decoded
-        if (bitmap == null) null else {
-            // Nom unique à chaque changement : l'image affichée est toujours la nouvelle
-            context.filesDir.listFiles { f -> f.name.startsWith("chat_wallpaper") }?.forEach { it.delete() }
-            val dest = java.io.File(context.filesDir, "chat_wallpaper_${System.currentTimeMillis()}.jpg")
-            dest.outputStream().use { out -> bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 88, out) }
-            bitmap.recycle()
-            Uri.fromFile(dest).toString()
-        }
-    }
-} catch (e: Exception) {
-    android.util.Log.w("Wallpaper", "Fond de conversation illisible: ${e.message}")
-    null
 }
 
 private fun isBatteryUnrestricted(context: Context): Boolean {

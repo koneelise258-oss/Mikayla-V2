@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -59,7 +60,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -68,6 +68,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -85,28 +86,27 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.mikayala.theme.MikayalaColors
 import com.example.mikayala.ui.icons.AppleSvgIcons
+import com.example.mikayala.util.VoicePlayer
 import com.example.mikayala.utils.VoiceNoteManager
 import com.example.mikayala.utils.VoiceNoteState
 import java.io.File
 
 /**
- * Barre de saisie et enregistreur de note vocale reproduisant fidèlement
- * l'ergonomie et les animations de WhatsApp :
- * 1. Appui long sur le micro pour démarrer instantanément (zoom élastique + halo)
- * 2. Glisser vers la gauche pour annuler avec glissière et chevrons animés
- * 3. Glisser vers le haut pour verrouiller en mode mains libres (Pause, Aperçu, Supprimer, Envoyer)
- * 4. Relâcher pour envoyer automatiquement
- * 5. Waveform animée en temps réel sur GPU via graphicsLayer
+ * Barre de saisie et enregistreur de note vocale façon WhatsApp :
+ * - Aucune animation infinie créée au repos (uniquement pendant l'enregistrement).
+ * - Support TextFieldValue pour insertion au curseur et suppression d'émoji entier.
+ * - Pause automatique du VoicePlayer au démarrage de l'enregistrement.
  */
 @Composable
 fun VoiceNoteRecorder(
     manager: VoiceNoteManager,
-    textInput: String,
-    onTextInputChange: (String) -> Unit,
+    textInput: TextFieldValue,
+    onTextInputChange: (TextFieldValue) -> Unit,
     onSendText: () -> Unit,
     onSendVoiceNote: (File, Int) -> Unit,
     onRequestRecordPermission: () -> Unit,
@@ -115,8 +115,8 @@ fun VoiceNoteRecorder(
     onCameraClick: () -> Unit,
     onEmojiClick: () -> Unit,
     showEmojiBar: Boolean,
+    onInputFocused: () -> Unit = {},
     modifier: Modifier = Modifier,
-    /** Paramètres > Discussions > « Touche Entrée pour envoyer ». */
     enterIsSend: Boolean = false
 ) {
     val context = LocalContext.current
@@ -134,46 +134,8 @@ fun VoiceNoteRecorder(
     val cancelThresholdPx = remember(density) { with(density) { 120.dp.toPx() } }
     val lockThresholdPx = remember(density) { with(density) { 85.dp.toPx() } }
 
-    val infiniteTransition = rememberInfiniteTransition(label = "mic_pulse")
-    val pulseScale by infiniteTransition.animateFloat(
-        initialValue = 1f,
-        targetValue = 1.28f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(550, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "pulse_scale"
-    )
-    val pulseAlpha by infiniteTransition.animateFloat(
-        initialValue = 0.55f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(550, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "pulse_alpha"
-    )
-    val slideCueOffset by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = -8f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(900, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "slide_cancel_cue"
-    )
-    val lockArrowBob by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = -4f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(650, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "lock_arrow_bob"
-    )
-
     val micButtonScale by animateFloatAsState(
-        targetValue = if (recordingState == VoiceNoteState.RECORDING) 1.26f else 1f,
+        targetValue = if (recordingState == VoiceNoteState.RECORDING) 1.24f else 1f,
         animationSpec = spring(dampingRatio = 0.58f, stiffness = 420f),
         label = "mic_button_scale"
     )
@@ -200,7 +162,6 @@ fun VoiceNoteRecorder(
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.Bottom
     ) {
-        // Capsule principale épurée iOS 18 (Saisie texte OU Enregistrement fluide OU Panneau verrouillé mains libres)
         Surface(
             color = c.surfaceElevated,
             shape = RoundedCornerShape(24.dp),
@@ -222,9 +183,6 @@ fun VoiceNoteRecorder(
             ) { mode ->
                 when (mode) {
                     0 -> {
-                        // ==========================================
-                        // 1. ÉTAT NORMAL (Saisie de message texte)
-                        // ==========================================
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -234,12 +192,12 @@ fun VoiceNoteRecorder(
                             IconButton(
                                 onClick = onEmojiClick,
                                 modifier = Modifier
-                                    .size(42.dp)
+                                    .minimumInteractiveComponentSize()
                                     .testTag("chat_emoji_button")
                             ) {
                                 Icon(
                                     imageVector = AppleSvgIcons.Emoji,
-                                    contentDescription = "Emojis",
+                                    contentDescription = "Émojis et stickers",
                                     tint = if (showEmojiBar) c.secondary else c.textSecondary,
                                     modifier = Modifier.size(22.dp)
                                 )
@@ -254,7 +212,7 @@ fun VoiceNoteRecorder(
                                     imeAction = if (enterIsSend) ImeAction.Send else ImeAction.Default
                                 ),
                                 keyboardActions = KeyboardActions(
-                                    onSend = { if (textInput.isNotBlank()) currentOnSendText() }
+                                    onSend = { if (textInput.text.isNotBlank()) currentOnSendText() }
                                 ),
                                 colors = TextFieldDefaults.colors(
                                     focusedContainerColor = Color.Transparent,
@@ -267,14 +225,15 @@ fun VoiceNoteRecorder(
                                 ),
                                 modifier = Modifier
                                     .weight(1f)
+                                    .onFocusChanged { if (it.isFocused) onInputFocused() }
                                     .testTag("chat_message_input"),
-                                maxLines = 4
+                                maxLines = 6
                             )
 
                             IconButton(
                                 onClick = onAttachmentClick,
                                 modifier = Modifier
-                                    .size(42.dp)
+                                    .minimumInteractiveComponentSize()
                                     .testTag("chat_attachment_trombone_button")
                             ) {
                                 Icon(
@@ -290,7 +249,7 @@ fun VoiceNoteRecorder(
                             IconButton(
                                 onClick = onCameraClick,
                                 modifier = Modifier
-                                    .size(42.dp)
+                                    .minimumInteractiveComponentSize()
                                     .testTag("chat_camera_quick_button")
                             ) {
                                 Icon(
@@ -304,88 +263,23 @@ fun VoiceNoteRecorder(
                     }
 
                     1 -> {
-                        // ==========================================
-                        // 2. ENREGISTREMENT ACTIF (Style WhatsApp)
-                        // ==========================================
                         val cancelProgress = (-dragOffsetX / cancelThresholdPx).coerceIn(0f, 1f)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(10.dp)
-                                    .graphicsLayer {
-                                        scaleX = pulseScale
-                                        scaleY = pulseScale
-                                        alpha = pulseAlpha
-                                    }
-                                    .clip(CircleShape)
-                                    .background(c.danger)
-                            )
-
-                            Spacer(modifier = Modifier.width(8.dp))
-
-                            Text(
-                                text = String.format("%02d:%02d", durationSeconds / 60, durationSeconds % 60),
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = c.textPrimary,
-                                style = TextStyle(fontFeatureSettings = "tnum")
-                            )
-
-                            Spacer(modifier = Modifier.width(10.dp))
-
-                            // Live 60/120fps Canvas interpolated waveform (Apple Voice Memos fluidity)
-                            VoiceLiveWaveformCanvas(
-                                amplitudes = liveAmplitudes,
-                                barCount = 18,
-                                barColor = c.danger,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(24.dp)
-                            )
-
-                            Spacer(modifier = Modifier.width(8.dp))
-
-                            // Glisser pour annuler (flèche animée + retour au doigt)
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.graphicsLayer {
-                                    translationX = dragOffsetX.coerceIn(-cancelThresholdPx, 0f) + slideCueOffset * (1f - cancelProgress)
-                                    alpha = (1f - cancelProgress * 0.7f).coerceIn(0.25f, 1f)
-                                }
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.ChevronLeft,
-                                    contentDescription = null,
-                                    tint = if (cancelProgress > 0.65f) c.danger else c.textSecondary,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Text(
-                                    text = if (cancelProgress > 0.75f) "Relâcher" else "Glisser pour annuler",
-                                    fontSize = 11.sp,
-                                    color = if (cancelProgress > 0.65f) c.danger else c.textSecondary,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1
-                                )
-                            }
-                        }
+                        ActiveRecordingBar(
+                            durationSeconds = durationSeconds,
+                            liveAmplitudes = liveAmplitudes,
+                            dragOffsetX = dragOffsetX,
+                            cancelThresholdPx = cancelThresholdPx,
+                            cancelProgress = cancelProgress
+                        )
                     }
 
                     else -> {
-                        // ==========================================
-                        // 3. ÉTAT VERROUILLÉ / PAUSE (Panneau WhatsApp)
-                        // ==========================================
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 10.dp, vertical = 8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            // Ligne du haut : Timer + Waveform live OU lecteur de préécoute en pause
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically
@@ -394,21 +288,12 @@ fun VoiceNoteRecorder(
                                     VoicePlayerWaveform(
                                         durationSeconds = durationSeconds.coerceAtLeast(1),
                                         isSender = true,
+                                        messageId = "voice_preview_local",
                                         audioUrl = manager.getCurrentFilePath(),
                                         modifier = Modifier.weight(1f)
                                     )
                                 } else {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(8.dp)
-                                            .graphicsLayer {
-                                                scaleX = pulseScale
-                                                scaleY = pulseScale
-                                                alpha = pulseAlpha
-                                            }
-                                            .clip(CircleShape)
-                                            .background(c.danger)
-                                    )
+                                    RecordingDotPulse(sizeDp = 8f)
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(
                                         text = String.format("%02d:%02d", durationSeconds / 60, durationSeconds % 60),
@@ -429,7 +314,6 @@ fun VoiceNoteRecorder(
                                 }
                             }
 
-                            // Ligne du bas : Supprimer · Pause/Reprendre · Statut
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -437,10 +321,11 @@ fun VoiceNoteRecorder(
                             ) {
                                 IconButton(
                                     onClick = {
+                                        VoicePlayer.stop()
                                         manager.cancelRecording()
                                         Toast.makeText(context, "Enregistrement annulé", Toast.LENGTH_SHORT).show()
                                     },
-                                    modifier = Modifier.size(38.dp)
+                                    modifier = Modifier.minimumInteractiveComponentSize()
                                 ) {
                                     Icon(
                                         imageVector = AppleSvgIcons.Trash,
@@ -454,10 +339,12 @@ fun VoiceNoteRecorder(
                                     shape = CircleShape,
                                     color = if (recordingState == VoiceNoteState.PAUSED) c.secondarySoft else c.danger.copy(alpha = 0.14f),
                                     modifier = Modifier
-                                        .size(36.dp)
+                                        .minimumInteractiveComponentSize()
+                                        .size(40.dp)
                                         .clip(CircleShape)
                                         .clickable {
                                             if (recordingState == VoiceNoteState.PAUSED) {
+                                                VoicePlayer.pause()
                                                 manager.resumeRecording()
                                             } else {
                                                 manager.pauseRecording()
@@ -490,9 +377,6 @@ fun VoiceNoteRecorder(
 
         Spacer(modifier = Modifier.width(8.dp))
 
-        // ==========================================
-        // 4. BOUTON D'ACTION PRINCIPAL, HALOS & CADENAS
-        // ==========================================
         Box(contentAlignment = Alignment.BottomCenter) {
             val isLockThresholdMet = dragOffsetY < -lockThresholdPx
             val rawLockProgress = (-dragOffsetY / lockThresholdPx).coerceIn(0f, 1f)
@@ -508,91 +392,19 @@ fun VoiceNoteRecorder(
                 label = "mic_ring_level"
             )
 
-            // Cadenas flottant verre dépoli au-dessus du micro pendant l'appui
             androidx.compose.animation.AnimatedVisibility(
                 visible = recordingState == VoiceNoteState.RECORDING,
                 enter = fadeIn(tween(160)) + slideInVertically(AppleMotion.bouncySpring()) { it / 2 } + scaleIn(AppleMotion.bouncySpring(), initialScale = 0.85f),
                 exit = fadeOut(tween(120)) + slideOutVertically(tween(140)) { it / 3 }
             ) {
-                AppleGlassSurface(
-                    shape = RoundedCornerShape(22.dp),
-                    tintColor = c.modal,
-                    alpha = if (c.isDark) 0.86f else 0.94f,
-                    borderColor = if (isLockThresholdMet) c.accent else null,
-                    borderWidth = if (isLockThresholdMet) 1.dp else 0.65.dp,
-                    shadowElevation = 8.dp,
-                    modifier = Modifier
-                        .graphicsLayer {
-                            val baseUp = with(density) { (-68).dp.toPx() }
-                            val dragPull = -lockProgress * with(density) { 14.dp.toPx() }
-                            translationY = baseUp + dragPull
-                        }
-                        .padding(bottom = 6.dp)
-                ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Icon(
-                            imageVector = if (isLockThresholdMet) AppleSvgIcons.LockOpen else AppleSvgIcons.Lock,
-                            contentDescription = "Verrouiller",
-                            tint = if (isLockThresholdMet) c.accent else c.secondary,
-                            modifier = Modifier
-                                .size(17.dp)
-                                .graphicsLayer {
-                                    val s = if (isLockThresholdMet) 1.20f else 1f
-                                    scaleX = s
-                                    scaleY = s
-                                }
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Icon(
-                            imageVector = Icons.Rounded.KeyboardArrowUp,
-                            contentDescription = null,
-                            tint = if (isLockThresholdMet) c.accent else c.textMuted,
-                            modifier = Modifier
-                                .size(14.dp)
-                                .graphicsLayer { translationY = lockArrowBob }
-                        )
-                        Text(
-                            text = if (isLockThresholdMet) "Relâcher" else "Verrouiller",
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (isLockThresholdMet) c.accent else c.textSecondary
-                        )
-                    }
-                }
+                LockPillOverlay(isLockThresholdMet = isLockThresholdMet, lockProgress = lockProgress)
             }
 
-            // Halos concentriques fluides réactifs à la voix pendant l'enregistrement
             if (recordingState == VoiceNoteState.RECORDING) {
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .graphicsLayer {
-                            val s = 1.48f + smoothMicLevel * 0.48f + (pulseScale - 1f) * 0.35f
-                            scaleX = s
-                            scaleY = s
-                            alpha = (0.28f * pulseAlpha).coerceIn(0f, 0.4f)
-                        }
-                        .clip(CircleShape)
-                        .background(c.danger)
-                )
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .graphicsLayer {
-                            val s = 1.28f + smoothMicLevel * 0.28f
-                            scaleX = s
-                            scaleY = s
-                            alpha = 0.24f
-                        }
-                        .clip(CircleShape)
-                        .background(c.danger)
-                )
+                RecordingMicHalos(smoothMicLevel = smoothMicLevel)
             }
 
-            // Bouton Circulaire (Micro ou Envoyer) avec zoom tactile fluide
+            val hasText = textInput.text.isNotBlank()
             Surface(
                 shape = CircleShape,
                 color = Color.Transparent,
@@ -605,18 +417,18 @@ fun VoiceNoteRecorder(
                     }
                     .testTag("chat_send_or_mic_button")
                     .then(
-                        if (textInput.isBlank()) {
+                        if (!hasText) {
                             Modifier.pointerInput(Unit) {
                                 awaitEachGesture {
                                     val down = awaitFirstDown(requireUnconsumed = false)
                                     val state = manager.recordingState.value
 
-                                    // 1. Si en mode verrouillé ou en pause : tap simple = Envoyer
                                     if (state == VoiceNoteState.LOCKED || state == VoiceNoteState.PAUSED) {
                                         while (true) {
                                             val event = awaitPointerEvent()
                                             val change = event.changes.firstOrNull { it.id == down.id } ?: break
                                             if (!change.pressed) {
+                                                VoicePlayer.stop()
                                                 val (file, secs) = manager.stopAndGetResult()
                                                 if (file != null && file.length() > 0) {
                                                     currentOnSendVoiceNote(file, secs)
@@ -629,17 +441,16 @@ fun VoiceNoteRecorder(
                                         return@awaitEachGesture
                                     }
 
-                                    if (state != VoiceNoteState.IDLE) {
-                                        return@awaitEachGesture
-                                    }
+                                    if (state != VoiceNoteState.IDLE) return@awaitEachGesture
 
-                                    // 2. Permission micro
                                     if (!currentHasRecordPermission()) {
                                         currentOnRequestRecordPermission()
                                         return@awaitEachGesture
                                     }
 
-                                    // 3. Démarrage immédiat de l'enregistrement
+                                    // Met en pause la lecture audio avant d'enregistrer
+                                    VoicePlayer.pause()
+
                                     val downTime = System.currentTimeMillis()
                                     val started = manager.startRecording()
                                     if (!started) {
@@ -653,13 +464,10 @@ fun VoiceNoteRecorder(
                                     var isCancelled = false
                                     var isLocked = false
 
-                                    // 4. Suivi continu du doigt
                                     while (true) {
                                         val event = awaitPointerEvent()
                                         val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                        if (!change.pressed) {
-                                            break
-                                        }
+                                        if (!change.pressed) break
                                         change.consume()
 
                                         val dx = change.position.x - down.position.x
@@ -703,9 +511,7 @@ fun VoiceNoteRecorder(
                                     }
                                 }
                             }
-                        } else {
-                            Modifier
-                        }
+                        } else Modifier
                     )
             ) {
                 Box(
@@ -718,17 +524,13 @@ fun VoiceNoteRecorder(
                                 else -> SolidColor(c.secondary)
                             }
                         )
-                        .clickable(
-                            enabled = textInput.isNotBlank()
-                        ) {
-                            if (textInput.isNotBlank()) {
-                                currentOnSendText()
-                            }
+                        .clickable(enabled = hasText) {
+                            if (hasText) currentOnSendText()
                         },
                     contentAlignment = Alignment.Center
                 ) {
                     AnimatedContent(
-                        targetState = textInput.isNotBlank() || recordingState == VoiceNoteState.LOCKED || recordingState == VoiceNoteState.PAUSED,
+                        targetState = hasText || recordingState == VoiceNoteState.LOCKED || recordingState == VoiceNoteState.PAUSED,
                         transitionSpec = {
                             (fadeIn(tween(150)) + scaleIn(AppleMotion.bouncySpring(), initialScale = 0.72f)) togetherWith
                                 (fadeOut(tween(100)) + scaleOut(tween(100), targetScale = 0.78f))
@@ -739,14 +541,7 @@ fun VoiceNoteRecorder(
                             imageVector = if (isSend) AppleSvgIcons.Send else AppleSvgIcons.Mic,
                             contentDescription = if (isSend) "Envoyer" else "Note vocale",
                             tint = Color.White,
-                            modifier = Modifier
-                                .size(21.dp)
-                                .graphicsLayer {
-                                    if (!isSend && recordingState == VoiceNoteState.RECORDING) {
-                                        scaleX = 1.08f
-                                        scaleY = 1.08f
-                                    }
-                                }
+                            modifier = Modifier.size(21.dp)
                         )
                     }
                 }
@@ -755,10 +550,197 @@ fun VoiceNoteRecorder(
     }
 }
 
-/**
- * Onde sonore d'enregistrement en direct rendue sur un Canvas unique à 60/120 ips.
- * Chaque barre est lissée frame par frame (interpolation exponentielle) pour une fluidité Apple.
- */
+@Composable
+private fun RecordingDotPulse(sizeDp: Float) {
+    val c = MikayalaColors
+    val transition = rememberInfiniteTransition(label = "rec_dot_pulse")
+    val pulseScale by transition.animateFloat(
+        initialValue = 1f,
+        targetValue = 1.28f,
+        animationSpec = infiniteRepeatable(tween(550, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "pulse_scale"
+    )
+    val pulseAlpha by transition.animateFloat(
+        initialValue = 0.55f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(550, easing = LinearEasing), RepeatMode.Reverse),
+        label = "pulse_alpha"
+    )
+    Box(
+        modifier = Modifier
+            .size(sizeDp.dp)
+            .graphicsLayer {
+                scaleX = pulseScale
+                scaleY = pulseScale
+                alpha = pulseAlpha
+            }
+            .clip(CircleShape)
+            .background(c.danger)
+    )
+}
+
+@Composable
+private fun ActiveRecordingBar(
+    durationSeconds: Int,
+    liveAmplitudes: List<Float>,
+    dragOffsetX: Float,
+    cancelThresholdPx: Float,
+    cancelProgress: Float
+) {
+    val c = MikayalaColors
+    val transition = rememberInfiniteTransition(label = "rec_slide_cue")
+    val slideCueOffset by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = -8f,
+        animationSpec = infiniteRepeatable(tween(900, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "slide_cancel_cue"
+    )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        RecordingDotPulse(sizeDp = 10f)
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+            text = String.format("%02d:%02d", durationSeconds / 60, durationSeconds % 60),
+            fontSize = 15.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = c.textPrimary,
+            style = TextStyle(fontFeatureSettings = "tnum")
+        )
+        Spacer(modifier = Modifier.width(10.dp))
+        VoiceLiveWaveformCanvas(
+            amplitudes = liveAmplitudes,
+            barCount = 18,
+            barColor = c.danger,
+            modifier = Modifier
+                .weight(1f)
+                .height(24.dp)
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.graphicsLayer {
+                translationX = dragOffsetX.coerceIn(-cancelThresholdPx, 0f) + slideCueOffset * (1f - cancelProgress)
+                alpha = (1f - cancelProgress * 0.7f).coerceIn(0.25f, 1f)
+            }
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.ChevronLeft,
+                contentDescription = null,
+                tint = if (cancelProgress > 0.65f) c.danger else c.textSecondary,
+                modifier = Modifier.size(16.dp)
+            )
+            Text(
+                text = if (cancelProgress > 0.75f) "Relâcher" else "Glisser pour annuler",
+                fontSize = 11.sp,
+                color = if (cancelProgress > 0.65f) c.danger else c.textSecondary,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+private fun LockPillOverlay(isLockThresholdMet: Boolean, lockProgress: Float) {
+    val c = MikayalaColors
+    val density = LocalDensity.current
+    val transition = rememberInfiniteTransition(label = "lock_arrow_bob")
+    val lockArrowBob by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = -4f,
+        animationSpec = infiniteRepeatable(tween(650, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "bob"
+    )
+    AppleGlassSurface(
+        shape = RoundedCornerShape(22.dp),
+        tintColor = c.modal,
+        alpha = if (c.isDark) 0.86f else 0.94f,
+        borderColor = if (isLockThresholdMet) c.accent else null,
+        borderWidth = if (isLockThresholdMet) 1.dp else 0.65.dp,
+        shadowElevation = 8.dp,
+        modifier = Modifier
+            .graphicsLayer {
+                val baseUp = with(density) { (-68).dp.toPx() }
+                val dragPull = -lockProgress * with(density) { 14.dp.toPx() }
+                translationY = baseUp + dragPull
+            }
+            .padding(bottom = 6.dp)
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Icon(
+                imageVector = if (isLockThresholdMet) AppleSvgIcons.LockOpen else AppleSvgIcons.Lock,
+                contentDescription = "Verrouiller",
+                tint = if (isLockThresholdMet) c.accent else c.secondary,
+                modifier = Modifier.size(17.dp)
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Icon(
+                imageVector = Icons.Rounded.KeyboardArrowUp,
+                contentDescription = null,
+                tint = if (isLockThresholdMet) c.accent else c.textMuted,
+                modifier = Modifier
+                    .size(14.dp)
+                    .graphicsLayer { translationY = lockArrowBob }
+            )
+            Text(
+                text = if (isLockThresholdMet) "Relâcher" else "Verrouiller",
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = if (isLockThresholdMet) c.accent else c.textSecondary
+            )
+        }
+    }
+}
+
+@Composable
+private fun RecordingMicHalos(smoothMicLevel: Float) {
+    val c = MikayalaColors
+    val transition = rememberInfiniteTransition(label = "mic_halo_pulse")
+    val pulseScale by transition.animateFloat(
+        initialValue = 1f,
+        targetValue = 1.28f,
+        animationSpec = infiniteRepeatable(tween(550, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "scale"
+    )
+    val pulseAlpha by transition.animateFloat(
+        initialValue = 0.55f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(550, easing = LinearEasing), RepeatMode.Reverse),
+        label = "alpha"
+    )
+    Box(
+        modifier = Modifier
+            .size(48.dp)
+            .graphicsLayer {
+                val s = 1.48f + smoothMicLevel * 0.48f + (pulseScale - 1f) * 0.35f
+                scaleX = s
+                scaleY = s
+                alpha = (0.28f * pulseAlpha).coerceIn(0f, 0.4f)
+            }
+            .clip(CircleShape)
+            .background(c.danger)
+    )
+    Box(
+        modifier = Modifier
+            .size(48.dp)
+            .graphicsLayer {
+                val s = 1.28f + smoothMicLevel * 0.28f
+                scaleX = s
+                scaleY = s
+                alpha = 0.24f
+            }
+            .clip(CircleShape)
+            .background(c.danger)
+    )
+}
+
 @Composable
 private fun VoiceLiveWaveformCanvas(
     amplitudes: List<Float>,
@@ -790,7 +772,6 @@ private fun VoiceLiveWaveformCanvas(
     }
 
     Canvas(modifier = modifier) {
-        // Lire renderTick pour redessiner uniquement dans le DrawScope (zéro recomposition de layout)
         @Suppress("UNUSED_VARIABLE")
         val tick = renderTick.floatValue
         val gap = 2.5.dp.toPx()

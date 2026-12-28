@@ -16,9 +16,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -53,73 +50,11 @@ fun SoftPrimaryButton(text: String, onClick: () -> Unit, modifier: Modifier = Mo
 }
 
 @Composable
-fun SoftSecondaryButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
-    val c = MikayalaColors
-    OutlinedButton(
-        onClick = onClick,
-        enabled = enabled,
-        shape = Radius.md,
-        border = BorderStroke(1.dp, c.borderStrong),
-        colors = ButtonDefaults.outlinedButtonColors(contentColor = c.textPrimary),
-        contentPadding = PaddingValues(horizontal = Spacing.xl, vertical = Spacing.md),
-        modifier = modifier
-    ) { Text(text, fontWeight = FontWeight.Medium, fontSize = 15.sp) }
-}
-
-@Composable
 fun SoftTextButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, danger: Boolean = false) {
     val c = MikayalaColors
     TextButton(onClick = onClick, modifier = modifier) {
         Text(text, color = if (danger) c.danger else c.accent, fontWeight = FontWeight.Medium)
     }
-}
-
-@Composable
-fun SoftTextField(
-    value: String,
-    onValueChange: (String) -> Unit,
-    label: String,
-    modifier: Modifier = Modifier,
-    supportingText: String? = null,
-    isError: Boolean = false,
-    singleLine: Boolean = true
-) {
-    val c = MikayalaColors
-    OutlinedTextField(
-        value = value,
-        onValueChange = onValueChange,
-        label = { Text(label) },
-        supportingText = supportingText?.let { { Text(it, color = if (isError) c.danger else c.textMuted) } },
-        isError = isError,
-        singleLine = singleLine,
-        shape = Radius.md,
-        colors = OutlinedTextFieldDefaults.colors(
-            focusedBorderColor = c.accent,
-            unfocusedBorderColor = c.border,
-            focusedLabelColor = c.accent,
-            unfocusedLabelColor = c.textSecondary,
-            cursorColor = c.accent,
-            focusedTextColor = c.textPrimary,
-            unfocusedTextColor = c.textPrimary,
-            focusedContainerColor = c.surface,
-            unfocusedContainerColor = c.surface,
-            errorBorderColor = c.danger
-        ),
-        modifier = modifier.fillMaxWidth()
-    )
-}
-
-/** En-tête de section discret (petites capitales, couleur secondaire). */
-@Composable
-fun SoftSectionHeader(text: String, modifier: Modifier = Modifier) {
-    Text(
-        text = text.uppercase(),
-        fontSize = 12.sp,
-        fontWeight = FontWeight.SemiBold,
-        letterSpacing = 0.8.sp,
-        color = MikayalaColors.textMuted,
-        modifier = modifier.padding(start = Spacing.xs, top = Spacing.lg, bottom = Spacing.xs)
-    )
 }
 
 /** État vide : icône, titre, explication, action facultative. */
@@ -163,13 +98,5 @@ fun SoftBanner(message: String, modifier: Modifier = Modifier, isError: Boolean 
             Text(message, color = if (isError) c.danger else c.textPrimary, fontSize = 14.sp, modifier = Modifier.weight(1f))
             if (actionLabel != null && onAction != null) SoftTextButton(actionLabel, onAction, danger = isError)
         }
-    }
-}
-
-/** Limite la largeur du contenu sur tablette, centré. */
-@Composable
-fun SoftContentWidth(content: @Composable () -> Unit) {
-    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
-        Box(modifier = Modifier.widthIn(max = Spacing.maxContentWidth)) { content() }
     }
 }

@@ -218,6 +218,27 @@ class MikayalaRepository(private val context: Context) {
     private val _isUploadingAvatar = MutableStateFlow(false)
     val isUploadingAvatar: StateFlow<Boolean> = _isUploadingAvatar.asStateFlow()
 
+    /** URLs signées des miniatures vidéo (<coupleId>/photos/<messageId>.webp), indexées par messageId. */
+    private val _videoThumbnailUrls = MutableStateFlow<Map<String, String>>(emptyMap())
+    val videoThumbnailUrls: StateFlow<Map<String, String>> = _videoThumbnailUrls.asStateFlow()
+    private val failedVideoThumbs: MutableSet<String> = java.util.Collections.synchronizedSet(HashSet())
+    private val videoThumbsInFlight: MutableSet<String> = java.util.Collections.synchronizedSet(HashSet())
+
+    // Cache disque regroupé (atomique, <= 1 écriture/seconde)
+    private val cacheDirty = MutableSharedFlow<Unit>(
+        replay = 1,
+        onBufferOverflow = kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST
+    )
+    private val cacheLock = Any()
+
+    /** Nombre de messages non lus reçus (évite au tableau de bord d'observer toute la liste). */
+    val unreadMessagesCount: Flow<Int> = _messages
+        .map { list ->
+            val me = getCurrentUserId()
+            list.count { it.senderId != me && it.senderId != "me" && it.status != "read" && !it.deletedFor.contains(me) && !it.isDeletedForEveryone }
+        }
+        .distinctUntilChanged()
+
     init {
         // Chiffrement de bout en bout : clés de ce téléphone (créées au premier lancement)
         try { com.example.mikayala.util.E2ECrypto.init(context) } catch (_: Exception) {}
@@ -305,19 +326,43 @@ class MikayalaRepository(private val context: Context) {
         loadLocalVaultCache()
         loadLocalCallLogs()
 
-        // Bind P2P socket receiver to store incoming P2P messages locally
+        // Écriture regroupée du cache messages sur Dispatchers.IO
+        repositoryScope.launch(Dispatchers.IO) {
+            cacheDirty.conflate().collect {
+                writeMessagesCacheNow()
+                kotlinx.coroutines.delay(1_000L)
+            }
+        }
+
+        // Bind Nearby P2P callbacks
+        com.example.mikayala.util.P2PSocketManager.onP2PConnected = {
+            val waiting = _messages.value.filter {
+                isMessageFromMe(it) && (it.status == "pending" || it.status == "failed" ||
+                    (it.status == "sent" && p2pUnsyncedIds.contains(it.id))) &&
+                    it.type in setOf("text", "sticker") && it.storagePath.isNullOrBlank() && !it.isDeletedForEveryone
+            }
+            for (m in waiting) {
+                com.example.mikayala.util.P2PSocketManager.sendMessageWithId(
+                    context,
+                    m.id,
+                    com.example.mikayala.util.MessageTypeTag.encode(m.type, m.content),
+                    m.createdAt
+                )
+                markP2PUnsynced(m.id)
+            }
+        }
+
         com.example.mikayala.util.P2PSocketManager.onP2PMessageReceived = { msgId, createdAt, _, content ->
-            // Même identifiant que chez l'expéditeur : quand Internet revient, la copie du serveur
-            // remplace celle-ci au lieu de créer un doublon. Ordre conservé grâce à la date d'origine.
             if (_messages.value.none { it.id == msgId }) {
                 val (myUserId, partnerId) = resolveCoupleMembers()
+                val (decodedType, cleanContent) = com.example.mikayala.util.MessageTypeTag.decode(content)
                 val rcvdMsg = MessageEntity(
                     id = msgId,
                     coupleId = _coupleSpace.value.id,
                     senderId = partnerId,
                     receiverId = myUserId,
-                    content = content,
-                    type = "text",
+                    content = cleanContent,
+                    type = decodedType ?: "text",
                     createdAt = createdAt,
                     status = "delivered",
                     deliveredAt = System.currentTimeMillis()
@@ -325,6 +370,26 @@ class MikayalaRepository(private val context: Context) {
                 _messages.update { cur -> if (cur.any { it.id == msgId }) cur else (cur + rcvdMsg).sortedBy { it.createdAt } }
                 saveLocalMessagesCache()
             }
+        }
+
+        com.example.mikayala.util.P2PSocketManager.onP2PMediaReceived = { meta, file ->
+            val (myUserId, partnerId) = resolveCoupleMembers()
+            val msg = MessageEntity(
+                id = meta.messageId,
+                coupleId = _coupleSpace.value.id,
+                senderId = partnerId,
+                receiverId = myUserId,
+                content = meta.content,
+                type = meta.type,
+                mediaUrl = file.absolutePath,
+                storagePath = meta.storagePath,
+                duration = meta.duration,
+                createdAt = meta.createdAt,
+                status = "delivered",
+                deliveredAt = System.currentTimeMillis()
+            )
+            _messages.update { cur -> if (cur.any { it.id == msg.id }) cur else (cur + msg).sortedBy { it.createdAt } }
+            saveLocalMessagesCache()
         }
 
         com.example.mikayala.util.P2PSocketManager.onP2PStatusUpdated = { msgId, status ->
@@ -348,7 +413,7 @@ class MikayalaRepository(private val context: Context) {
                 cm.registerDefaultNetworkCallback(object : android.net.ConnectivityManager.NetworkCallback() {
                     override fun onAvailable(network: android.net.Network) {
                         Log.d("MikayalaRepository", "[NETWORK] Internet revenu -> synchronisation complète")
-                        retryNotBefore.clear() // renvoyer tout de suite ce qui attendait
+                        retryNotBefore.clear()
                         requestFullSync()
                     }
                 })
@@ -357,21 +422,34 @@ class MikayalaRepository(private val context: Context) {
             Log.w("MikayalaRepository", "Could not register NetworkCallback: ${e.message}")
         }
 
-        // Launch periodic background sync loop (Supabase sync)
+        // Boucle de synchro liée au premier plan : 30 s si temps réel connecté, sinon 5 s
         repositoryScope.launch {
             while (isActive) {
-                kotlinx.coroutines.delay(4000)
-                try {
-                    syncWithSupabase()
-                } catch (e: Exception) {
-                    Log.w("MikayalaRepository", "Background sync loop iteration skipped: ${e.message}")
+                if (com.example.mikayala.util.AppForeground.isResumed) {
+                    try {
+                        syncWithSupabase()
+                    } catch (e: Exception) {
+                        Log.w("MikayalaRepository", "Background sync loop iteration skipped: ${e.message}")
+                    }
                 }
+                val intervalMs = if (supabaseService.isMessagesRealtimeConnected()) 30_000L else 5_000L
+                kotlinx.coroutines.delay(intervalMs)
             }
         }
     }
 
-    // --- Offline & P2P Local Storage Helper Methods ---
+    // --- Offline & P2P Local Storage Helper Methods (AtomicFile) ---
     fun saveLocalMessagesCache() {
+        cacheDirty.tryEmit(Unit)
+    }
+
+    fun flushMessagesCacheNow() {
+        repositoryScope.launch(Dispatchers.IO) { writeMessagesCacheNow() }
+    }
+
+    private fun writeMessagesCacheNow() = synchronized(cacheLock) {
+        val atomicFile = android.util.AtomicFile(File(context.filesDir, "messages_cache.json"))
+        var out: java.io.FileOutputStream? = null
         try {
             val array = JSONArray()
             val list = _messages.value.takeLast(250)
@@ -404,15 +482,22 @@ class MikayalaRepository(private val context: Context) {
                 }
                 array.put(obj)
             }
-            prefs.edit().putString("cached_local_messages", array.toString()).apply()
+            out = atomicFile.startWrite()
+            out.write(array.toString().toByteArray(Charsets.UTF_8))
+            atomicFile.finishWrite(out)
         } catch (e: Exception) {
+            out?.let { atomicFile.failWrite(it) }
             Log.e("MikayalaRepository", "Error saving cached local messages: ${e.message}")
         }
     }
 
     fun loadLocalMessagesCache() {
         try {
-            val jsonStr = prefs.getString("cached_local_messages", null) ?: return
+            val cacheFile = File(context.filesDir, "messages_cache.json")
+            val jsonStr = when {
+                cacheFile.exists() && cacheFile.length() > 0L -> cacheFile.readText(Charsets.UTF_8)
+                else -> prefs.getString("cached_local_messages", null)
+            } ?: return
             val array = JSONArray(jsonStr)
             val loaded = mutableListOf<MessageEntity>()
             for (i in 0 until array.length()) {
@@ -429,7 +514,6 @@ class MikayalaRepository(private val context: Context) {
                     receiverId = obj.optString("receiver_id"),
                     content = obj.optString("content"),
                     type = obj.optString("type", "text"),
-                    // Lien signé expiré : retiré, il sera régénéré à la synchronisation
                     mediaUrl = obj.optString("media_url").ifEmpty { null }
                         ?.takeIf { !it.startsWith("http") || com.example.mikayala.util.SignedUrls.isUsable(it) },
                     storagePath = obj.optString("storage_path").ifEmpty { null },
@@ -451,17 +535,125 @@ class MikayalaRepository(private val context: Context) {
                 )
                 loaded.add(msg)
             }
-            // Première version avec favoris locaux : reprendre ceux déjà marqués sur ce téléphone
             if (!prefs.contains("starred_message_ids")) {
                 synchronized(starredIds) { loaded.filter { it.isStarred }.forEach { starredIds.add(it.id) } }
                 prefs.edit().putStringSet("starred_message_ids", HashSet(starredIds)).apply()
             }
             if (loaded.isNotEmpty()) {
                 _messages.value = loaded.sortedBy { it.createdAt }
-                Log.d("MikayalaRepository", "Loaded ${loaded.size} local cached messages from disk with full properties.")
+            }
+            // Migration unique depuis SharedPreferences vers messages_cache.json
+            if (!cacheFile.exists() && prefs.contains("cached_local_messages")) {
+                writeMessagesCacheNow()
+                prefs.edit().remove("cached_local_messages").apply()
             }
         } catch (e: Exception) {
             Log.e("MikayalaRepository", "Error loading cached local messages: ${e.message}")
+        }
+    }
+
+    fun startNearbyLink(): Boolean {
+        val couple = _coupleSpace.value
+        val (me, partner) = resolveCoupleMembers()
+        if (!couple.isPaired || couple.id.isBlank() || me.isBlank() || partner.isBlank() || me == partner) return false
+        com.example.mikayala.util.P2PSocketManager.start(context, couple.id, me, partner, _userSettings.value.displayName)
+        return true
+    }
+
+    fun setVoicePlaybackSpeed(speed: Float) {
+        val valid = if (speed in listOf(1f, 1.5f, 2f)) speed else 1f
+        val updated = _userSettings.value.copy(voicePlaybackSpeed = valid)
+        _userSettings.value = updated
+        com.example.mikayala.data.UiPreferencesStore.save(prefs, updated)
+    }
+
+    fun markVoiceAsListened(messageId: String) {
+        val msg = _messages.value.firstOrNull { it.id == messageId } ?: return
+        if (isMessageFromMe(msg) || msg.isViewed) return
+        _messages.update { cur -> cur.map { if (it.id == messageId) it.copy(isViewed = true) else it } }
+        saveLocalMessagesCache()
+        if (_userSettings.value.readReceiptsEnabled) {
+            repositoryScope.launch(Dispatchers.IO) {
+                supabaseService.updateMessageFields(messageId, JSONObject().put("is_viewed", true))
+            }
+        }
+    }
+
+    fun canAutoDownloadMedia(): Boolean {
+        val mode = _userSettings.value.autoDownloadMedia
+        if (mode == "never") return false
+        if (mode == "wifi_and_data") return true
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager ?: return true
+        val active = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(active) ?: return false
+        return caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)
+    }
+
+    fun maybeSaveReceivedMediaToGallery(msg: MessageEntity) {
+        if (!_userSettings.value.mediaVisibilityInGallery) return
+        if (msg.isViewOnce || isMessageFromMe(msg) || msg.isDeletedForEveryone) return
+        if (msg.type !in setOf("image", "photo", "video")) return
+        val url = msg.mediaUrl ?: return
+        val savedKey = "saved_gallery_ids_v1"
+        val already = prefs.getStringSet(savedKey, emptySet()) ?: emptySet()
+        if (already.contains(msg.id)) return
+        repositoryScope.launch(Dispatchers.IO) {
+            val ok = com.example.mikayala.util.MediaShareSave.saveMediaToGallery(context, url, msg.type, msg.storagePath)
+            if (ok) {
+                val next = (already + msg.id).toMutableSet()
+                prefs.edit().putStringSet(savedKey, next).apply()
+            }
+        }
+    }
+
+    fun sendPhotoSticker(file: File) {
+        val couple = _coupleSpace.value
+        val (myUserId, partnerId) = resolveCoupleMembers()
+        if (!couple.isPaired || couple.id.isBlank() || myUserId.isBlank() || partnerId.isBlank()) return
+        if (!file.exists() || file.length() <= 0L) return
+        val coupleId = couple.id
+
+        repositoryScope.launch(Dispatchers.IO) {
+            val messageId = UUID.randomUUID().toString()
+            val storagePath = "$coupleId/photos/$messageId.webp"
+            val localFile = copyUriToOutgoingFile(messageId, Uri.fromFile(file), "webp") ?: file
+            val localCopy = localFile.absolutePath
+            val pendingMsg = MessageEntity(
+                id = messageId,
+                coupleId = coupleId,
+                senderId = myUserId,
+                receiverId = partnerId,
+                content = "photo|💟",
+                type = "sticker",
+                mediaUrl = localCopy,
+                storagePath = storagePath,
+                createdAt = System.currentTimeMillis(),
+                status = "pending"
+            )
+            beginOutgoing(pendingMsg)
+            saveLocalMessagesCache()
+
+            val hasNetwork = isNetworkAvailable()
+            if (!hasNetwork) {
+                if (isP2PConnected()) {
+                    com.example.mikayala.util.P2PSocketManager.sendMedia(
+                        com.example.mikayala.util.P2PMediaMeta(
+                            messageId = messageId,
+                            type = "sticker",
+                            content = "photo|💟",
+                            storagePath = storagePath,
+                            extension = "webp",
+                            duration = 0,
+                            createdAt = pendingMsg.createdAt
+                        ),
+                        localFile
+                    )
+                    markP2PUnsynced(messageId)
+                }
+                endOutgoing(messageId)
+                return@launch
+            }
+            uploadPreparedMedia(pendingMsg)
         }
     }
 
@@ -1017,6 +1209,58 @@ class MikayalaRepository(private val context: Context) {
         fetchAndApplySignedUrl(messageId, storagePath, forceRefresh = true)
     }
 
+    /** Relance un envoi échoué (copie locale existante) ou rafraîchit son lien signé. */
+    fun retryFailedOrRefreshMedia(message: MessageEntity) {
+        if (message.status == "failed" || message.status == "pending") {
+            retryNotBefore.remove(message.id)
+            retryAttempts.remove(message.id)
+            val localPath = message.mediaUrl
+                ?.takeIf { !it.startsWith("http") && !it.startsWith("content:") }
+                ?.let { File(it.removePrefix("file://")) }
+            if (localPath != null && localPath.exists() && localPath.length() > 0L) {
+                _messages.update { cur -> cur.map { if (it.id == message.id) it.copy(status = "pending") else it } }
+                repositoryScope.launch {
+                    uploadPreparedMedia(message.copy(status = "pending"))
+                }
+                return
+            }
+        }
+        val path = message.storagePath.orEmpty()
+        if (path.isNotBlank()) {
+            retryFetchMediaUrl(message.id, path)
+        }
+    }
+
+    /** Récupère une seule fois la miniature vidéo (<coupleId>/photos/<messageId>.webp) et mémorise les absences. */
+    fun requestVideoThumbnail(messageId: String, coupleId: String) {
+        if (messageId.isBlank() || coupleId.isBlank()) return
+        val existing = _videoThumbnailUrls.value[messageId]
+        if (!existing.isNullOrBlank() && com.example.mikayala.util.SignedUrls.isUsable(existing)) return
+        if (failedVideoThumbs.contains(messageId)) return
+        val thumbPath = com.example.mikayala.util.ImageDecode.videoThumbnailPath(coupleId, messageId)
+        val cached = mediaUrlCache[thumbPath]?.takeIf { com.example.mikayala.util.SignedUrls.isUsable(it) }
+        if (cached != null) {
+            _videoThumbnailUrls.update { it + (messageId to cached) }
+            return
+        }
+        if (!videoThumbsInFlight.add(messageId)) return
+        repositoryScope.launch(Dispatchers.IO) {
+            try {
+                val signed = supabaseService.getSignedMessageMediaUrl(thumbPath)
+                if (!signed.isNullOrBlank()) {
+                    mediaUrlCache[thumbPath] = signed
+                    _videoThumbnailUrls.update { it + (messageId to signed) }
+                } else {
+                    failedVideoThumbs.add(messageId)
+                }
+            } catch (_: Exception) {
+                failedVideoThumbs.add(messageId)
+            } finally {
+                videoThumbsInFlight.remove(messageId)
+            }
+        }
+    }
+
     fun fetchAndApplySignedUrl(messageId: String, storagePath: String, forceRefresh: Boolean = false) {
         if (storagePath.isBlank()) return
         // Un seul calcul de lien à la fois par fichier (la synchronisation peut en demander plusieurs)
@@ -1297,8 +1541,9 @@ class MikayalaRepository(private val context: Context) {
         val hasNetwork = isNetworkAvailable()
         val hasP2P = isP2PConnected()
 
-        // Status is 'pending' ONLY when device has NO internet AND NO P2P connection
-        val initialStatus = if (!hasNetwork && !hasP2P) "pending" else "sent"
+        // Statut honnête : pending jusqu'à confirmation serveur ou accusé P2P
+        val canDirectP2P = hasP2P && type in setOf("text", "sticker") && mediaUrl.isNullOrBlank()
+        val initialStatus = if (!hasNetwork && !canDirectP2P) "pending" else "sent"
 
         val pendingMsg = MessageEntity(
             id = messageUuid,
@@ -1318,16 +1563,17 @@ class MikayalaRepository(private val context: Context) {
         )
         beginOutgoing(pendingMsg)
         saveLocalMessagesCache()
-        Log.d("MikayalaRepository", "[MIKAYALA_MESSAGE] Message added locally: id=$messageUuid status=$initialStatus hasNetwork=$hasNetwork hasP2P=$hasP2P")
 
-        // If connected via P2P Direct, send over P2P socket
-        if (hasP2P && type != "call_event") {
-            com.example.mikayala.util.P2PSocketManager.sendMessageWithId(context, messageUuid, content)
-            // Sans Internet : à publier sur Supabase dès le retour du réseau
+        if (canDirectP2P) {
+            com.example.mikayala.util.P2PSocketManager.sendMessageWithId(
+                context,
+                messageUuid,
+                com.example.mikayala.util.MessageTypeTag.encode(type, content),
+                pendingMsg.createdAt
+            )
             if (!hasNetwork) markP2PUnsynced(messageUuid)
         }
 
-        // Hors ligne : pas d'envoi en cours, la synchronisation le renverra dès le retour d'Internet
         if (!hasNetwork) endOutgoing(messageUuid)
 
         // If connected to internet, post to active backend
@@ -1433,6 +1679,23 @@ class MikayalaRepository(private val context: Context) {
                         Log.w("MikayalaRepository", "[MIKAYALA_AUDIO] Media upload failed for $messageId - status remains pending")
                     }
                     saveLocalMessagesCache()
+                } else {
+                    if (isP2PConnected()) {
+                        com.example.mikayala.util.P2PSocketManager.sendMedia(
+                            com.example.mikayala.util.P2PMediaMeta(
+                                messageId = messageId,
+                                type = "audio",
+                                content = "Message vocal 🎙️",
+                                storagePath = storagePath,
+                                extension = "m4a",
+                                duration = durationSeconds.coerceAtLeast(1),
+                                createdAt = pendingMsg.createdAt
+                            ),
+                            File(playableLocalPath)
+                        )
+                        markP2PUnsynced(messageId)
+                    }
+                    endOutgoing(messageId)
                 }
             } catch (e: Exception) {
                 Log.e("MikayalaRepository", "[MIKAYALA_AUDIO] Exception in sendVoiceNote: ${e.message}", e)
@@ -1524,47 +1787,56 @@ class MikayalaRepository(private val context: Context) {
         }
     }
 
-    fun sendEditedVideoMedia(videoFile: File, caption: String = "") {
+    fun sendEditedVideoMedia(videoFile: File, caption: String = "", isViewOnce: Boolean = false) {
         val couple = _coupleSpace.value
         val (myUserId, partnerId) = resolveCoupleMembers()
         if (!couple.isPaired || couple.id.isBlank() || myUserId.isBlank() || partnerId.isBlank()) return
         val coupleId = couple.id
 
-        Log.d("MikayalaRepository", "[MIKAYALA_MEDIA] Sending edited video file: ${videoFile.absolutePath}, size=${videoFile.length()} bytes")
+        Log.d("MikayalaRepository", "[MIKAYALA_MEDIA] Sending edited video file: ${videoFile.absolutePath}, size=${videoFile.length()} bytes, viewOnce=$isViewOnce")
 
-        repositoryScope.launch {
+        repositoryScope.launch(Dispatchers.IO) {
+            if (!videoFile.exists() || videoFile.length() <= 0L) {
+                Log.e("MikayalaRepository", "[MIKAYALA_MEDIA] Video file is empty or does not exist")
+                _actionErrors.tryEmit("Vidéo illisible ou vide.")
+                return@launch
+            }
+            if (videoFile.length() > MAX_MEDIA_BYTES) {
+                _actionErrors.tryEmit("Vidéo trop lourde : limite de 50 Mo.")
+                return@launch
+            }
+            val messageId = UUID.randomUUID().toString()
+            val storagePath = "$coupleId/video/$messageId.mp4"
+            val contentText = when {
+                isViewOnce -> "Vidéo éphémère 🎬"
+                caption.isNotBlank() -> caption
+                else -> "Vidéo partagée 🎬"
+            }
+            val pendingMsg = MessageEntity(
+                id = messageId,
+                coupleId = coupleId,
+                senderId = myUserId,
+                receiverId = partnerId,
+                content = contentText,
+                type = "video",
+                mediaUrl = videoFile.absolutePath,
+                storagePath = storagePath,
+                isViewOnce = isViewOnce,
+                createdAt = System.currentTimeMillis(),
+                status = "pending"
+            )
+            beginOutgoing(pendingMsg)
             try {
-                if (!videoFile.exists() || videoFile.length() <= 0L) {
-                    Log.e("MikayalaRepository", "[MIKAYALA_MEDIA] Video file is empty or does not exist")
-                    return@launch
+                // Pas de miniature envoyée sur le serveur pour une vidéo à vue unique
+                if (!isViewOnce) {
+                    uploadVideoThumbnailIfPossible(coupleId, messageId, videoFile.absolutePath)
                 }
 
-                val bytes = withContext(Dispatchers.IO) {
-                    videoFile.readBytes()
-                }
-
-                val messageId = UUID.randomUUID().toString()
-                val storagePath = "$coupleId/video/$messageId.mp4"
-                val contentText = if (caption.isNotBlank()) caption else "Vidéo partagée 🎬"
-
-                val pendingMsg = MessageEntity(
-                    id = messageId,
-                    coupleId = coupleId,
-                    senderId = myUserId,
-                    receiverId = partnerId,
-                    content = contentText,
-                    type = "video",
-                    mediaUrl = videoFile.absolutePath,
-                    storagePath = storagePath,
-                    createdAt = System.currentTimeMillis(),
-                    status = "pending"
-                )
-                beginOutgoing(pendingMsg)
+                val bytes = videoFile.readBytes()
                 Log.d("MikayalaRepository", "[MIKAYALA_MEDIA] messageId=$messageId type=video storagePath=$storagePath UPLOAD START")
 
                 val uploadedPath = supabaseService.uploadMessageMedia(coupleId, storagePath, bytes, "video/mp4")
-                val uploadSuccess = uploadedPath != null
-                if (!uploadSuccess) {
+                if (uploadedPath == null) {
                     Log.e("MikayalaRepository", "[MIKAYALA_MEDIA] messageId=$messageId type=video storagePath=$storagePath uploadResult=false - marking as failed")
                     _messages.update { cur -> cur.map {
                         if (it.id == messageId) it.copy(status = "failed") else it
@@ -1594,6 +1866,284 @@ class MikayalaRepository(private val context: Context) {
                 }
             } catch (e: Exception) {
                 Log.e("MikayalaRepository", "[MIKAYALA_MEDIA] Failed to send edited video media: ${e.message}", e)
+                _messages.update { cur -> cur.map {
+                    if (it.id == messageId) it.copy(status = "failed") else it
+                } }
+            } finally {
+                endOutgoing(messageId)
+            }
+        }
+    }
+
+    private suspend fun uploadVideoThumbnailIfPossible(coupleId: String, messageId: String, localVideoPath: String) {
+        try {
+            val thumbBytes = com.example.mikayala.util.ImageDecode.videoThumbnailFromFile(localVideoPath) ?: return
+            val thumbPath = com.example.mikayala.util.ImageDecode.videoThumbnailPath(coupleId, messageId)
+            val uploaded = supabaseService.uploadMessageMedia(coupleId, thumbPath, thumbBytes, "image/webp")
+            if (uploaded != null) {
+                failedVideoThumbs.remove(messageId)
+                val signedThumb = supabaseService.getSignedMessageMediaUrl(thumbPath)
+                if (!signedThumb.isNullOrBlank()) {
+                    mediaUrlCache[thumbPath] = signedThumb
+                    _videoThumbnailUrls.update { it + (messageId to signedThumb) }
+                }
+            }
+        } catch (e: Exception) {
+            Log.w("MikayalaRepository", "Miniature vidéo non envoyée ($messageId): ${e.message}")
+        }
+    }
+
+    private fun queryContentSize(uri: Uri): Long {
+        try {
+            context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.SIZE), null, null, null)?.use { c ->
+                if (c.moveToFirst() && !c.isNull(0)) {
+                    val s = c.getLong(0)
+                    if (s > 0L) return s
+                }
+            }
+        } catch (_: Exception) {}
+        return try {
+            context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L
+        } catch (_: Exception) { -1L }
+    }
+
+    private fun copyUriToOutgoingFile(messageId: String, uri: Uri, ext: String): File? {
+        return try {
+            val dir = File(context.filesDir, "pending_media").apply { mkdirs() }
+            val out = File(dir, "$messageId.$ext")
+            var total = 0L
+            val copied = context.contentResolver.openInputStream(uri)?.use { input ->
+                out.outputStream().use { output ->
+                    val buf = ByteArray(16 * 1024)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        total += n
+                        if (total > MAX_MEDIA_BYTES) {
+                            throw IllegalArgumentException("FILE_TOO_LARGE")
+                        }
+                        output.write(buf, 0, n)
+                    }
+                }
+                true
+            } ?: false
+            if (!copied || total <= 0L) {
+                out.delete()
+                null
+            } else {
+                out
+            }
+        } catch (e: IllegalArgumentException) {
+            runCatching { File(context.filesDir, "pending_media/$messageId.$ext").delete() }
+            throw e
+        } catch (e: Exception) {
+            Log.e("MikayalaRepository", "copyUriToOutgoingFile failed: ${e.message}")
+            runCatching { File(context.filesDir, "pending_media/$messageId.$ext").delete() }
+            null
+        }
+    }
+
+    private fun prepareImageMedia(uri: Uri, coupleId: String, myUserId: String, partnerId: String, isViewOnce: Boolean): MessageEntity? {
+        val maxSide = if (_userSettings.value.photoUploadQuality != "standard") 2560 else 1600
+        val originalBitmap = com.example.mikayala.util.ImageDecode.decodeOriented(context, uri, maxSide)
+        if (originalBitmap == null) {
+            Log.e("MikayalaRepository", "[MIKAYALA_MEDIA] Failed to decode image from uri: $uri")
+            _actionErrors.tryEmit("Photo illisible.")
+            return null
+        }
+        val stream = ByteArrayOutputStream()
+        val compressFormat = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Bitmap.CompressFormat.WEBP_LOSSY
+        } else {
+            @Suppress("DEPRECATION")
+            Bitmap.CompressFormat.WEBP
+        }
+        val (toSend, quality) = preparePhotoForUpload(originalBitmap)
+        toSend.compress(compressFormat, quality, stream)
+        val bytes = stream.toByteArray()
+        if (toSend !== originalBitmap) toSend.recycle()
+        originalBitmap.recycle()
+
+        if (bytes.isEmpty()) {
+            Log.e("MikayalaRepository", "[MIKAYALA_MEDIA] WebP compression produced 0 bytes")
+            _actionErrors.tryEmit("Photo illisible.")
+            return null
+        }
+        if (bytes.size.toLong() > MAX_MEDIA_BYTES) {
+            _actionErrors.tryEmit("Photo trop lourde : limite de 50 Mo.")
+            return null
+        }
+        val messageId = UUID.randomUUID().toString()
+        val storagePath = "$coupleId/photos/$messageId.webp"
+        val contentText = if (isViewOnce) "Photo éphémère 📸" else "Photo partagée 🖼️"
+        val localCopy = saveOutgoingCopy(messageId, bytes, "webp") ?: return null
+        val pendingMsg = MessageEntity(
+            id = messageId,
+            coupleId = coupleId,
+            senderId = myUserId,
+            receiverId = partnerId,
+            content = contentText,
+            type = "image",
+            mediaUrl = localCopy,
+            storagePath = storagePath,
+            isViewOnce = isViewOnce,
+            createdAt = System.currentTimeMillis(),
+            status = "pending"
+        )
+        beginOutgoing(pendingMsg)
+        return pendingMsg
+    }
+
+    private fun prepareVideoMedia(uri: Uri, coupleId: String, myUserId: String, partnerId: String, isViewOnce: Boolean = false): MessageEntity? {
+        val mimeType = (context.contentResolver.getType(uri) ?: "video/mp4").lowercase()
+        val isSupported = mimeType == "video/mp4" || mimeType == "video/quicktime" ||
+            mimeType.startsWith("video/") && !mimeType.contains("mkv") && !mimeType.contains("matroska") && !mimeType.contains("3gp")
+        if (!isSupported) {
+            Log.e("MikayalaRepository", "[MIKAYALA_MEDIA] Unsupported format: $mimeType. Only MP4 is accepted.")
+            _actionErrors.tryEmit("Format vidéo refusé ($mimeType). Utilisez une vidéo MP4.")
+            return null
+        }
+        val knownSize = queryContentSize(uri)
+        if (knownSize > MAX_MEDIA_BYTES) {
+            _actionErrors.tryEmit("Vidéo trop lourde : limite de 50 Mo.")
+            return null
+        }
+        val messageId = UUID.randomUUID().toString()
+        val storagePath = "$coupleId/video/$messageId.mp4"
+        val localFile = try {
+            copyUriToOutgoingFile(messageId, uri, "mp4")
+        } catch (_: IllegalArgumentException) {
+            _actionErrors.tryEmit("Vidéo trop lourde : limite de 50 Mo.")
+            return null
+        }
+        if (localFile == null) {
+            _actionErrors.tryEmit("Vidéo illisible.")
+            return null
+        }
+        val pendingMsg = MessageEntity(
+            id = messageId,
+            coupleId = coupleId,
+            senderId = myUserId,
+            receiverId = partnerId,
+            content = if (isViewOnce) "Vidéo éphémère 🎬" else "Vidéo partagée 🎬",
+            type = "video",
+            mediaUrl = localFile.absolutePath,
+            storagePath = storagePath,
+            isViewOnce = isViewOnce,
+            createdAt = System.currentTimeMillis(),
+            status = "pending"
+        )
+        beginOutgoing(pendingMsg)
+        return pendingMsg
+    }
+
+    private suspend fun uploadPreparedMedia(pendingMsg: MessageEntity) {
+        val messageId = pendingMsg.id
+        val coupleId = pendingMsg.coupleId
+        val storagePath = pendingMsg.storagePath.orEmpty()
+        val localPath = pendingMsg.mediaUrl
+            ?.takeIf { !it.startsWith("http") && !it.startsWith("content:") }
+            ?.removePrefix("file://")
+        val localFile = localPath?.let { File(it) }
+        outgoingInFlight[messageId] = System.currentTimeMillis()
+        try {
+            if (storagePath.isBlank() || localFile == null || !localFile.exists() || localFile.length() <= 0L) {
+                _messages.update { cur -> cur.map { if (it.id == messageId) it.copy(status = "failed") else it } }
+                return
+            }
+            if (!isNetworkAvailable()) {
+                if (pendingMsg.isViewOnce) {
+                    _actionErrors.tryEmit("Disponible avec Internet")
+                    _messages.update { cur -> cur.map { if (it.id == messageId) it.copy(status = "failed") else it } }
+                } else if (isP2PConnected()) {
+                    val ext = storagePath.substringAfterLast('.', if (pendingMsg.type == "video") "mp4" else "webp")
+                    com.example.mikayala.util.P2PSocketManager.sendMedia(
+                        com.example.mikayala.util.P2PMediaMeta(
+                            messageId = messageId,
+                            type = pendingMsg.type,
+                            content = pendingMsg.content,
+                            storagePath = storagePath,
+                            extension = ext,
+                            duration = pendingMsg.duration,
+                            createdAt = pendingMsg.createdAt
+                        ),
+                        localFile
+                    )
+                    markP2PUnsynced(messageId)
+                }
+                return
+            }
+            if (pendingMsg.type == "video" && !pendingMsg.isViewOnce) {
+                uploadVideoThumbnailIfPossible(coupleId, messageId, localFile.absolutePath)
+            }
+            val mime = when {
+                storagePath.endsWith(".webp", true) -> "image/webp"
+                pendingMsg.type == "video" -> "video/mp4"
+                pendingMsg.type == "audio" -> "audio/mp4"
+                else -> "image/webp"
+            }
+            val bytes = localFile.readBytes()
+            Log.d("MikayalaRepository", "[MIKAYALA_MEDIA] messageId=$messageId type=${pendingMsg.type} storagePath=$storagePath UPLOAD START")
+
+            val uploadedPath = supabaseService.uploadMessageMedia(coupleId, storagePath, bytes, mime)
+            if (uploadedPath == null) {
+                Log.e("MikayalaRepository", "[MIKAYALA_MEDIA] messageId=$messageId type=${pendingMsg.type} storagePath=$storagePath uploadResult=false - marking as failed")
+                _messages.update { cur -> cur.map { if (it.id == messageId) it.copy(status = "failed") else it } }
+                return
+            }
+
+            val signedUrl = supabaseService.getSignedMessageMediaUrl(storagePath)
+            if (signedUrl != null) {
+                mediaUrlCache[storagePath] = signedUrl
+            }
+            val updatedPending = pendingMsg.copy(mediaUrl = signedUrl, storagePath = storagePath)
+            val insertSuccess = supabaseService.postMessageEntity(updatedPending, storagePath = storagePath)
+            Log.d("MikayalaRepository", "[MIKAYALA_MEDIA] messageId=$messageId type=${pendingMsg.type} storagePath=$storagePath uploadResult=true signedUrl=${signedUrl != null} insertResult=$insertSuccess")
+
+            if (insertSuccess) {
+                _messages.update { cur -> cur.map {
+                    if (it.id == messageId) it.copy(status = "sent", mediaUrl = signedUrl ?: localPath, storagePath = storagePath) else it
+                } }
+                if (signedUrl != null) deleteOutgoingCopy(localPath)
+                notifyPartnerAfterInsert(pendingMsg.type, pendingMsg.content, messageId)
+            } else {
+                _messages.update { cur -> cur.map {
+                    if (it.id == messageId) it.copy(status = "failed", mediaUrl = localPath ?: signedUrl, storagePath = storagePath) else it
+                } }
+            }
+        } catch (e: OutOfMemoryError) {
+            Log.e("MikayalaRepository", "[MIKAYALA_MEDIA] OOM uploading $messageId", e)
+            _actionErrors.tryEmit("Mémoire insuffisante pour envoyer ce média.")
+            _messages.update { cur -> cur.map { if (it.id == messageId) it.copy(status = "failed") else it } }
+        } catch (e: Exception) {
+            Log.e("MikayalaRepository", "[MIKAYALA_MEDIA] Failed to upload media $messageId: ${e.message}", e)
+            _messages.update { cur -> cur.map { if (it.id == messageId) it.copy(status = "failed") else it } }
+        } finally {
+            endOutgoing(messageId)
+        }
+    }
+
+    /** Envoi groupé en deux temps : tous les médias apparaissent tout de suite, puis partent un par un. */
+    fun sendMediaBatch(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        val couple = _coupleSpace.value
+        val (myUserId, partnerId) = resolveCoupleMembers()
+        if (!couple.isPaired || couple.id.isBlank() || myUserId.isBlank() || partnerId.isBlank()) return
+        val coupleId = couple.id
+
+        repositoryScope.launch(Dispatchers.IO) {
+            val prepared = ArrayList<MessageEntity>(uris.size)
+            for (uri in uris) {
+                val mime = try { context.contentResolver.getType(uri).orEmpty() } catch (_: Exception) { "" }
+                val msg = if (mime.startsWith("video")) {
+                    prepareVideoMedia(uri, coupleId, myUserId, partnerId)
+                } else {
+                    prepareImageMedia(uri, coupleId, myUserId, partnerId, isViewOnce = false)
+                }
+                if (msg != null) prepared.add(msg)
+            }
+            for (msg in prepared) {
+                uploadPreparedMedia(msg)
             }
         }
     }
@@ -1606,89 +2156,9 @@ class MikayalaRepository(private val context: Context) {
 
         Log.d("MikayalaRepository", "[MIKAYALA_MEDIA] PICKED uri=$uri, viewOnce=$isViewOnce")
 
-        repositoryScope.launch {
-            try {
-                val inputStream = context.contentResolver.openInputStream(uri)
-                val originalBitmap = android.graphics.BitmapFactory.decodeStream(inputStream)
-                inputStream?.close()
-
-                if (originalBitmap == null) {
-                    Log.e("MikayalaRepository", "[MIKAYALA_MEDIA] Failed to decode image from uri: $uri")
-                    return@launch
-                }
-
-                val stream = ByteArrayOutputStream()
-                val compressFormat = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    Bitmap.CompressFormat.WEBP_LOSSY
-                } else {
-                    @Suppress("DEPRECATION")
-                    Bitmap.CompressFormat.WEBP
-                }
-                val (toSend, quality) = preparePhotoForUpload(originalBitmap)
-                toSend.compress(compressFormat, quality, stream)
-                val bytes = stream.toByteArray()
-                if (toSend !== originalBitmap) toSend.recycle()
-                originalBitmap.recycle()
-
-                if (bytes.isEmpty()) {
-                    Log.e("MikayalaRepository", "[MIKAYALA_MEDIA] WebP compression produced 0 bytes")
-                    return@launch
-                }
-
-                val messageId = UUID.randomUUID().toString()
-                val storagePath = "$coupleId/photos/$messageId.webp"
-
-                val contentText = if (isViewOnce) "Photo éphémère 📸" else "Photo partagée 🖼️"
-                val localCopy = saveOutgoingCopy(messageId, bytes, "webp")
-                val pendingMsg = MessageEntity(
-                    id = messageId,
-                    coupleId = coupleId,
-                    senderId = myUserId,
-                    receiverId = partnerId,
-                    content = contentText,
-                    type = "image",
-                    mediaUrl = localCopy,
-                    storagePath = storagePath,
-                    isViewOnce = isViewOnce,
-                    createdAt = System.currentTimeMillis(),
-                    status = "pending"
-                )
-                beginOutgoing(pendingMsg)
-                Log.d("MikayalaRepository", "[MIKAYALA_MEDIA] messageId=$messageId type=image storagePath=$storagePath UPLOAD START")
-
-                val uploadedPath = supabaseService.uploadMessageMedia(coupleId, storagePath, bytes, "image/webp")
-                val uploadSuccess = uploadedPath != null
-                if (!uploadSuccess) {
-                    Log.e("MikayalaRepository", "[MIKAYALA_MEDIA] messageId=$messageId type=image storagePath=$storagePath uploadResult=false - marking as failed")
-                    _messages.update { cur -> cur.map {
-                        if (it.id == messageId) it.copy(status = "failed") else it
-                    } }
-                    return@launch
-                }
-
-                val signedUrl = supabaseService.getSignedMessageMediaUrl(storagePath)
-                if (signedUrl != null) {
-                    mediaUrlCache[storagePath] = signedUrl
-                }
-                val updatedPending = pendingMsg.copy(mediaUrl = signedUrl, storagePath = storagePath)
-
-                val insertSuccess = supabaseService.postMessageEntity(updatedPending, storagePath = storagePath)
-                Log.d("MikayalaRepository", "[MIKAYALA_MEDIA] messageId=$messageId type=image storagePath=$storagePath uploadResult=true signedUrl=${signedUrl != null} insertResult=$insertSuccess")
-
-                if (insertSuccess) {
-                    _messages.update { cur -> cur.map {
-                        if (it.id == messageId) it.copy(status = "sent", mediaUrl = signedUrl ?: localCopy, storagePath = storagePath) else it
-                    } }
-                    if (signedUrl != null) deleteOutgoingCopy(localCopy)
-                    notifyPartnerAfterInsert("image", contentText, messageId)
-                } else {
-                    _messages.update { cur -> cur.map {
-                        if (it.id == messageId) it.copy(status = "failed", mediaUrl = localCopy ?: signedUrl, storagePath = storagePath) else it
-                    } }
-                }
-            } catch (e: Exception) {
-                Log.e("MikayalaRepository", "[MIKAYALA_MEDIA] Failed to send image media: ${e.message}", e)
-            }
+        repositoryScope.launch(Dispatchers.IO) {
+            val prepared = prepareImageMedia(uri, coupleId, myUserId, partnerId, isViewOnce) ?: return@launch
+            uploadPreparedMedia(prepared)
         }
     }
 
@@ -1771,80 +2241,17 @@ class MikayalaRepository(private val context: Context) {
         }
     }
 
-    fun sendVideoMedia(uri: Uri) {
+    fun sendVideoMedia(uri: Uri, isViewOnce: Boolean = false) {
         val couple = _coupleSpace.value
         val (myUserId, partnerId) = resolveCoupleMembers()
         if (!couple.isPaired || couple.id.isBlank() || myUserId.isBlank() || partnerId.isBlank()) return
         val coupleId = couple.id
 
-        Log.d("MikayalaRepository", "[MIKAYALA_MEDIA] PICKED uri=$uri")
+        Log.d("MikayalaRepository", "[MIKAYALA_MEDIA] PICKED uri=$uri, viewOnce=$isViewOnce")
 
-        repositoryScope.launch {
-            try {
-                val mimeType = context.contentResolver.getType(uri) ?: "video/mp4"
-                if (mimeType.contains("mkv") || mimeType.contains("3gp")) {
-                    Log.e("MikayalaRepository", "[MIKAYALA_MEDIA] Unsupported format: $mimeType. Only MP4 is accepted.")
-                    return@launch
-                }
-
-                val inputStream = context.contentResolver.openInputStream(uri)
-                val bytes = inputStream?.readBytes()
-                inputStream?.close()
-
-                if (bytes == null || bytes.isEmpty()) return@launch
-
-                val messageId = UUID.randomUUID().toString()
-                val storagePath = "$coupleId/video/$messageId.mp4"
-
-                val localCopy = saveOutgoingCopy(messageId, bytes, "mp4")
-                val pendingMsg = MessageEntity(
-                    id = messageId,
-                    coupleId = coupleId,
-                    senderId = myUserId,
-                    receiverId = partnerId,
-                    content = "Vidéo partagée 🎬",
-                    type = "video",
-                    mediaUrl = localCopy,
-                    storagePath = storagePath,
-                    createdAt = System.currentTimeMillis(),
-                    status = "pending"
-                )
-                beginOutgoing(pendingMsg)
-                Log.d("MikayalaRepository", "[MIKAYALA_MEDIA] messageId=$messageId type=video storagePath=$storagePath UPLOAD START")
-
-                val uploadedPath = supabaseService.uploadMessageMedia(coupleId, storagePath, bytes, "video/mp4")
-                val uploadSuccess = uploadedPath != null
-                if (!uploadSuccess) {
-                    Log.e("MikayalaRepository", "[MIKAYALA_MEDIA] messageId=$messageId type=video storagePath=$storagePath uploadResult=false - marking as failed")
-                    _messages.update { cur -> cur.map {
-                        if (it.id == messageId) it.copy(status = "failed") else it
-                    } }
-                    return@launch
-                }
-
-                val signedUrl = supabaseService.getSignedMessageMediaUrl(storagePath)
-                if (signedUrl != null) {
-                    mediaUrlCache[storagePath] = signedUrl
-                }
-                val updatedPending = pendingMsg.copy(mediaUrl = signedUrl, storagePath = storagePath)
-
-                val insertSuccess = supabaseService.postMessageEntity(updatedPending, storagePath = storagePath)
-                Log.d("MikayalaRepository", "[MIKAYALA_MEDIA] messageId=$messageId type=video storagePath=$storagePath uploadResult=true signedUrl=${signedUrl != null} insertResult=$insertSuccess")
-
-                if (insertSuccess) {
-                    _messages.update { cur -> cur.map {
-                        if (it.id == messageId) it.copy(status = "sent", mediaUrl = signedUrl ?: localCopy, storagePath = storagePath) else it
-                    } }
-                    if (signedUrl != null) deleteOutgoingCopy(localCopy)
-                    notifyPartnerAfterInsert("video", pendingMsg.content, messageId)
-                } else {
-                    _messages.update { cur -> cur.map {
-                        if (it.id == messageId) it.copy(status = "failed", mediaUrl = localCopy ?: signedUrl, storagePath = storagePath) else it
-                    } }
-                }
-            } catch (e: Exception) {
-                Log.e("MikayalaRepository", "[MIKAYALA_MEDIA] Failed to send video media: ${e.message}", e)
-            }
+        repositoryScope.launch(Dispatchers.IO) {
+            val prepared = prepareVideoMedia(uri, coupleId, myUserId, partnerId, isViewOnce) ?: return@launch
+            uploadPreparedMedia(prepared)
         }
     }
 
@@ -2079,7 +2486,15 @@ class MikayalaRepository(private val context: Context) {
             saveLocalMessagesCache()
             repositoryScope.launch {
                 val ok = supabaseService.deleteMessageForEveryone(messageId)
-                if (!ok) {
+                if (ok) {
+                    if (before.type == "video" && before.coupleId.isNotBlank()) {
+                        val thumbPath = com.example.mikayala.util.ImageDecode.videoThumbnailPath(before.coupleId, messageId)
+                        runCatching { supabaseService.deleteMessageMedia(thumbPath) }
+                        mediaUrlCache.remove(thumbPath)
+                        _videoThumbnailUrls.update { it - messageId }
+                        failedVideoThumbs.remove(messageId)
+                    }
+                } else {
                     _messages.update { cur -> cur.map {
                         if (it.id == messageId) it.copy(isDeletedForEveryone = before.isDeletedForEveryone, content = before.content) else it
                     } }
@@ -2098,15 +2513,61 @@ class MikayalaRepository(private val context: Context) {
     }
 
     fun markViewOnceAsViewed(messageId: String) {
+        val msg = _messages.value.firstOrNull { it.id == messageId } ?: return
+        val storagePath = msg.storagePath.orEmpty()
+        val localCopy = msg.mediaUrl
+        // Suppression de la copie locale éventuelle sur cet appareil
+        if (!localCopy.isNullOrBlank() && !localCopy.startsWith("http")) {
+            deleteOutgoingCopy(localCopy)
+        }
         _messages.update { cur -> cur.map {
-            if (it.id == messageId) it.copy(isViewed = true) else it
+            if (it.id == messageId) it.copy(isViewed = true, mediaUrl = null) else it
         } }
-        repositoryScope.launch {
-            supabaseService.updateMessageFields(
+        if (storagePath.isNotBlank()) mediaUrlCache.remove(storagePath)
+        saveLocalMessagesCache()
+
+        repositoryScope.launch(Dispatchers.IO) {
+            val updated = supabaseService.updateMessageFields(
                 messageId,
                 JSONObject().apply { put("is_viewed", true) }
             )
+            if (updated) {
+                if (storagePath.isNotBlank()) {
+                    val deleted = supabaseService.deleteMessageMedia(storagePath)
+                    if (!deleted) queuePendingViewOnceDelete(messageId, storagePath)
+                }
+            } else {
+                queuePendingViewOnceDelete(messageId, storagePath)
+            }
         }
+    }
+
+    private fun queuePendingViewOnceDelete(messageId: String, storagePath: String) {
+        val existing = (prefs.getStringSet(KEY_PENDING_VIEW_ONCE_DELETES, emptySet()) ?: emptySet()).toMutableSet()
+        existing.add("$messageId|$storagePath")
+        prefs.edit().putStringSet(KEY_PENDING_VIEW_ONCE_DELETES, existing).apply()
+    }
+
+    private suspend fun drainPendingViewOnceDeletes() {
+        val pending = (prefs.getStringSet(KEY_PENDING_VIEW_ONCE_DELETES, emptySet()) ?: emptySet()).toList()
+        if (pending.isEmpty()) return
+        val remaining = HashSet<String>()
+        for (entry in pending) {
+            val sep = entry.indexOf('|')
+            if (sep <= 0) continue
+            val msgId = entry.substring(0, sep)
+            val path = entry.substring(sep + 1)
+            val updated = supabaseService.updateMessageFields(msgId, JSONObject().apply { put("is_viewed", true) })
+            if (!updated) {
+                remaining.add(entry)
+                continue
+            }
+            if (path.isNotBlank()) {
+                val deleted = supabaseService.deleteMessageMedia(path)
+                if (!deleted) remaining.add(entry)
+            }
+        }
+        prefs.edit().putStringSet(KEY_PENDING_VIEW_ONCE_DELETES, remaining).apply()
     }
 
     fun clearAllMessages() {
@@ -2152,7 +2613,8 @@ class MikayalaRepository(private val context: Context) {
         val couple = _coupleSpace.value
         if (!couple.isPaired || couple.id.isBlank()) return false
         return try {
-            val original = context.contentResolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it) } ?: return false
+            val maxSide = if (_userSettings.value.photoUploadQuality != "standard") 2560 else 1600
+            val original = com.example.mikayala.util.ImageDecode.decodeOriented(context, uri, maxSide) ?: return false
             val (bmp, quality) = preparePhotoForUpload(original)
             val out = ByteArrayOutputStream()
             @Suppress("DEPRECATION")
@@ -2696,16 +3158,14 @@ class MikayalaRepository(private val context: Context) {
         antiScreenshotEnabled: Boolean,
         screenBlurOnSwitch: Boolean,
         lastSeenPrivacy: String,
-        readReceiptsEnabled: Boolean,
-        disappearingDays: Int
+        readReceiptsEnabled: Boolean
     ) {
         _userSettings.value = _userSettings.value.copy(
             biometricEnabled = biometricEnabled,
             antiScreenshotEnabled = antiScreenshotEnabled,
             screenBlurOnSwitch = screenBlurOnSwitch,
             lastSeenPrivacy = lastSeenPrivacy,
-            readReceiptsEnabled = readReceiptsEnabled,
-            disappearingMessagesDays = disappearingDays
+            readReceiptsEnabled = readReceiptsEnabled
         )
     }
 
@@ -3823,6 +4283,8 @@ class MikayalaRepository(private val context: Context) {
             }
 
         const val FULL_WINDOW = 500
+        const val MAX_MEDIA_BYTES = 50L * 1024L * 1024L
+        private const val KEY_PENDING_VIEW_ONCE_DELETES = "pending_view_once_deletes_v1"
         private const val KEY_CALL_LOGS = "call_logs_cache_v1"
         private const val KEY_LOVE_ANNIVERSARY = "love_anniversary_ms"
         private const val KEY_LOVE_QUOTE = "love_quote"
@@ -4034,6 +4496,7 @@ class MikayalaRepository(private val context: Context) {
     }
 
     private suspend fun uploadPendingMessages() {
+        drainPendingViewOnceDeletes()
         val (myUserId, _) = resolveCoupleMembers()
         val pendingMsgs = _messages.value.filter {
             (it.status == "pending" || it.status == "failed" || p2pUnsyncedIds.contains(it.id)) &&
@@ -4057,16 +4520,17 @@ class MikayalaRepository(private val context: Context) {
                         ?.takeIf { it.exists() && it.length() > 0 }
                     if (localFile == null) {
                         Log.w("MikayalaRepository", "Média ${pending.id} sans copie locale : non republié (à renvoyer manuellement)")
-                        if (pending.status != "failed") {
+                        if (pending.status != "failed" && pending.status != "delivered" && pending.status != "read") {
                             _messages.update { cur -> cur.map { if (it.id == pending.id) it.copy(status = "failed") else it } }
                             changed = true
                         }
                         continue
                     }
-                    val mime = when (toPost.type) {
-                        "audio" -> "audio/mp4"
-                        "video" -> "video/mp4"
-                        "image" -> if (storagePath.endsWith(".webp")) "image/webp" else "image/jpeg"
+                    val mime = when {
+                        storagePath.endsWith(".webp", true) -> "image/webp"
+                        toPost.type == "audio" -> "audio/mp4"
+                        toPost.type == "video" -> "video/mp4"
+                        toPost.type == "image" -> "image/jpeg"
                         else -> "application/octet-stream"
                     }
                     val uploaded = supabaseService.uploadMessageMedia(toPost.coupleId, storagePath, localFile.readBytes(), mime)

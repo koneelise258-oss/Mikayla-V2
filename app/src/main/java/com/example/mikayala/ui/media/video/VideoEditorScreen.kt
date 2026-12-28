@@ -37,7 +37,7 @@ import java.io.File
 fun VideoEditorScreen(
     videoUri: Uri,
     onDismiss: () -> Unit,
-    onComplete: (exportedFile: File, caption: String) -> Unit
+    onComplete: (exportedFile: File, caption: String, isViewOnce: Boolean) -> Unit
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
@@ -57,10 +57,10 @@ fun VideoEditorScreen(
             videoFile = exportedVideoFile!!,
             initialCaption = state.caption,
             onBackToEditor = { exportedVideoFile = null },
-            onSend = { finalCaption ->
+            onSend = { finalCaption, isViewOnce ->
                 val f = exportedVideoFile!!
                 exportedVideoFile = null
-                onComplete(f, finalCaption)
+                onComplete(f, finalCaption, isViewOnce)
             }
         )
     } else {

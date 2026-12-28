@@ -20,6 +20,7 @@ import androidx.compose.material.icons.automirrored.rounded.CallMissed
 import androidx.compose.material.icons.automirrored.rounded.CallReceived
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -44,11 +45,12 @@ fun CallsScreen(
     repository: MikayalaRepository,
     onStartCall: (isVideo: Boolean) -> Unit
 ) {
-    val callLogs by repository.allCallLogs.collectAsState()
+    val callLogs by repository.allCallLogs.collectAsStateWithLifecycle()
     val dateFormat = remember { SimpleDateFormat("dd MMM, HH:mm", Locale.FRANCE) }
-    val callsSettings by repository.userSettings.collectAsState()
+    val callsSettings by repository.userSettings.collectAsStateWithLifecycle()
     val palette = MikayalaColors
     var activeFilter by remember { mutableStateOf("all") }
+    var pendingRecallVideo by remember { mutableStateOf<Boolean?>(null) }
 
     val filteredLogs = remember(callLogs, activeFilter) {
         when (activeFilter) {
@@ -57,6 +59,37 @@ fun CallsScreen(
             "audio" -> callLogs.filter { !it.isVideo }
             else -> callLogs
         }
+    }
+    val groupedLogs = remember(filteredLogs) {
+        val out = mutableListOf<GroupedCallLog>()
+        filteredLogs.forEach { log ->
+            val key = "${log.isVideo}|${log.isIncoming}|${log.isMissed}|${log.status}"
+            val last = out.lastOrNull()
+            if (last != null && last.groupKey == key) {
+                out[out.lastIndex] = last.copy(count = last.count + 1)
+            } else {
+                out.add(GroupedCallLog(groupKey = key, latest = log, count = 1))
+            }
+        }
+        out
+    }
+
+    pendingRecallVideo?.let { isVideo ->
+        AlertDialog(
+            onDismissRequest = { pendingRecallVideo = null },
+            containerColor = palette.modal,
+            title = { Text("Rappeler ?", color = palette.textPrimary) },
+            text = { Text(if (isVideo) "Lancer un appel vidéo ?" else "Lancer un appel audio ?", color = palette.textSecondary) },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingRecallVideo = null
+                    onStartCall(isVideo)
+                }) { Text("Appeler", color = palette.accent, fontWeight = FontWeight.SemiBold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingRecallVideo = null }) { Text("Annuler", color = palette.textSecondary) }
+            }
+        )
     }
 
     Column(
@@ -116,7 +149,7 @@ fun CallsScreen(
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = "Audio & FaceTime chiffrés",
+                            text = "Appels audio et vidéo chiffrés",
                             fontSize = 12.sp,
                             color = palette.secondary
                         )
@@ -280,11 +313,12 @@ fun CallsScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 contentPadding = PaddingValues(vertical = 8.dp)
             ) {
-                items(filteredLogs, key = { it.id }) { log ->
+                items(groupedLogs, key = { it.latest.id }) { grouped ->
                     CallLogItem(
-                        log = log,
-                        timeFormatted = friendlyCallTime(log.timestamp, dateFormat),
-                        onCallBack = { isVideo -> onStartCall(isVideo) }
+                        log = grouped.latest,
+                        count = grouped.count,
+                        timeFormatted = friendlyCallTime(grouped.latest.timestamp, dateFormat),
+                        onCallBack = { isVideo -> pendingRecallVideo = isVideo }
                     )
                 }
             }
@@ -292,9 +326,16 @@ fun CallsScreen(
     }
 }
 
+private data class GroupedCallLog(
+    val groupKey: String,
+    val latest: CallLogEntity,
+    val count: Int
+)
+
 @Composable
 private fun CallLogItem(
     log: CallLogEntity,
+    count: Int = 1,
     timeFormatted: String,
     onCallBack: (isVideo: Boolean) -> Unit
 ) {
@@ -349,16 +390,17 @@ private fun CallLogItem(
                 Spacer(modifier = Modifier.width(12.dp))
 
                 Column {
+                    val countSuffix = if (count > 1) " ($count)" else ""
                     Text(
-                        text = if (log.isVideo) "Appel vidéo" else "Appel vocal",
+                        text = (if (log.isVideo) "Appel vidéo" else "Appel vocal") + countSuffix,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = TextPrimary
+                        color = if (log.isMissed) palette.danger else palette.textPrimary
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
                         text = when {
-                            log.isMissed -> "Appel manqué • $timeFormatted"
+                            log.isMissed -> "Appel manqué$countSuffix • $timeFormatted"
                             log.status == "declined" -> (if (log.isIncoming) "Refusé • " else "Refusé par votre partenaire • ") + timeFormatted
                             log.status == "no_answer" || log.status == "cancelled" -> "Sans réponse • $timeFormatted"
                             log.status == "failed" -> "Connexion impossible • $timeFormatted"
@@ -369,7 +411,7 @@ private fun CallLogItem(
                             else -> (if (log.isIncoming) "Appel reçu • " else "Appel émis • ") + timeFormatted
                         },
                         fontSize = 12.sp,
-                        color = if (log.isMissed) palette.danger else TextSecondary
+                        color = if (log.isMissed) palette.danger else palette.textSecondary
                     )
                 }
             }

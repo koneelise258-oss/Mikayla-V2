@@ -34,6 +34,7 @@ import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -73,39 +74,18 @@ fun MainDashboardScreen(
     var showNavDrawerSheet by remember { mutableStateOf(false) }
     // Recherche / favoris dans la conversation (menu ⋮)
     var chatSearchMode by remember { mutableStateOf<String?>(null) }
-    // Badge « non lus » de l'onglet Discussions : messages du partenaire pas encore lus
-    val dashboardMessages by repository.allMessages.collectAsState()
-    val chatSeenUpTo by repository.chatSeenUpTo.collectAsState()
-    val unreadCount = remember(dashboardMessages, chatSeenUpTo) {
-        repository.countUnreadFromPartner(dashboardMessages, chatSeenUpTo)
-    }
+    // Badge « non lus » de l'onglet Discussions (flux léger, pas toute la liste)
+    val unreadCount by repository.unreadMessagesCount.collectAsStateWithLifecycle(initialValue = 0)
     var showPartnerProfileSheet by remember { mutableStateOf(false) }
+    var pendingJumpMessageId by remember { mutableStateOf<String?>(null) }
     var showOfflineP2PPage by remember { mutableStateOf(false) }
     var activeCallState by remember { mutableStateOf<Pair<Boolean, Boolean>?>(null) } // (isActive, isVideo)
     var callIsIncoming by remember { mutableStateOf(false) }
     // Décroché depuis la notification : l'appel démarre sans second appui
     var callAutoAccept by remember { mutableStateOf(false) }
     val callScope = rememberCoroutineScope()
-    // Fond de conversation : accessible directement depuis le menu ⋮ de la discussion
-    var showWallpaperAdjust by remember { mutableStateOf(false) }
-    val chatWallpaperLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null) {
-            val saved = try {
-                val dest = java.io.File(context.filesDir, "chat_wallpaper.jpg")
-                context.contentResolver.openInputStream(uri)?.use { input -> dest.outputStream().use { out -> input.copyTo(out) } }
-                android.net.Uri.fromFile(dest).toString() + "?v=" + System.currentTimeMillis()
-            } catch (e: Exception) { null }
-            if (saved != null) {
-                repository.updateWallpaper("custom_image", saved)
-                // Réglage du flou / de l'assombrissement juste après le choix
-                showWallpaperAdjust = true
-            } else {
-                Toast.makeText(context, "Impossible de lire cette photo", Toast.LENGTH_LONG).show()
-            }
-        }
-    }
+    // Écran plein écran Fond d'écran : accessible directement depuis le menu ⋮ de la discussion
+    var showWallpaperScreen by remember { mutableStateOf(false) }
     // Appel sortant : prévient réellement le partenaire (sonnerie) avant d'afficher l'écran d'appel.
     // Avant, les boutons de l'en-tête affichaient l'écran sans rien envoyer.
     val startOutgoingCall: (Boolean) -> Unit = { isVideo ->
@@ -115,8 +95,10 @@ fun MainDashboardScreen(
         callScope.launch { repository.initiateSupabaseCall(isVideo) }
     }
 
-    BackHandler(enabled = showNavDrawerSheet || showPartnerProfileSheet || showOfflineP2PPage || selectedTab != 0) {
-        if (showNavDrawerSheet) {
+    BackHandler(enabled = showNavDrawerSheet || showPartnerProfileSheet || showOfflineP2PPage || showWallpaperScreen || selectedTab != 0) {
+        if (showWallpaperScreen) {
+            showWallpaperScreen = false
+        } else if (showNavDrawerSheet) {
             showNavDrawerSheet = false
         } else if (showPartnerProfileSheet) {
             showPartnerProfileSheet = false
@@ -188,11 +170,11 @@ fun MainDashboardScreen(
         onClearIntentExtras()
     }
 
-    val coupleSpace by repository.activeCoupleSpace.collectAsState()
-    val userSettings by repository.userSettings.collectAsState()
-    val isPartnerOnline by repository.isPartnerOnline.collectAsState()
-    val isPartnerTyping by repository.isPartnerTyping.collectAsState()
-    val isPartnerRecording by repository.isPartnerRecordingAudio.collectAsState()
+    val coupleSpace by repository.activeCoupleSpace.collectAsStateWithLifecycle()
+    val userSettings by repository.userSettings.collectAsStateWithLifecycle()
+    val isPartnerOnline by repository.isPartnerOnline.collectAsStateWithLifecycle()
+    val isPartnerTyping by repository.isPartnerTyping.collectAsStateWithLifecycle()
+    val isPartnerRecording by repository.isPartnerRecordingAudio.collectAsStateWithLifecycle()
 
 
     // Background Realtime Sync for Supabase (Messages, Shared Vault, Call Signals)
@@ -202,16 +184,16 @@ fun MainDashboardScreen(
             // Ici, uniquement la détection d'appel entrant.
             repository.requestFullSync()
             while (true) {
-                try {
-                    val incomingCall = repository.checkForIncomingCall()
-                    if (incomingCall != null && activeCallState == null) {
-                        callIsIncoming = true
-                        callAutoAccept = false
-                        activeCallState = incomingCall
-                    }
-                    // Si l'appelant raccroche avant qu'on décroche, l'écran d'appel se ferme tout seul
-                    // (il surveille l'état de l'appel).
-                } catch (_: Exception) {}
+                if (com.example.mikayala.util.AppForeground.isResumed) {
+                    try {
+                        val incomingCall = repository.checkForIncomingCall()
+                        if (incomingCall != null && activeCallState == null) {
+                            callIsIncoming = true
+                            callAutoAccept = false
+                            activeCallState = incomingCall
+                        }
+                    } catch (_: Exception) {}
+                }
                 kotlinx.coroutines.delay(3000)
             }
         }
@@ -220,7 +202,11 @@ fun MainDashboardScreen(
     if (showOfflineP2PPage) {
         OfflineP2PLinkScreen(
             repository = repository,
-            onBack = { showOfflineP2PPage = false }
+            onBack = { showOfflineP2PPage = false },
+            onOpenChat = {
+                showOfflineP2PPage = false
+                selectedTab = 0
+            }
         )
         return
     }
@@ -268,13 +254,23 @@ fun MainDashboardScreen(
                                     isOnline -> c.secondary
                                     else -> c.textMuted
                                 }
+                                val ringModifier = if (isOnline) {
+                                    Modifier.border(
+                                        width = 2.dp,
+                                        brush = androidx.compose.ui.graphics.Brush.linearGradient(listOf(c.accent, c.secondary)),
+                                        shape = CircleShape
+                                    )
+                                } else {
+                                    Modifier.border(1.dp, c.borderStrong, CircleShape)
+                                }
                                 Box(modifier = Modifier.size(40.dp)) {
                                     Box(
                                         modifier = Modifier
                                             .fillMaxSize()
                                             .clip(CircleShape)
                                             .background(c.accentSoft)
-                                            .border(1.dp, c.borderStrong, CircleShape),
+                                            .then(ringModifier)
+                                            .padding(if (isOnline) 2.dp else 0.dp),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         com.example.mikayala.ui.components.ProfileAvatar(
@@ -283,16 +279,20 @@ fun MainDashboardScreen(
                                             tint = c.accent,
                                             iconSize = 20.dp,
                                             fallbackIcon = AppleSvgIcons.Person,
-                                            modifier = Modifier.fillMaxSize()
+                                            modifier = Modifier.fillMaxSize().clip(CircleShape)
                                         )
                                     }
-                                    val liveDotPulse = rememberInfiniteTransition(label = "header_dot_pulse")
-                                    val dotScale by liveDotPulse.animateFloat(
-                                        initialValue = 1f,
-                                        targetValue = if (isOnline || isPartnerTyping || isPartnerRecording) 1.24f else 1f,
-                                        animationSpec = infiniteRepeatable(tween(900, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-                                        label = "header_dot_scale"
-                                    )
+                                    val dotActive = isOnline || isPartnerTyping || isPartnerRecording
+                                    val dotScale = if (dotActive) {
+                                        val liveDotPulse = rememberInfiniteTransition(label = "header_dot_pulse")
+                                        val s by liveDotPulse.animateFloat(
+                                            initialValue = 1f,
+                                            targetValue = 1.24f,
+                                            animationSpec = infiniteRepeatable(tween(900, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+                                            label = "header_dot_scale"
+                                        )
+                                        s
+                                    } else 1f
                                     Box(
                                         modifier = Modifier
                                             .size(11.dp)
@@ -494,21 +494,9 @@ fun MainDashboardScreen(
                                                 leadingIcon = { Icon(Icons.Rounded.Wallpaper, contentDescription = null, tint = c.accent, modifier = Modifier.size(18.dp)) },
                                                 onClick = {
                                                     menuOpen = false
-                                                    if (userSettings.chatTheme == "custom_image" && userSettings.customWallpaperUri.isNotBlank()) {
-                                                        showWallpaperAdjust = true
-                                                    } else {
-                                                        chatWallpaperLauncher.launch(
-                                                            androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                                        )
-                                                    }
+                                                    showWallpaperScreen = true
                                                 }
                                             )
-                                            if (userSettings.chatTheme == "custom_image") {
-                                                DropdownMenuItem(
-                                                    text = { Text("Fond d'écran par défaut", color = c.textPrimary) },
-                                                    onClick = { menuOpen = false; repository.updateWallpaper("twilight", "") }
-                                                )
-                                            }
                                             DropdownMenuItem(
                                                 text = { Text(if (showNavBarInChat) "Plein écran" else "Afficher les onglets", color = c.textPrimary) },
                                                 leadingIcon = { Icon(if (showNavBarInChat) Icons.Rounded.Fullscreen else Icons.Rounded.FullscreenExit, contentDescription = null, tint = c.textSecondary, modifier = Modifier.size(18.dp)) },
@@ -605,7 +593,9 @@ fun MainDashboardScreen(
                                 repository = repository,
                                 onStartCall = { isVideo -> startOutgoingCall(isVideo) },
                                 searchMode = chatSearchMode,
-                                onCloseSearch = { chatSearchMode = null }
+                                onCloseSearch = { chatSearchMode = null },
+                                pendingJumpMessageId = pendingJumpMessageId,
+                                onJumpHandled = { pendingJumpMessageId = null }
                             )
                             1 -> CallsScreen(
                                 repository = repository,
@@ -613,7 +603,11 @@ fun MainDashboardScreen(
                             )
                             2 -> CoupleSpaceScreen(repository = repository)
                             3 -> VaultScreen(repository = repository)
-                            4 -> SettingsScreen(repository = repository)
+                            4 -> SettingsScreen(
+                                repository = repository,
+                                onOpenWallpaper = { showWallpaperScreen = true },
+                                onOpenOfflineLink = { showOfflineP2PPage = true }
+                            )
                         }
                     }
                 }
@@ -845,33 +839,28 @@ fun MainDashboardScreen(
                 repository = repository,
                 onDismiss = { showPartnerProfileSheet = false },
                 onStartCall = { isVideo -> startOutgoingCall(isVideo) },
-                onOpenSearch = { selectedTab = 0; chatSearchMode = "search" }
+                onOpenSearch = { selectedTab = 0; chatSearchMode = "search" },
+                onJumpToMessage = { msgId ->
+                    showPartnerProfileSheet = false
+                    selectedTab = 0
+                    pendingJumpMessageId = msgId
+                }
             )
         }
 
-        if (showWallpaperAdjust && userSettings.customWallpaperUri.isNotBlank()) {
-            com.example.mikayala.ui.components.ChatWallpaperAdjustDialog(
-                uri = userSettings.customWallpaperUri,
-                initialBlur = userSettings.wallpaperBlur,
-                initialDim = userSettings.wallpaperDim,
-                initialOpacity = userSettings.wallpaperOpacity,
-                onChangePhoto = {
-                    showWallpaperAdjust = false
-                    chatWallpaperLauncher.launch(
-                        androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                    )
-                },
-                onRemove = {
-                    showWallpaperAdjust = false
-                    repository.updateWallpaper("twilight", "")
-                },
-                onSave = { blur, dim, opacity ->
-                    repository.updateUiSettings { it.copy(wallpaperBlur = blur, wallpaperDim = dim, wallpaperOpacity = opacity) }
-                    showWallpaperAdjust = false
-                    Toast.makeText(context, "Fond de conversation enregistré", Toast.LENGTH_SHORT).show()
-                },
-                onDismiss = { showWallpaperAdjust = false }
-            )
+        if (showWallpaperScreen) {
+            androidx.compose.ui.window.Dialog(
+                onDismissRequest = { showWallpaperScreen = false },
+                properties = androidx.compose.ui.window.DialogProperties(
+                    usePlatformDefaultWidth = false,
+                    decorFitsSystemWindows = false
+                )
+            ) {
+                WallpaperScreen(
+                    repository = repository,
+                    onClose = { showWallpaperScreen = false }
+                )
+            }
         }
 
         // Petites animations violet/vert (cœurs, papillons, étoiles) : couche qui ne capte aucun toucher

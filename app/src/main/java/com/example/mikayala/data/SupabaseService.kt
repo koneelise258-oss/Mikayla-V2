@@ -906,6 +906,9 @@ class SupabaseService(
         }
     }
 
+    fun isMessagesRealtimeConnected(): Boolean =
+        activeRealtimeChannel?.status?.value == RealtimeChannel.Status.SUBSCRIBED
+
     fun subscribeToMessagesRealtime(
         coupleId: String,
         myUserId: String,

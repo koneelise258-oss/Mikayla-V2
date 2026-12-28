@@ -152,8 +152,9 @@ class VoiceNoteManager(private val context: Context) {
                 setAudioSource(MediaRecorder.AudioSource.MIC)
                 setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
                 setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-                setAudioEncodingBitRate(128000)
-                setAudioSamplingRate(44100)
+                setAudioChannels(1)
+                setAudioEncodingBitRate(64_000)
+                setAudioSamplingRate(44_100)
                 setOutputFile(tempFile.absolutePath)
 
                 setOnErrorListener { _, what, extra ->

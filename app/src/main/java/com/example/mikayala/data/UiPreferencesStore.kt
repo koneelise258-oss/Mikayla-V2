@@ -42,11 +42,11 @@ object UiPreferencesStore {
             antiScreenshotEnabled = antiScreenshot,
             lastSeenPrivacy = prefs.getString(P + "last_seen", base.lastSeenPrivacy) ?: base.lastSeenPrivacy,
             readReceiptsEnabled = prefs.getBoolean(P + "read_receipts", base.readReceiptsEnabled),
-            disappearingMessagesDays = prefs.getInt(P + "disappearing_days", base.disappearingMessagesDays),
             enterIsSend = prefs.getBoolean(P + "enter_is_send", base.enterIsSend),
             mediaVisibilityInGallery = prefs.getBoolean(P + "media_in_gallery", base.mediaVisibilityInGallery),
             autoDownloadMedia = prefs.getString(P + "auto_download", base.autoDownloadMedia) ?: base.autoDownloadMedia,
             photoUploadQuality = prefs.getString(P + "photo_quality", base.photoUploadQuality) ?: base.photoUploadQuality,
+            voicePlaybackSpeed = prefs.getFloat(P + "voice_speed", base.voicePlaybackSpeed).let { if (it in listOf(1f, 1.5f, 2f)) it else 1f },
             chatTheme = prefs.getString(P + "chat_theme", base.chatTheme) ?: base.chatTheme,
             customWallpaperUri = prefs.getString(P + "wallpaper_uri", base.customWallpaperUri) ?: base.customWallpaperUri,
             wallpaperOpacity = prefs.getFloat(P + "wallpaper_opacity", base.wallpaperOpacity),
@@ -78,11 +78,11 @@ object UiPreferencesStore {
             .putBoolean(P + "anti_screenshot", s.antiScreenshotEnabled)
             .putString(P + "last_seen", s.lastSeenPrivacy)
             .putBoolean(P + "read_receipts", s.readReceiptsEnabled)
-            .putInt(P + "disappearing_days", s.disappearingMessagesDays)
             .putBoolean(P + "enter_is_send", s.enterIsSend)
             .putBoolean(P + "media_in_gallery", s.mediaVisibilityInGallery)
             .putString(P + "auto_download", s.autoDownloadMedia)
             .putString(P + "photo_quality", s.photoUploadQuality)
+            .putFloat(P + "voice_speed", s.voicePlaybackSpeed)
             .putString(P + "chat_theme", s.chatTheme)
             .putString(P + "wallpaper_uri", s.customWallpaperUri)
             .putFloat(P + "wallpaper_opacity", s.wallpaperOpacity)

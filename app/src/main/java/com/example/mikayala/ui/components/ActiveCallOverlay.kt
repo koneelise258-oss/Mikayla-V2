@@ -217,6 +217,38 @@ fun ActiveCallOverlay(
     val cameraOn = currentCall?.cameraOn?.collectAsState()?.value ?: isVideo
     val frontCamera = currentCall?.frontCamera?.collectAsState()?.value ?: true
 
+    // Met en pause toute note vocale en cours dès le début d'un appel
+    LaunchedEffect(Unit) {
+        com.example.mikayala.util.VoicePlayer.pause()
+    }
+
+    // Éteint l'écran quand le téléphone est contre l'oreille pendant un appel vocal
+    val proximityWakeLock = remember {
+        try {
+            val pm = context.getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager
+            if (pm.isWakeLockLevelSupported(android.os.PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK))
+                pm.newWakeLock(android.os.PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK, "mikayla:appel_oreille")
+                    .apply { setReferenceCounted(false) }
+            else null
+        } catch (_: Exception) { null }
+    }
+    val useProximity = !isVideo && accepted && !speakerOn && !minimized && call != null &&
+        state != WebRtcCall.State.ENDED && state != WebRtcCall.State.FAILED
+    LaunchedEffect(useProximity) {
+        try {
+            if (useProximity) {
+                if (proximityWakeLock?.isHeld == false) proximityWakeLock.acquire(3 * 60 * 60 * 1000L)
+            } else if (proximityWakeLock?.isHeld == true) {
+                proximityWakeLock.release()
+            }
+        } catch (_: Exception) {}
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            try { if (proximityWakeLock?.isHeld == true) proximityWakeLock.release() } catch (_: Exception) {}
+        }
+    }
+
     var seconds by remember { mutableIntStateOf(0) }
     LaunchedEffect(state) {
         if (state == WebRtcCall.State.CONNECTED) {
