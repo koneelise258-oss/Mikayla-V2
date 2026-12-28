@@ -1,10 +1,13 @@
 package com.example.mikayala.ui.screens
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
@@ -17,12 +20,14 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.mikayala.data.repository.MikayalaRepository
 import com.example.mikayala.theme.*
+import com.example.mikayala.ui.components.AppleMotion
 import com.example.mikayala.ui.icons.AppleSvgIcons
 import com.example.mikayala.ui.screens.couple.CoupleCalendarView
 import com.example.mikayala.ui.screens.couple.CoupleGamesView
@@ -89,14 +94,29 @@ fun CoupleSpaceScreen(
             ) {
                 hubs.forEachIndexed { index, (title, icon) ->
                     val isSelected = selectedSubSection == index
+                    val pillColor by animateColorAsState(
+                        targetValue = if (isSelected) palette.surfaceElevated else Color.Transparent,
+                        animationSpec = tween(180),
+                        label = "hub_pill_bg_$index"
+                    )
+                    val pillScale by animateFloatAsState(
+                        targetValue = if (isSelected) 1f else 0.96f,
+                        animationSpec = AppleMotion.bouncySpring(),
+                        label = "hub_pill_scale_$index"
+                    )
                     Surface(
                         onClick = { selectedSubSection = index },
-                        shape = RoundedCornerShape(11.dp),
-                        color = if (isSelected) palette.surfaceElevated else Color.Transparent,
+                        shape = RoundedCornerShape(12.dp),
+                        color = pillColor,
                         border = if (isSelected) BorderStroke(0.5.dp, palette.borderStrong) else null,
+                        shadowElevation = if (isSelected) 2.dp else 0.dp,
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 38.dp)
+                            .graphicsLayer {
+                                scaleX = pillScale
+                                scaleY = pillScale
+                            }
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -130,10 +150,11 @@ fun CoupleSpaceScreen(
             targetState = selectedSubSection,
             transitionSpec = {
                 val forward = targetState > initialState
-                (slideInHorizontally(tween(190, easing = FastOutSlowInEasing)) { w -> if (forward) w / 8 else -w / 8 } +
+                (slideInHorizontally(AppleMotion.snappySpring()) { w -> if (forward) w / 8 else -w / 8 } +
+                    scaleIn(AppleMotion.snappySpring(), initialScale = 0.985f) +
                     fadeIn(tween(180))) togetherWith
                     (slideOutHorizontally(tween(160, easing = FastOutSlowInEasing)) { w -> if (forward) -w / 10 else w / 10 } +
-                        fadeOut(tween(140)))
+                        fadeOut(tween(130)))
             },
             label = "CoupleSpaceAnimatedContent"
         ) { section ->

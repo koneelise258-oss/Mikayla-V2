@@ -12,7 +12,6 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.example.mikayala.data.SupabaseService
-import com.example.mikayala.data.firebase.FirebaseService
 import java.util.concurrent.TimeUnit
 
 /**
@@ -27,23 +26,16 @@ class DeliveryAckWorker(appContext: Context, params: WorkerParameters) : Corouti
     companion object {
         private const val KEY_COUPLE = "coupleId"
         private const val KEY_MESSAGE = "messageId"
-        private const val KEY_FIREBASE = "useFirebase"
         private const val MAX_ATTEMPTS = 8
 
         /** Envoie l'accusé ; true si le serveur l'a accepté. */
-        suspend fun markDelivered(context: Context, coupleId: String, messageId: String?, useFirebase: Boolean): Boolean {
-            return if (useFirebase) {
-                if (messageId.isNullOrBlank()) return true // rien de précis à confirmer
-                FirebaseService.getInstance(context.applicationContext)
-                    .markMessagesDeliveredIds(coupleId, listOf(messageId))
-            } else {
-                val svc = SupabaseService.getInstance()
-                if (messageId.isNullOrBlank()) svc.markMessagesDelivered(coupleId)
-                else svc.markMessagesDeliveredIds(coupleId, listOf(messageId))
-            }
+        suspend fun markDelivered(context: Context, coupleId: String, messageId: String?): Boolean {
+            val svc = SupabaseService.getInstance()
+            return if (messageId.isNullOrBlank()) svc.markMessagesDelivered(coupleId)
+            else svc.markMessagesDeliveredIds(coupleId, listOf(messageId))
         }
 
-        fun enqueue(context: Context, coupleId: String, messageId: String?, useFirebase: Boolean) {
+        fun enqueue(context: Context, coupleId: String, messageId: String?) {
             try {
                 val request = OneTimeWorkRequestBuilder<DeliveryAckWorker>()
                     .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
@@ -51,8 +43,7 @@ class DeliveryAckWorker(appContext: Context, params: WorkerParameters) : Corouti
                     .setInputData(
                         workDataOf(
                             KEY_COUPLE to coupleId,
-                            KEY_MESSAGE to (messageId ?: ""),
-                            KEY_FIREBASE to useFirebase
+                            KEY_MESSAGE to (messageId ?: "")
                         )
                     )
                     .build()
@@ -70,15 +61,13 @@ class DeliveryAckWorker(appContext: Context, params: WorkerParameters) : Corouti
         val coupleId = inputData.getString(KEY_COUPLE).orEmpty()
         if (coupleId.isBlank()) return Result.success()
         val messageId = inputData.getString(KEY_MESSAGE)?.takeIf { it.isNotBlank() }
-        val useFirebase = inputData.getBoolean(KEY_FIREBASE, false)
 
         val sessionReady = try {
-            if (useFirebase) FirebaseService.getInstance(applicationContext).awaitSessionReady(10_000L)
-            else SupabaseService.getInstance().awaitSessionReady(15_000L)
+            SupabaseService.getInstance().awaitSessionReady(15_000L)
         } catch (_: Exception) { false }
 
         val ok = sessionReady && try {
-            markDelivered(applicationContext, coupleId, messageId, useFirebase)
+            markDelivered(applicationContext, coupleId, messageId)
         } catch (e: Exception) {
             Log.w("FCM_MSG", "Accusé de réception (nouvel essai) échoué: ${e.message}")
             false

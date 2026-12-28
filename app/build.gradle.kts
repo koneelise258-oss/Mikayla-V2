@@ -12,10 +12,10 @@ android {
         applicationId = "com.mikayla.app"
         minSdk = 23
         targetSdk = 36
-        // Base 2000 : garantit une version supérieure aux anciens builds (100+N) que ce soit
+        // Base 2001 : garantit une version supérieure aux anciens builds (100+N / 2000) que ce soit
         // depuis GitHub Actions (GITHUB_RUN_NUMBER) ou un export direct, pour installer PAR-DESSUS.
         val runNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0
-        versionCode = 2000 + runNumber
+        versionCode = 2001 + runNumber
         versionName = "1.3.$runNumber"
 
         val supabaseUrl = System.getenv("SUPABASE_URL") ?: "https://xyzcompany.supabase.co"
@@ -118,15 +118,9 @@ dependencies {
   androidTestImplementation(libs.androidx.test.runner)
   androidTestImplementation(libs.androidx.test.espresso.core)
 
-  // Firebase (FCM + Firestore + Auth + Storage + Google Sign-In via Credential Manager)
+  // Firebase (FCM uniquement pour les notifications push)
   implementation(platform(libs.firebase.bom))
   implementation(libs.firebase.messaging)
-  implementation(libs.firebase.firestore)
-  implementation(libs.firebase.auth)
-  implementation(libs.firebase.storage)
-  implementation(libs.androidx.credentials)
-  implementation(libs.androidx.credentials.play.services)
-  implementation(libs.googleid)
 
   // Supabase
   implementation(platform(libs.supabase.bom))

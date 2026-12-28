@@ -57,7 +57,6 @@ object UiPreferencesStore {
             fontSizeScale = prefs.getString(P + "font_size", base.fontSizeScale) ?: base.fontSizeScale,
             proximityP2PEnabled = prefs.getBoolean(P + "p2p_enabled", base.proximityP2PEnabled),
             autoSendOfflineQueue = prefs.getBoolean(P + "auto_send_queue", base.autoSendOfflineQueue),
-            backendProvider = "supabase", // forcé : l'ancien mode Firebase est abandonné
             accentTheme = prefs.getString(P + "accent_theme", base.accentTheme) ?: base.accentTheme,
             bubbleCornerRadiusDp = prefs.getInt(P + "bubble_radius_dp", base.bubbleCornerRadiusDp).coerceIn(10, 26),
             showBubbleTails = prefs.getBoolean(P + "show_bubble_tails", base.showBubbleTails),
@@ -94,7 +93,6 @@ object UiPreferencesStore {
             .putString(P + "font_size", s.fontSizeScale)
             .putBoolean(P + "p2p_enabled", s.proximityP2PEnabled)
             .putBoolean(P + "auto_send_queue", s.autoSendOfflineQueue)
-            .putString(P + "backend_provider", s.backendProvider)
             .putString(P + "accent_theme", s.accentTheme)
             .putInt(P + "bubble_radius_dp", s.bubbleCornerRadiusDp)
             .putBoolean(P + "show_bubble_tails", s.showBubbleTails)

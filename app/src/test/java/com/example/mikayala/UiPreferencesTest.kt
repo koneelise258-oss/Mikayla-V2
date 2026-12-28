@@ -2,16 +2,6 @@ package com.example.mikayala
 
 import android.content.SharedPreferences
 import com.example.mikayala.data.UiPreferencesStore
-import com.example.mikayala.data.firebase.FirebaseCallSignal
-import com.example.mikayala.data.firebase.FirebaseCoupleEvent
-import com.example.mikayala.data.firebase.FirebaseCoupleSpace
-import com.example.mikayala.data.firebase.FirebaseMessage
-import com.example.mikayala.data.firebase.FirebasePairingCode
-import com.example.mikayala.data.firebase.FirebasePushRequest
-import com.example.mikayala.data.firebase.FirebaseService
-import com.example.mikayala.data.firebase.FirebaseSharedGameItem
-import com.example.mikayala.data.firebase.FirebaseUserProfile
-import com.example.mikayala.data.firebase.FirebaseVaultItem
 import com.example.mikayala.data.model.UserSettingsEntity
 import com.example.mikayala.theme.EmeraldVioletDark
 import com.example.mikayala.theme.SoftChatStyles
@@ -24,7 +14,7 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-class UiPreferencesAndFirebaseModelsTest {
+class UiPreferencesTest {
 
     private class InMemorySharedPreferences : SharedPreferences {
         private val data = mutableMapOf<String, Any?>()
@@ -76,7 +66,6 @@ class UiPreferencesAndFirebaseModelsTest {
             bubbleStyle = "emerald_luxury",
             wallpaperOpacity = 0.72f,
             wallpaperBlur = 8f,
-            backendProvider = "firebase",
             accentTheme = "emerald_violet",
             bubbleCornerRadiusDp = 22,
             showBubbleTails = false,
@@ -96,7 +85,6 @@ class UiPreferencesAndFirebaseModelsTest {
         assertEquals("emerald_luxury", loaded.bubbleStyle)
         assertEquals(0.72f, loaded.wallpaperOpacity, 0.001f)
         assertEquals(8f, loaded.wallpaperBlur, 0.001f)
-        assertEquals("supabase", loaded.backendProvider)
         assertEquals("emerald_violet", loaded.accentTheme)
         assertEquals(22, loaded.bubbleCornerRadiusDp)
         assertFalse(loaded.showBubbleTails)
@@ -130,115 +118,6 @@ class UiPreferencesAndFirebaseModelsTest {
             assertNotEquals(senderLight.background, senderLight.text)
             assertNotEquals(senderDark.background, senderDark.text)
         }
-    }
-
-    @Test
-    fun firebaseModelsOmitIdAndBlankNullableFieldsOnCreate() {
-        val profileMap = FirebaseUserProfile(id = "doc-1", uid = "u1", displayName = " ").toCreateMap()
-        assertFalse(profileMap.containsKey("id"))
-        assertEquals("Moi", profileMap["displayName"])
-
-        val codeMap = FirebasePairingCode(id = "CODE1234", code = "CODE1234", coupleId = "c1", creatorUid = "u1").toCreateMap()
-        assertFalse(codeMap.containsKey("id"))
-        assertEquals("waiting", codeMap["status"])
-
-        val coupleMap = FirebaseCoupleSpace(id = "c1", pairingCode = "CODE1234", partner1Id = "u1").toCreateMap()
-        assertFalse(coupleMap.containsKey("id"))
-        assertEquals(listOf("u1"), coupleMap["memberUids"])
-
-        val msgMap = FirebaseMessage(
-            id = "m1",
-            coupleId = "c1",
-            senderId = "u1",
-            receiverId = "",
-            memberUids = listOf("u1"),
-            content = "Coucou",
-            type = "text",
-            status = "invalid_status"
-        ).toCreateMap()
-        assertFalse(msgMap.containsKey("id"))
-        assertFalse(msgMap.containsKey("receiverId"))
-        assertFalse(msgMap.containsKey("mediaUrl"))
-        assertEquals("sent", msgMap["status"])
-
-        val vaultMap = FirebaseVaultItem(
-            id = "v1",
-            coupleId = "c1",
-            memberUids = listOf("u1"),
-            addedBy = "u1",
-            title = "",
-            type = "unknown",
-            category = "invalid"
-        ).toCreateMap()
-        assertFalse(vaultMap.containsKey("id"))
-        assertEquals("Souvenir", vaultMap["title"])
-        assertEquals("note", vaultMap["type"])
-        assertEquals("intime", vaultMap["category"])
-
-        val eventMap = FirebaseCoupleEvent(id = "e1", coupleId = "c1", memberUids = listOf("u1"), createdBy = "u1").toCreateMap()
-        assertFalse(eventMap.containsKey("id"))
-        assertEquals("Rendez-vous", eventMap["title"])
-
-        val gameMap = FirebaseSharedGameItem(id = "g1", coupleId = "c1", memberUids = listOf("u1"), createdBy = "u1").toCreateMap()
-        assertFalse(gameMap.containsKey("id"))
-
-        val callMap = FirebaseCallSignal(id = "s1", coupleId = "c1", memberUids = listOf("u1"), callerUid = "u1", status = "weird").toCreateMap()
-        assertFalse(callMap.containsKey("id"))
-        assertEquals("ringing", callMap["status"])
-    }
-
-    @Test
-    fun defaultBackendProviderIsSupabaseOnly() {
-        val prefs = InMemorySharedPreferences()
-        val defaults = UserSettingsEntity()
-        assertEquals("supabase", defaults.backendProvider)
-        val loaded = UiPreferencesStore.load(prefs, defaults)
-        assertEquals("supabase", loaded.backendProvider)
-    }
-
-    @Test
-    fun firebasePushRequestSanitizesCycleAndCoupleTypingFieldsExist() {
-        val coupleMap = FirebaseCoupleSpace(id = "c1", pairingCode = "CODE1234", partner1Id = "u1").toCreateMap()
-        assertEquals(0L, coupleMap["partner1TypingAtMs"])
-        assertEquals(0L, coupleMap["partner2TypingAtMs"])
-        assertEquals(0L, coupleMap["partner1RecordingAtMs"])
-        assertEquals(0L, coupleMap["partner2RecordingAtMs"])
-
-        val cyclePush = FirebasePushRequest(
-            id = "p1",
-            coupleId = "c1",
-            memberUids = listOf("u1", "u2"),
-            senderId = "u1",
-            recipientId = "u2",
-            type = "cycle",
-            body = "Phase confidentielle",
-            dataJson = "{\"phase\":\"sensitive\"}"
-        ).toCreateMap()
-        assertFalse(cyclePush.containsKey("id"))
-        assertEquals("cycle", cyclePush["type"])
-        assertEquals("Vous avez une nouvelle notification", cyclePush["body"])
-        assertEquals("{}", cyclePush["dataJson"])
-
-        val badTypePush = FirebasePushRequest(
-            id = "p2",
-            coupleId = "c1",
-            memberUids = listOf("u1", "u2"),
-            senderId = "u1",
-            recipientId = "u2",
-            type = "hacked_type",
-            body = "Coucou"
-        ).toCreateMap()
-        assertEquals("chat_message", badTypePush["type"])
-        assertEquals("Coucou", badTypePush["body"])
-
-        assertEquals(
-            "messages-media/c1/photos/m1.webp",
-            FirebaseService.normalizeMessageStoragePath("msgmedia:/c1/photos/m1.webp")
-        )
-        assertEquals(
-            "messages-media/c1/photos/m1.webp",
-            FirebaseService.normalizeMessageStoragePath("messages-media/c1/photos/m1.webp")
-        )
     }
 
     @Test

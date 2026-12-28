@@ -1,8 +1,5 @@
 package com.example.mikayala.ui.screens
 
-import android.app.Activity
-import android.content.Context
-import android.content.ContextWrapper
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -36,12 +33,6 @@ import com.example.mikayala.theme.*
 import com.example.mikayala.ui.icons.AppleSvgIcons
 import kotlinx.coroutines.launch
 
-private tailrec fun Context.findActivity(): Activity? = when (this) {
-    is Activity -> this
-    is ContextWrapper -> baseContext.findActivity()
-    else -> null
-}
-
 @Composable
 fun AuthScreen(
     repository: MikayalaRepository,
@@ -50,8 +41,6 @@ fun AuthScreen(
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val coroutineScope = rememberCoroutineScope()
-    val userSettings by repository.userSettings.collectAsState()
-    val isFirebase = userSettings.backendProvider == "firebase"
 
     var isLoading by remember { mutableStateOf(false) }
     var loadingMessage by remember { mutableStateOf("") }
@@ -116,91 +105,7 @@ fun AuthScreen(
                 modifier = Modifier.padding(top = 6.dp, bottom = 22.dp)
             )
 
-            // Sélecteur Firebase/Supabase masqué : application en Supabase seul
-            if (false) Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = palette.surface,
-                border = BorderStroke(1.dp, palette.border),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(12.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = AppleSvgIcons.Cloud,
-                            contentDescription = null,
-                            tint = palette.secondary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "SERVEUR CLOUD",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 0.8.sp,
-                            color = palette.textMuted
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(palette.surfaceSunken)
-                            .padding(4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Surface(
-                            onClick = {
-                                errorMessage = null
-                                coroutineScope.launch { repository.setBackendProvider("firebase") }
-                            },
-                            shape = RoundedCornerShape(11.dp),
-                            color = if (isFirebase) palette.secondary else Color.Transparent,
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .testTag("backend_firebase_tab")
-                        ) {
-                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 8.dp)) {
-                                Text(
-                                    text = "Firebase (Principal)",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (isFirebase) Color.White else palette.textSecondary,
-                                    textAlign = TextAlign.Center
-                                )
-                            }
-                        }
-
-                        Surface(
-                            onClick = {
-                                errorMessage = null
-                                coroutineScope.launch { repository.setBackendProvider("supabase") }
-                            },
-                            shape = RoundedCornerShape(11.dp),
-                            color = if (!isFirebase) palette.accent else Color.Transparent,
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .testTag("backend_supabase_tab")
-                        ) {
-                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 8.dp)) {
-                                Text(
-                                    text = "Supabase (Secondaire)",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (!isFirebase) Color.White else palette.textSecondary,
-                                    textAlign = TextAlign.Center
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(20.dp))
+            Spacer(modifier = Modifier.height(6.dp))
 
             if (errorMessage != null) {
                 Surface(
@@ -220,100 +125,6 @@ fun AuthScreen(
                 }
             }
 
-            if (isFirebase) {
-                // Version Avant-Projet Firebase : Connexion sécurisée via Google (Credential Manager)
-                Surface(
-                    shape = RoundedCornerShape(24.dp),
-                    color = palette.surface,
-                    border = BorderStroke(1.dp, palette.secondary.copy(alpha = 0.35f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(22.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(54.dp)
-                                .clip(CircleShape)
-                                .background(palette.secondarySoft),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = AppleSvgIcons.Shield,
-                                contentDescription = "Connexion Firebase sécurisée",
-                                tint = palette.secondary,
-                                modifier = Modifier.size(26.dp)
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.height(14.dp))
-
-                        Text(
-                            text = "Cloud Firebase (Principal)",
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = palette.textPrimary,
-                            textAlign = TextAlign.Center
-                        )
-
-                        Spacer(modifier = Modifier.height(6.dp))
-
-                        Text(
-                            text = "Auth Google, Firestore temps réel, stockage médias & notifications. Supabase reste sauvegardé sur le côté.",
-                            fontSize = 12.sp,
-                            color = palette.textSecondary,
-                            textAlign = TextAlign.Center,
-                            lineHeight = 17.sp
-                        )
-
-                        Spacer(modifier = Modifier.height(18.dp))
-
-                        Button(
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                errorMessage = null
-                                val activity = context.findActivity() ?: context
-                                isLoading = true
-                                loadingMessage = "Connexion Google en cours..."
-                                coroutineScope.launch {
-                                    val result = repository.signInWithGoogle(activity)
-                                    isLoading = false
-                                    if (result.isSuccess) {
-                                        onAuthSuccess()
-                                    } else {
-                                        val msg = result.exceptionOrNull()?.localizedMessage
-                                            ?: "Connexion Google annulée ou indisponible."
-                                        errorMessage = msg
-                                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-                                    }
-                                }
-                            },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = palette.accent,
-                                contentColor = Color.White
-                            ),
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 52.dp)
-                                .testTag("firebase_google_signin_button")
-                        ) {
-                            Icon(
-                                imageVector = AppleSvgIcons.Sparkles,
-                                contentDescription = null,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Text(
-                                text = "Continuer avec Google",
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-                }
-            } else {
                 // Version Supabase principale : Créer ou rejoindre un espace
                 Card(
                     onClick = {
@@ -447,7 +258,6 @@ fun AuthScreen(
                         }
                     }
                 }
-            }
 
             Spacer(modifier = Modifier.height(24.dp))
         }

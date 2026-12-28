@@ -34,15 +34,9 @@ class DirectReplyReceiver : BroadcastReceiver() {
             for ((coupleId, group) in byCouple) {
                 val ids = group.map { it.id }
                 try {
-                    if (repository.isFirebaseMode()) {
-                        val svc = com.example.mikayala.data.firebase.FirebaseService.getInstance(context.applicationContext)
-                        svc.awaitSessionReady(5_000L)
-                        svc.markMessagesReadIds(coupleId, ids)
-                    } else {
-                        val svc = com.example.mikayala.data.SupabaseService.getInstance()
-                        svc.awaitSessionReady()
-                        svc.markMessagesReadIds(coupleId, ids)
-                    }
+                    val svc = com.example.mikayala.data.SupabaseService.getInstance()
+                    svc.awaitSessionReady()
+                    svc.markMessagesReadIds(coupleId, ids)
                 } catch (e: Exception) {
                     Log.w("DirectReplyReceiver", "Accusé de lecture impossible : ${e.message}")
                 }
@@ -71,13 +65,7 @@ class DirectReplyReceiver : BroadcastReceiver() {
                     try {
                         val repository = MikayalaRepository.getInstance(context.applicationContext)
                         // App fermée : attendre le rechargement de la session avant d'envoyer
-                        if (repository.isFirebaseMode()) {
-                            com.example.mikayala.data.firebase.FirebaseService
-                                .getInstance(context.applicationContext)
-                                .awaitSessionReady(5_000L)
-                        } else {
-                            com.example.mikayala.data.SupabaseService.getInstance().awaitSessionReady()
-                        }
+                        com.example.mikayala.data.SupabaseService.getInstance().awaitSessionReady()
                         // Répondre = avoir lu (comme WhatsApp)
                         markNotificationMessagesRead(context)
                         repository.sendMessage(replyText)

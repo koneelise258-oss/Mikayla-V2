@@ -3,6 +3,7 @@ package com.example.mikayala.ui.components
 import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -20,6 +21,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -53,16 +55,23 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
@@ -164,9 +173,18 @@ fun VoiceNoteRecorder(
     )
 
     val micButtonScale by animateFloatAsState(
-        targetValue = if (recordingState == VoiceNoteState.RECORDING) 1.24f else 1f,
-        animationSpec = spring(dampingRatio = 0.65f, stiffness = 420f),
+        targetValue = if (recordingState == VoiceNoteState.RECORDING) 1.26f else 1f,
+        animationSpec = spring(dampingRatio = 0.58f, stiffness = 420f),
         label = "mic_button_scale"
+    )
+    val capsuleBorderColor by animateColorAsState(
+        targetValue = when (recordingState) {
+            VoiceNoteState.RECORDING -> c.danger.copy(alpha = 0.62f)
+            VoiceNoteState.LOCKED, VoiceNoteState.PAUSED -> c.secondary.copy(alpha = 0.58f)
+            else -> c.borderStrong.copy(alpha = 0.72f)
+        },
+        animationSpec = tween(220),
+        label = "capsule_border"
     )
 
     val currentOnSendVoiceNote by rememberUpdatedState(onSendVoiceNote)
@@ -182,18 +200,11 @@ fun VoiceNoteRecorder(
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.Bottom
     ) {
-        // Capsule principale (Saisie texte OU Enregistrement fluide OU Panneau verrouillé mains libres)
+        // Capsule principale épurée iOS 18 (Saisie texte OU Enregistrement fluide OU Panneau verrouillé mains libres)
         Surface(
             color = c.surfaceElevated,
             shape = RoundedCornerShape(24.dp),
-            border = BorderStroke(
-                1.dp,
-                when (recordingState) {
-                    VoiceNoteState.RECORDING -> c.danger.copy(alpha = 0.5f)
-                    VoiceNoteState.LOCKED, VoiceNoteState.PAUSED -> c.secondary.copy(alpha = 0.45f)
-                    else -> c.border
-                }
-            ),
+            border = BorderStroke(if (recordingState != VoiceNoteState.IDLE) 1.dp else 0.5.dp, capsuleBorderColor),
             shadowElevation = if (recordingState != VoiceNoteState.IDLE) 4.dp else 1.dp,
             modifier = Modifier.weight(1f)
         ) {
@@ -204,8 +215,8 @@ fun VoiceNoteRecorder(
                     VoiceNoteState.LOCKED, VoiceNoteState.PAUSED -> 2
                 },
                 transitionSpec = {
-                    (fadeIn(tween(150)) + slideInVertically(tween(160)) { it / 6 }) togetherWith
-                        (fadeOut(tween(110)))
+                    (fadeIn(tween(180)) + scaleIn(AppleMotion.snappySpring(), initialScale = 0.96f)) togetherWith
+                        (fadeOut(tween(120)) + scaleOut(tween(120), targetScale = 0.97f))
                 },
                 label = "recorder_bar_state"
             ) { mode ->
@@ -327,33 +338,15 @@ fun VoiceNoteRecorder(
 
                             Spacer(modifier = Modifier.width(10.dp))
 
-                            // Live smooth GPU-scaled amplitude bars
-                            Row(
+                            // Live 60/120fps Canvas interpolated waveform (Apple Voice Memos fluidity)
+                            VoiceLiveWaveformCanvas(
+                                amplitudes = liveAmplitudes,
+                                barCount = 18,
+                                barColor = c.danger,
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(22.dp),
-                                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                val bars = liveAmplitudes.takeLast(16)
-                                bars.forEach { amp ->
-                                    val animatedRatio by animateFloatAsState(
-                                        targetValue = (0.22f + amp * 0.78f).coerceIn(0.18f, 1f),
-                                        animationSpec = tween(75),
-                                        label = "rec_bar"
-                                    )
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(22.dp)
-                                            .graphicsLayer {
-                                                scaleY = animatedRatio
-                                            }
-                                            .clip(RoundedCornerShape(2.dp))
-                                            .background(c.danger.copy(alpha = 0.88f))
-                                    )
-                                }
-                            }
+                                    .height(24.dp)
+                            )
 
                             Spacer(modifier = Modifier.width(8.dp))
 
@@ -425,30 +418,14 @@ fun VoiceNoteRecorder(
                                         style = TextStyle(fontFeatureSettings = "tnum")
                                     )
                                     Spacer(modifier = Modifier.width(12.dp))
-                                    Row(
+                                    VoiceLiveWaveformCanvas(
+                                        amplitudes = liveAmplitudes,
+                                        barCount = 24,
+                                        barColor = c.secondary,
                                         modifier = Modifier
                                             .weight(1f)
-                                            .height(22.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        val bars = liveAmplitudes.takeLast(20)
-                                        bars.forEach { amp ->
-                                            val animatedRatio by animateFloatAsState(
-                                                targetValue = (0.22f + amp * 0.78f).coerceIn(0.18f, 1f),
-                                                animationSpec = tween(75),
-                                                label = "locked_bar"
-                                            )
-                                            Box(
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .height(22.dp)
-                                                    .graphicsLayer { scaleY = animatedRatio }
-                                                    .clip(RoundedCornerShape(2.dp))
-                                                    .background(c.secondary)
-                                            )
-                                        }
-                                    }
+                                            .height(24.dp)
+                                    )
                                 }
                             }
 
@@ -514,30 +491,40 @@ fun VoiceNoteRecorder(
         Spacer(modifier = Modifier.width(8.dp))
 
         // ==========================================
-        // 4. BOUTON D'ACTION PRINCIPAL & CADENAS
+        // 4. BOUTON D'ACTION PRINCIPAL, HALOS & CADENAS
         // ==========================================
         Box(contentAlignment = Alignment.BottomCenter) {
             val isLockThresholdMet = dragOffsetY < -lockThresholdPx
-            val lockProgress = (-dragOffsetY / lockThresholdPx).coerceIn(0f, 1f)
+            val rawLockProgress = (-dragOffsetY / lockThresholdPx).coerceIn(0f, 1f)
+            val lockProgress by animateFloatAsState(
+                targetValue = rawLockProgress,
+                animationSpec = spring(dampingRatio = 0.8f, stiffness = 500f),
+                label = "lock_progress"
+            )
+            val latestLevel = (liveAmplitudes.lastOrNull() ?: 0.25f).coerceIn(0.1f, 1f)
+            val smoothMicLevel by animateFloatAsState(
+                targetValue = latestLevel,
+                animationSpec = tween(90),
+                label = "mic_ring_level"
+            )
 
-            // Cadenas flottant WhatsApp au-dessus du micro pendant l'appui
+            // Cadenas flottant verre dépoli au-dessus du micro pendant l'appui
             androidx.compose.animation.AnimatedVisibility(
                 visible = recordingState == VoiceNoteState.RECORDING,
-                enter = fadeIn(tween(150)) + slideInVertically(tween(180)) { it / 3 },
-                exit = fadeOut(tween(120)) + slideOutVertically(tween(150)) { it / 3 }
+                enter = fadeIn(tween(160)) + slideInVertically(AppleMotion.bouncySpring()) { it / 2 } + scaleIn(AppleMotion.bouncySpring(), initialScale = 0.85f),
+                exit = fadeOut(tween(120)) + slideOutVertically(tween(140)) { it / 3 }
             ) {
-                Surface(
+                AppleGlassSurface(
                     shape = RoundedCornerShape(22.dp),
-                    color = c.modal,
-                    border = BorderStroke(
-                        0.75.dp,
-                        if (isLockThresholdMet) c.accent else c.borderStrong
-                    ),
-                    shadowElevation = 6.dp,
+                    tintColor = c.modal,
+                    alpha = if (c.isDark) 0.86f else 0.94f,
+                    borderColor = if (isLockThresholdMet) c.accent else null,
+                    borderWidth = if (isLockThresholdMet) 1.dp else 0.65.dp,
+                    shadowElevation = 8.dp,
                     modifier = Modifier
                         .graphicsLayer {
-                            val baseUp = with(density) { (-66).dp.toPx() }
-                            val dragPull = -lockProgress * with(density) { 12.dp.toPx() }
+                            val baseUp = with(density) { (-68).dp.toPx() }
+                            val dragPull = -lockProgress * with(density) { 14.dp.toPx() }
                             translationY = baseUp + dragPull
                         }
                         .padding(bottom = 6.dp)
@@ -553,7 +540,7 @@ fun VoiceNoteRecorder(
                             modifier = Modifier
                                 .size(17.dp)
                                 .graphicsLayer {
-                                    val s = if (isLockThresholdMet) 1.18f else 1f
+                                    val s = if (isLockThresholdMet) 1.20f else 1f
                                     scaleX = s
                                     scaleY = s
                                 }
@@ -577,11 +564,39 @@ fun VoiceNoteRecorder(
                 }
             }
 
+            // Halos concentriques fluides réactifs à la voix pendant l'enregistrement
+            if (recordingState == VoiceNoteState.RECORDING) {
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .graphicsLayer {
+                            val s = 1.48f + smoothMicLevel * 0.48f + (pulseScale - 1f) * 0.35f
+                            scaleX = s
+                            scaleY = s
+                            alpha = (0.28f * pulseAlpha).coerceIn(0f, 0.4f)
+                        }
+                        .clip(CircleShape)
+                        .background(c.danger)
+                )
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .graphicsLayer {
+                            val s = 1.28f + smoothMicLevel * 0.28f
+                            scaleX = s
+                            scaleY = s
+                            alpha = 0.24f
+                        }
+                        .clip(CircleShape)
+                        .background(c.danger)
+                )
+            }
+
             // Bouton Circulaire (Micro ou Envoyer) avec zoom tactile fluide
             Surface(
                 shape = CircleShape,
                 color = Color.Transparent,
-                shadowElevation = if (recordingState == VoiceNoteState.RECORDING) 6.dp else 2.dp,
+                shadowElevation = if (recordingState == VoiceNoteState.RECORDING) 8.dp else 2.dp,
                 modifier = Modifier
                     .size(48.dp)
                     .graphicsLayer {
@@ -715,8 +730,8 @@ fun VoiceNoteRecorder(
                     AnimatedContent(
                         targetState = textInput.isNotBlank() || recordingState == VoiceNoteState.LOCKED || recordingState == VoiceNoteState.PAUSED,
                         transitionSpec = {
-                            (fadeIn(tween(140)) + scaleIn(tween(140), initialScale = 0.82f)) togetherWith
-                                (fadeOut(tween(110)) + scaleOut(tween(110), targetScale = 0.82f))
+                            (fadeIn(tween(150)) + scaleIn(AppleMotion.bouncySpring(), initialScale = 0.72f)) togetherWith
+                                (fadeOut(tween(100)) + scaleOut(tween(100), targetScale = 0.78f))
                         },
                         label = "send_mic_icon"
                     ) { isSend ->
@@ -736,6 +751,71 @@ fun VoiceNoteRecorder(
                     }
                 }
             }
+        }
+    }
+}
+
+/**
+ * Onde sonore d'enregistrement en direct rendue sur un Canvas unique à 60/120 ips.
+ * Chaque barre est lissée frame par frame (interpolation exponentielle) pour une fluidité Apple.
+ */
+@Composable
+private fun VoiceLiveWaveformCanvas(
+    amplitudes: List<Float>,
+    barCount: Int,
+    barColor: Color,
+    modifier: Modifier = Modifier
+) {
+    val smoothed = remember(barCount) { FloatArray(barCount) { 0.20f } }
+    val renderTick = remember { mutableFloatStateOf(0f) }
+    val latestAmps by rememberUpdatedState(amplitudes)
+
+    LaunchedEffect(barCount) {
+        var lastMs = 0L
+        while (true) {
+            withFrameMillis { frameMs ->
+                val dt = if (lastMs == 0L) 16f else (frameMs - lastMs).coerceIn(4L, 50L).toFloat()
+                lastMs = frameMs
+                val factor = (dt / 75f).coerceIn(0.12f, 0.55f)
+                val targetList = latestAmps.takeLast(barCount)
+                val offset = barCount - targetList.size
+                for (i in 0 until barCount) {
+                    val raw = if (i >= offset) targetList[i - offset] else 0.16f
+                    val target = (0.20f + raw * 0.80f).coerceIn(0.16f, 1f)
+                    smoothed[i] = smoothed[i] + (target - smoothed[i]) * factor
+                }
+                renderTick.floatValue = frameMs.toFloat()
+            }
+        }
+    }
+
+    Canvas(modifier = modifier) {
+        // Lire renderTick pour redessiner uniquement dans le DrawScope (zéro recomposition de layout)
+        @Suppress("UNUSED_VARIABLE")
+        val tick = renderTick.floatValue
+        val gap = 2.5.dp.toPx()
+        val totalGap = gap * (barCount - 1)
+        val barWidth = ((size.width - totalGap) / barCount).coerceAtLeast(2.dp.toPx())
+        val radius = CornerRadius(barWidth / 2f, barWidth / 2f)
+        val centerY = size.height / 2f
+
+        for (i in 0 until barCount) {
+            val ratio = smoothed[i]
+            val barH = (size.height * ratio).coerceAtLeast(barWidth)
+            val x = i * (barWidth + gap)
+            val isTrailing = i >= barCount - 3
+            val alpha = if (isTrailing) 0.95f else (0.48f + 0.42f * ratio)
+            drawRoundRect(
+                brush = Brush.verticalGradient(
+                    colors = listOf(
+                        barColor.copy(alpha = alpha),
+                        barColor.copy(alpha = alpha * 0.72f)
+                    )
+                ),
+                topLeft = Offset(x, centerY - barH / 2f),
+                size = Size(barWidth, barH),
+                cornerRadius = radius
+            )
         }
     }
 }

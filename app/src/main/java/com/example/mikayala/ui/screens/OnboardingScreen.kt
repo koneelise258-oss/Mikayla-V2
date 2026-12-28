@@ -280,7 +280,7 @@ fun OnboardingScreen(
                                 coroutineScope.launch {
                                     val success = repository.createCoupleSpaceInSupabase(newCode, createName.ifEmpty { "Partenaire 1" })
                                     isCreatingSpace = false
-                                    val backendLabel = if (repository.isFirebaseMode()) "Firebase" else "Supabase"
+                                    val backendLabel = "Supabase"
                                     if (success) {
                                         generatedCode = newCode
                                         isWaitingPartner = true
@@ -316,7 +316,7 @@ fun OnboardingScreen(
                                 coroutineScope.launch {
                                     val joined = repository.joinCoupleSpaceInSupabase(joinCode, joinName.ifEmpty { "Partenaire 2" })
                                     isJoiningLoading = false
-                                    val backendLabel = if (repository.isFirebaseMode()) "Firebase" else "Supabase"
+                                    val backendLabel = "Supabase"
                                     if (joined) {
                                         // (Avant : MON nom était enregistré comme nom du partenaire, ce qui écrasait
                                         // le pseudo de la personne qui avait créé l'espace.)
@@ -349,7 +349,7 @@ fun OnboardingScreen(
                                     val linked = repository.joinCoupleSpaceInSupabase(linkCode, if (selectedPartnerOwner == "partner1") "Partenaire 1" else "Partenaire 2")
                                     isLinkingLoading = false
                                     linkSuccess = linked
-                                    val backendLabel = if (repository.isFirebaseMode()) "Firebase" else "Supabase"
+                                    val backendLabel = "Supabase"
                                     if (linked) {
                                         Toast.makeText(context, "Tablette synchronisée via $backendLabel", Toast.LENGTH_LONG).show()
                                     } else {

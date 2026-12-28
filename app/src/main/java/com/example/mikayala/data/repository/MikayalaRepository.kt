@@ -6,10 +6,6 @@ import android.net.Uri
 import android.os.Build
 import android.util.Log
 import com.example.mikayala.data.SupabaseService
-import com.example.mikayala.data.firebase.FirebaseAuthManager
-import com.example.mikayala.data.firebase.FirebaseCoupleRepository
-import com.example.mikayala.data.firebase.FirebaseCoupleSpace
-import com.example.mikayala.data.firebase.FirebaseService
 import com.example.mikayala.data.model.*
 import io.github.jan.supabase.auth.auth
 import kotlinx.coroutines.*
@@ -28,18 +24,6 @@ class MikayalaRepository(private val context: Context) {
 
     private val repositoryScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     val supabaseService = SupabaseService.getInstance()
-    val firebaseService = FirebaseService.getInstance(context)
-    val firebaseRepository: FirebaseCoupleRepository = firebaseService.coupleRepository
-    private var firebaseListenersJob: Job? = null
-    @Volatile private var firebaseListeningCoupleId: String = ""
-    @Volatile private var lastIncomingFirebaseSignalId: String = ""
-    @Volatile private var activeFirebaseIncomingCall: Pair<Boolean, Boolean>? = null
-    @Volatile private var lastFirebaseTypingSentAt: Long = 0L
-    @Volatile private var lastFirebaseRecordingSentAt: Long = 0L
-
-    fun isFirebaseMode(): Boolean = _userSettings.value.backendProvider == "firebase"
-
-    fun getActiveFirebaseUser() = FirebaseAuthManager.currentUser()
 
     fun syncPendingPushToken() {
         repositoryScope.launch {
@@ -83,154 +67,21 @@ class MikayalaRepository(private val context: Context) {
             val hidePreview = false
             val myName = _userSettings.value.displayName.ifBlank { "Mon Amour" }
             repositoryScope.launch {
-                if (isFirebaseMode()) {
-                    val memberUids = listOf(couple.partner1Id, couple.partner2Id).filter { it.isNotBlank() }.distinct()
-                    dispatchFirebaseModePush(
-                        coupleId = couple.id,
-                        memberUids = memberUids,
-                        recipientId = partnerId,
-                        type = type,
-                        title = "Mikayla",
-                        body = previewText,
-                        extraData = mapOf(
-                            "messageId" to messageId,
-                            "coupleId" to couple.id,
-                            "senderName" to myName
-                        ),
-                        hidePreview = hidePreview
-                    )
-                } else {
-                    supabaseService.sendFcmPush(
-                        coupleId = couple.id,
-                        recipientId = partnerId,
-                        type = type,
-                        title = "Mikayla",
-                        body = previewText,
-                        extraData = mapOf(
-                            "messageId" to messageId,
-                            "coupleId" to couple.id,
-                            "senderName" to myName
-                        ),
-                        hidePreview = hidePreview
-                    )
-                }
-            }
-        }
-    }
-
-    /**
-     * Envoi de notification gratuit pour le mode Firebase :
-     * 1) Si Supabase est configuré, appelle l'Edge Function `send-fcm` (gratuit, sans forfait Blaze)
-     *    avec le jeton Firebase ID Token de l'utilisateur ;
-     * 2) En complément/repli, dépose la requête dans Firestore `push_requests`.
-     */
-    private suspend fun dispatchFirebaseModePush(
-        coupleId: String,
-        memberUids: List<String>,
-        recipientId: String,
-        type: String,
-        title: String = "Mikayla",
-        body: String = "",
-        extraData: Map<String, String> = emptyMap(),
-        hidePreview: Boolean = false
-    ): Boolean {
-        if (supabaseService.isConfigured()) {
-            val idToken = firebaseService.getCurrentIdToken()
-            if (!idToken.isNullOrBlank()) {
-                val ok = supabaseService.sendFcmPushWithFirebaseToken(
-                    firebaseIdToken = idToken,
-                    coupleId = coupleId,
-                    recipientId = recipientId,
+                supabaseService.sendFcmPush(
+                    coupleId = couple.id,
+                    recipientId = partnerId,
                     type = type,
-                    title = title,
-                    body = body,
-                    extraData = extraData,
+                    title = "Mikayla",
+                    body = previewText,
+                    extraData = mapOf(
+                        "messageId" to messageId,
+                        "coupleId" to couple.id,
+                        "senderName" to myName
+                    ),
                     hidePreview = hidePreview
                 )
-                if (ok) return true
             }
         }
-        return firebaseService.sendFcmPush(
-            coupleId = coupleId,
-            memberUids = memberUids,
-            recipientId = recipientId,
-            type = type,
-            title = title,
-            body = body,
-            extraData = extraData,
-            hidePreview = hidePreview
-        )
-    }
-
-    /**
-     * Stockage média hybride pour le mode Firebase (gratuit sans forfait Blaze) :
-     * tente Firebase Storage s'il est activé, sinon bascule automatiquement sur Supabase Storage
-     * (préfixe `supa:` enregistré dans Firestore pour que les deux téléphones résolvent le lien).
-     */
-    private suspend fun uploadFirebaseOrSupabaseMedia(
-        coupleId: String,
-        rawStoragePath: String,
-        bytes: ByteArray,
-        mimeType: String
-    ): Result<Pair<String, String>> {
-        if (!firebaseService.storageUnavailable) {
-            val fbRes = firebaseService.uploadMessageMedia(rawStoragePath, bytes, mimeType)
-            val fbUrl = fbRes.getOrNull()
-            if (fbUrl != null) {
-                return Result.success(rawStoragePath to fbUrl)
-            }
-            if (!firebaseService.storageUnavailable && !supabaseService.isConfigured()) {
-                return Result.failure(fbRes.exceptionOrNull() ?: IllegalStateException("Envoi média Firebase échoué."))
-            }
-        }
-
-        if (supabaseService.isConfigured()) {
-            val idToken = firebaseService.getCurrentIdToken()
-            val supaUrl = supabaseService.uploadMediaViaSupabaseHybrid(
-                firebaseIdToken = idToken,
-                bucket = "messages-media",
-                storagePath = rawStoragePath,
-                coupleId = coupleId,
-                bytes = bytes,
-                mimeType = mimeType
-            )
-            if (!supaUrl.isNullOrBlank()) {
-                return Result.success("supa:$rawStoragePath" to supaUrl)
-            }
-            return Result.failure(IllegalStateException("Échec de l'envoi sur Supabase Storage. Vérifiez le bucket messages-media ou media-bridge."))
-        }
-
-        return Result.failure(
-            IllegalStateException("Stockage non disponible : configurez Supabase (gratuit) dans Paramètres > Serveur Supabase.")
-        )
-    }
-
-    private suspend fun resolveFirebaseOrSupabaseMediaUrl(coupleId: String, storagePath: String): String? {
-        if (storagePath.startsWith("supa:")) {
-            val clean = storagePath.removePrefix("supa:")
-            val idToken = firebaseService.getCurrentIdToken()
-            return supabaseService.getSignedUrlViaSupabaseHybrid(
-                firebaseIdToken = idToken,
-                bucket = "messages-media",
-                storagePath = clean,
-                coupleId = coupleId
-            )
-        }
-        return firebaseService.getDownloadUrl(storagePath)
-    }
-
-    private suspend fun deleteFirebaseOrSupabaseMedia(coupleId: String, storagePath: String): Boolean {
-        if (storagePath.startsWith("supa:")) {
-            val clean = storagePath.removePrefix("supa:")
-            val idToken = firebaseService.getCurrentIdToken()
-            return supabaseService.deleteMediaViaSupabaseHybrid(
-                firebaseIdToken = idToken,
-                bucket = "messages-media",
-                storagePath = clean,
-                coupleId = coupleId
-            )
-        }
-        return firebaseService.deleteMessageMedia(storagePath)
     }
 
     // --- StateFlows ---
@@ -363,6 +214,10 @@ class MikayalaRepository(private val context: Context) {
     private val _actionErrors = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val actionErrors: SharedFlow<String> = _actionErrors.asSharedFlow()
 
+    /** Vrai pendant l'envoi d'une photo de profil (persiste même si l'écran est détruit/verrouillé). */
+    private val _isUploadingAvatar = MutableStateFlow(false)
+    val isUploadingAvatar: StateFlow<Boolean> = _isUploadingAvatar.asStateFlow()
+
     init {
         // Chiffrement de bout en bout : clés de ce téléphone (créées au premier lancement)
         try { com.example.mikayala.util.E2ECrypto.init(context) } catch (_: Exception) {}
@@ -400,18 +255,14 @@ class MikayalaRepository(private val context: Context) {
         }
 
         val storedNotifPrivacyMode = prefs.getString("notification_privacy_mode", "romantic") ?: "romantic"
-        if (isFirebaseMode()) {
-            val fbUser = FirebaseAuthManager.currentUser()
-            val fbUid = fbUser?.uid ?: ""
-            val fbPairingCode = prefs.getString("fb_pairing_code", "") ?: ""
-            val fbCoupleId = prefs.getString("fb_couple_id", "") ?: ""
-            val fbUser1Id = prefs.getString("fb_user1_id", "") ?: ""
-            val fbUser2Id = prefs.getString("fb_user2_id", "") ?: ""
-            val fbCoupleStatus = prefs.getString("fb_couple_status", "none") ?: "none"
-            val fbPartnerName = prefs.getString("fb_partner_name", "Mon Partenaire") ?: "Mon Partenaire"
+        if (storedUserId.isNotEmpty()) {
+            val cachedMyAvatar = loadFreshCachedAvatarUrl(KEY_MY_AVATAR_CACHE)
+            val cachedPartnerAvatar = loadFreshCachedAvatarUrl(KEY_PARTNER_AVATAR_CACHE)
             _userSettings.value = _userSettings.value.copy(
-                userId = fbUid,
-                displayName = storedDisplayName.ifEmpty { fbUser?.displayName ?: "Moi" },
+                userId = storedUserId,
+                displayName = storedDisplayName.ifEmpty { "Moi" },
+                avatarUrl = cachedMyAvatar,
+                partnerAvatarUrl = cachedPartnerAvatar,
                 pinCode = storedPinCode,
                 fakePinCode = storedFakePinCode,
                 hasLocalPassword = storedHasPassword,
@@ -423,62 +274,36 @@ class MikayalaRepository(private val context: Context) {
                 cyclePartnerAlertsEnabled = com.example.mikayala.util.NotificationPrefs.isEnabled(context, com.example.mikayala.util.NotificationPrefs.Category.CYCLE),
                 loveWidgetEnabled = prefs.getBoolean("love_widget_enabled", true)
             )
-            if (fbUid.isNotEmpty() && fbPairingCode.isNotEmpty()) {
+            // Stored state is loaded purely as cache, status starts unverified until Supabase sync
+            if (storedPairingCode.isNotEmpty()) {
                 _coupleSpace.value = _coupleSpace.value.copy(
-                    id = fbCoupleId,
-                    pairingCode = fbPairingCode,
-                    partner1Id = fbUser1Id,
-                    partner2Id = fbUser2Id,
-                    partner1Name = storedDisplayName.ifEmpty { fbUser?.displayName ?: "Moi" },
-                    partner2Name = fbPartnerName,
-                    status = fbCoupleStatus
+                    id = storedCoupleId,
+                    pairingCode = storedPairingCode,
+                    partner1Id = storedUser1Id,
+                    partner2Id = storedUser2Id,
+                    partner1Name = storedDisplayName.ifEmpty { "Moi" },
+                    partner1Avatar = cachedMyAvatar,
+                    partner2Name = storedPartnerName,
+                    partner2Avatar = cachedPartnerAvatar,
+                    status = storedCoupleStatus
                 )
             }
-        } else {
-            if (storedUserId.isNotEmpty()) {
-                _userSettings.value = _userSettings.value.copy(
-                    userId = storedUserId,
-                    displayName = storedDisplayName.ifEmpty { "Moi" },
-                    pinCode = storedPinCode,
-                    fakePinCode = storedFakePinCode,
-                    hasLocalPassword = storedHasPassword,
-                    hasCompletedPairingSetup = storedPairingSetupCompleted,
-                    connectionMode = storedConnMode,
-                    notificationPrivacyMode = storedNotifPrivacyMode,
-                    notificationSound = com.example.mikayala.util.NotificationPrefs.sound(context),
-                    heartHapticEnabled = com.example.mikayala.util.NotificationPrefs.vibration(context),
-                    cyclePartnerAlertsEnabled = com.example.mikayala.util.NotificationPrefs.isEnabled(context, com.example.mikayala.util.NotificationPrefs.Category.CYCLE),
-                    loveWidgetEnabled = prefs.getBoolean("love_widget_enabled", true)
-                )
-                // Stored state is loaded purely as cache, status starts unverified until Supabase sync
-                if (storedPairingCode.isNotEmpty()) {
-                    _coupleSpace.value = _coupleSpace.value.copy(
-                        id = storedCoupleId,
-                        pairingCode = storedPairingCode,
-                        partner1Id = storedUser1Id,
-                        partner2Id = storedUser2Id,
-                        partner1Name = storedDisplayName.ifEmpty { "Moi" },
-                        partner2Name = storedPartnerName,
-                        status = storedCoupleStatus
-                    )
-                }
-            }
-            // Love Time : date d'anniversaire et citation mises en cache (le compteur ne repart plus de zéro)
-            val cachedAnniversary = prefs.getLong(KEY_LOVE_ANNIVERSARY, 0L)
-            val cachedQuote = prefs.getString(KEY_LOVE_QUOTE, "") ?: ""
-            if (cachedAnniversary > 0L || cachedQuote.isNotBlank()) {
-                _coupleSpace.update {
-                    it.copy(
-                        anniversaryDate = if (cachedAnniversary > 0L) cachedAnniversary else it.anniversaryDate,
-                        loveQuote = cachedQuote.ifBlank { it.loveQuote }
-                    )
-                }
-            }
-            // Load local message cache (P2P + offline messages)
-            loadLocalMessagesCache()
-            loadLocalVaultCache()
-            loadLocalCallLogs()
         }
+        // Love Time : date d'anniversaire et citation mises en cache (le compteur ne repart plus de zéro)
+        val cachedAnniversary = prefs.getLong(KEY_LOVE_ANNIVERSARY, 0L)
+        val cachedQuote = prefs.getString(KEY_LOVE_QUOTE, "") ?: ""
+        if (cachedAnniversary > 0L || cachedQuote.isNotBlank()) {
+            _coupleSpace.update {
+                it.copy(
+                    anniversaryDate = if (cachedAnniversary > 0L) cachedAnniversary else it.anniversaryDate,
+                    loveQuote = cachedQuote.ifBlank { it.loveQuote }
+                )
+            }
+        }
+        // Load local message cache (P2P + offline messages)
+        loadLocalMessagesCache()
+        loadLocalVaultCache()
+        loadLocalCallLogs()
 
         // Bind P2P socket receiver to store incoming P2P messages locally
         com.example.mikayala.util.P2PSocketManager.onP2PMessageReceived = { msgId, createdAt, _, content ->
@@ -532,31 +357,12 @@ class MikayalaRepository(private val context: Context) {
             Log.w("MikayalaRepository", "Could not register NetworkCallback: ${e.message}")
         }
 
-        // Launch periodic background sync loop (Supabase sync + Firebase foreground presence heartbeat)
+        // Launch periodic background sync loop (Supabase sync)
         repositoryScope.launch {
-            var lastFirebasePresenceMs = 0L
             while (isActive) {
                 kotlinx.coroutines.delay(4000)
                 try {
-                    if (!isFirebaseMode()) {
-                        syncWithSupabase()
-                    } else {
-                        val couple = _coupleSpace.value
-                        val now = System.currentTimeMillis()
-                        if (couple.isPaired &&
-                            couple.id.isNotBlank() &&
-                            com.example.mikayala.util.AppForeground.isResumed &&
-                            _userSettings.value.lastSeenPrivacy != "nobody" &&
-                            now - lastFirebasePresenceMs >= 30_000L
-                        ) {
-                            val uid = FirebaseAuthManager.currentUid()
-                            if (uid.isNotBlank()) {
-                                val isP1 = uid == couple.partner1Id
-                                firebaseService.touchPresence(couple.id, isP1, now)
-                                lastFirebasePresenceMs = now
-                            }
-                        }
-                    }
+                    syncWithSupabase()
                 } catch (e: Exception) {
                     Log.w("MikayalaRepository", "Background sync loop iteration skipped: ${e.message}")
                 }
@@ -919,399 +725,7 @@ class MikayalaRepository(private val context: Context) {
         syncWithSupabase()
     }
 
-    suspend fun setBackendProvider(provider: String) {
-        val normalized = "supabase" // mode Firebase abandonné : Supabase seul
-        if (_userSettings.value.backendProvider == normalized) return
-        stopFirebaseListeners()
-        disconnectRealtime()
-        activeFirebaseIncomingCall = null
-        lastIncomingFirebaseSignalId = ""
-        _coupleSpace.value = CoupleSpaceEntity()
-        _messages.value = emptyList()
-        _vaultItems.value = emptyList()
-        _userSettings.update { it.copy(backendProvider = normalized, userId = "") }
-        if (normalized == "firebase") {
-            val fbUser = FirebaseAuthManager.currentUser()
-            if (fbUser != null) {
-                _userSettings.update {
-                    it.copy(
-                        userId = fbUser.uid,
-                        displayName = it.displayName.takeIf { d -> d.isNotBlank() && d != "Moi" } ?: (fbUser.displayName ?: "Moi"),
-                        avatarUrl = it.avatarUrl.ifBlank { fbUser.photoUrl?.toString().orEmpty() }
-                    )
-                }
-                syncPendingPushToken()
-                findExistingCoupleSpace()
-            }
-        } else {
-            val restored = restoreSupabaseSession()
-            if (!restored.isNullOrBlank()) {
-                loadLocalMessagesCache()
-                loadLocalVaultCache()
-                syncPendingPushToken()
-                findExistingCoupleSpace()
-            }
-        }
-    }
-
-    suspend fun attemptFirebaseAutoSignIn(): Boolean {
-        if (!isFirebaseMode()) return false // Supabase seul : plus de connexion Firebase automatique
-        val res = FirebaseAuthManager.attemptAutoSignIn(context)
-        val user = res.getOrNull() ?: return false
-        _userSettings.update {
-            it.copy(
-                backendProvider = "firebase",
-                userId = user.uid,
-                displayName = it.displayName.takeIf { d -> d.isNotBlank() && d != "Moi" } ?: (user.displayName ?: "Moi"),
-                avatarUrl = it.avatarUrl.ifBlank { user.photoUrl?.toString().orEmpty() }
-            )
-        }
-        firebaseRepository.upsertMyProfile(
-            displayName = _userSettings.value.displayName,
-            bio = _userSettings.value.customStatus,
-            avatarUrl = _userSettings.value.avatarUrl,
-            moodEmoji = _userSettings.value.moodEmoji
-        )
-        return true
-    }
-
-    suspend fun signInWithGoogle(activityContext: Context): Result<String> {
-        val result = FirebaseAuthManager.signInWithGoogle(activityContext)
-        return result.map { user ->
-            val name = _userSettings.value.displayName.takeIf { it.isNotBlank() && it != "Moi" }
-                ?: user.displayName.orEmpty().ifBlank { "Moi" }
-            val avatar = _userSettings.value.avatarUrl.ifBlank { user.photoUrl?.toString().orEmpty() }
-            _userSettings.update {
-                it.copy(
-                    backendProvider = "firebase",
-                    userId = user.uid,
-                    displayName = name,
-                    avatarUrl = avatar
-                )
-            }
-            prefs.edit().putString("display_name", name).apply()
-            firebaseRepository.upsertMyProfile(
-                displayName = name,
-                bio = _userSettings.value.customStatus,
-                avatarUrl = avatar,
-                moodEmoji = _userSettings.value.moodEmoji,
-                email = user.email.orEmpty()
-            )
-            syncPendingPushToken()
-            user.uid
-        }
-    }
-
-    private fun applyFirebaseCoupleSpace(space: FirebaseCoupleSpace) {
-        val myUid = FirebaseAuthManager.currentUid()
-        if (myUid.isBlank()) return
-        val isP1 = myUid == space.partner1Id
-        val partnerId = if (isP1) space.partner2Id else space.partner1Id
-        val partnerName = if (isP1) space.partner2Name else space.partner1Name
-        val partnerAvatar = if (isP1) space.partner2Avatar else space.partner1Avatar
-        val partnerBio = if (isP1) space.partner2Bio else space.partner1Bio
-        val partnerLastSeen = if (isP1) space.partner2LastSeenMs else space.partner1LastSeenMs
-        val partnerTypingAt = if (isP1) space.partner2TypingAtMs else space.partner1TypingAtMs
-        val partnerRecordingAt = if (isP1) space.partner2RecordingAtMs else space.partner1RecordingAtMs
-        val myName = if (isP1) space.partner1Name else space.partner2Name
-        val myAvatar = if (isP1) space.partner1Avatar else space.partner2Avatar
-        val isPaired = space.status == "paired" && space.partner1Id.isNotBlank() && space.partner2Id.isNotBlank()
-        val localNickname = if (partnerId.isNotBlank()) {
-            prefs.getString("partner_custom_nickname_$partnerId", "")?.takeIf { it.isNotBlank() }
-        } else null
-        val displayPartner = localNickname ?: partnerName.ifBlank { if (isPaired) "Mon Partenaire" else "En attente..." }
-        val nowMs = System.currentTimeMillis()
-        val lastSeenLabel = when {
-            !isPaired -> "Hors ligne"
-            partnerLastSeen > 0L && nowMs - partnerLastSeen < 90_000L -> "En ligne"
-            partnerLastSeen > 0L -> formatLastSeen(partnerLastSeen.toString())
-            else -> partnerBio.ifBlank { "Connecté" }
-        }
-        _isPartnerOnline.value = isPaired && partnerLastSeen > 0L && (nowMs - partnerLastSeen < 90_000L)
-
-        val typingActive = isPaired && partnerTypingAt > 0L && (nowMs - partnerTypingAt) in 0L..6_000L
-        _partnerIsTyping.value = typingActive
-        typingResetJob?.cancel()
-        if (typingActive) {
-            val remaining = (6_000L - (nowMs - partnerTypingAt)).coerceIn(500L, 6_000L)
-            typingResetJob = repositoryScope.launch {
-                delay(remaining)
-                _partnerIsTyping.value = false
-            }
-        }
-
-        val recordingActive = isPaired && partnerRecordingAt > 0L && (nowMs - partnerRecordingAt) in 0L..10_000L
-        _partnerIsRecordingAudio.value = recordingActive
-        recordingResetJob?.cancel()
-        if (recordingActive) {
-            val remaining = (10_000L - (nowMs - partnerRecordingAt)).coerceIn(500L, 10_000L)
-            recordingResetJob = repositoryScope.launch {
-                delay(remaining)
-                _partnerIsRecordingAudio.value = false
-            }
-        }
-
-        _coupleSpace.value = CoupleSpaceEntity(
-            id = space.id,
-            pairingCode = space.pairingCode,
-            status = if (isPaired) "paired" else space.status,
-            partner1Id = space.partner1Id,
-            partner2Id = space.partner2Id,
-            partner1Name = myName.ifBlank { _userSettings.value.displayName.ifBlank { "Moi" } },
-            partner2Name = displayPartner,
-            partner1Avatar = myAvatar,
-            partner2Avatar = partnerAvatar,
-            partner1Status = _userSettings.value.customStatus.ifBlank { "En ligne" },
-            partner2Status = lastSeenLabel,
-            anniversaryDate = if (space.anniversaryDate > 0L) space.anniversaryDate else _coupleSpace.value.anniversaryDate,
-            loveQuote = space.loveQuote.ifBlank { _coupleSpace.value.loveQuote }
-        )
-        cacheLoveTime(_coupleSpace.value.anniversaryDate, _coupleSpace.value.loveQuote)
-        _userSettings.update {
-            it.copy(
-                coupleId = space.id,
-                displayName = myName.ifBlank { it.displayName },
-                avatarUrl = myAvatar.ifBlank { it.avatarUrl },
-                partnerNickname = displayPartner,
-                partnerAvatarUrl = partnerAvatar,
-                partnerBio = partnerBio,
-                partnerStatus = lastSeenLabel
-            )
-        }
-        prefs.edit().apply {
-            putString("fb_pairing_code", space.pairingCode)
-            putString("fb_couple_id", space.id)
-            putString("fb_couple_status", if (isPaired) "paired" else space.status)
-            putString("fb_partner_name", displayPartner)
-            putString("fb_user1_id", space.partner1Id)
-            putString("fb_user2_id", space.partner2Id)
-            apply()
-        }
-    }
-
-    private fun mapFirebaseMessage(fm: com.example.mikayala.data.firebase.FirebaseMessage, uid: String): MessageEntity {
-        val createdMs = fm.createdAt?.toDate()?.time ?: System.currentTimeMillis()
-        val cachedMedia = fm.storagePath?.takeIf { it.isNotBlank() }?.let { mediaUrlCache[it] }
-        return MessageEntity(
-            id = fm.id,
-            coupleId = fm.coupleId,
-            senderId = fm.senderId,
-            receiverId = fm.receiverId,
-            content = if (fm.isDeletedForEveryone) "Ce message a été supprimé" else fm.content,
-            type = fm.type,
-            mediaUrl = fm.mediaUrl?.takeIf { it.isNotBlank() } ?: cachedMedia,
-            storagePath = fm.storagePath,
-            duration = fm.duration.toInt(),
-            createdAt = createdMs,
-            status = fm.status,
-            deliveredAt = fm.deliveredAtMs,
-            readAt = fm.readAtMs,
-            isViewOnce = fm.isViewOnce,
-            isViewed = fm.isViewed,
-            isStarred = synchronized(starredIds) { fm.id in starredIds },
-            isPinned = fm.isPinned,
-            isDeletedForEveryone = fm.isDeletedForEveryone,
-            deletedFor = if (synchronized(hiddenIds) { fm.id in hiddenIds }) listOf(uid) else emptyList(),
-            editedAt = fm.editedAtMs,
-            reactions = fm.reactions,
-            replyToId = fm.replyToId,
-            replyToSender = fm.replyToSender,
-            replyToContent = fm.replyToContent
-        )
-    }
-
-    fun startFirebaseListeners(coupleId: String) {
-        val uid = FirebaseAuthManager.currentUid()
-        if (uid.isBlank() || coupleId.isBlank()) return
-        if (firebaseListeningCoupleId == coupleId && firebaseListenersJob?.isActive == true) return
-        stopFirebaseListeners()
-        firebaseListeningCoupleId = coupleId
-        firebaseListenersJob = repositoryScope.launch {
-            launch {
-                firebaseRepository.observeCoupleSpace(coupleId)
-                    .catch { Log.w("FirebaseSync", "Couple observer stopped: ${it.message}") }
-                    .collect { space ->
-                        if (space != null) applyFirebaseCoupleSpace(space)
-                    }
-            }
-            launch {
-                firebaseRepository.observeMessages(coupleId, uid)
-                    .catch { Log.w("FirebaseSync", "Messages observer stopped: ${it.message}") }
-                    .collect { list ->
-                        val mapped = list.map { fm -> mapFirebaseMessage(fm, uid) }
-                        if (mapped.size < 200) _hasOlderMessages.value = false
-                        val liveIds = mapped.mapTo(HashSet(mapped.size)) { it.id }
-                        val minLiveCreatedAt = mapped.minOfOrNull { it.createdAt } ?: Long.MAX_VALUE
-                        _messages.update { cur ->
-                            val olderKept = cur.filter {
-                                it.id !in liveIds && it.createdAt < minLiveCreatedAt && (it.coupleId == coupleId || it.coupleId.isEmpty())
-                            }
-                            (olderKept + mapped).sortedBy { it.createdAt }
-                        }
-                        for (m in mapped) {
-                            if (!m.storagePath.isNullOrBlank() && m.mediaUrl.isNullOrBlank()) {
-                                fetchAndApplySignedUrl(m.id, m.storagePath)
-                            }
-                        }
-                        val toDeliver = mapped.filter { it.senderId != uid && it.status == "sent" }.map { it.id }
-                        if (toDeliver.isNotEmpty()) {
-                            markMessagesDelivered(coupleId)
-                        }
-                    }
-            }
-            launch {
-                firebaseRepository.observeVaultItems(coupleId, uid)
-                    .catch { Log.w("FirebaseSync", "Vault observer stopped: ${it.message}") }
-                    .collect { items ->
-                        _vaultItems.value = items.map { fv ->
-                            VaultItemEntity(
-                                id = fv.id,
-                                coupleId = fv.coupleId,
-                                title = fv.title,
-                                type = fv.type,
-                                category = fv.category,
-                                caption = fv.caption,
-                                mediaUrl = fv.mediaUrl,
-                                addedBy = fv.addedBy,
-                                addedByName = fv.addedByName,
-                                dateAdded = if (fv.dateAddedMs > 0L) fv.dateAddedMs else (fv.createdAt?.toDate()?.time ?: System.currentTimeMillis())
-                            )
-                        }.sortedByDescending { it.dateAdded }
-                    }
-            }
-            launch {
-                firebaseRepository.observeEvents(coupleId, uid)
-                    .catch { Log.w("FirebaseSync", "Events observer stopped: ${it.message}") }
-                    .collect { evs ->
-                        val mapped = evs.map { fe ->
-                            CoupleEventEntity(
-                                id = fe.id,
-                                title = fe.title,
-                                date = fe.dateMs,
-                                category = fe.category,
-                                note = fe.note,
-                                isRecurring = fe.isRecurring
-                            )
-                        }.sortedBy { it.date }
-                        _events.value = mapped
-                        mapped.forEach { scheduleEventReminder(it) }
-                    }
-            }
-            launch {
-                firebaseRepository.observeGames(coupleId, uid)
-                    .catch { Log.w("FirebaseSync", "Games observer stopped: ${it.message}") }
-                    .collect { items ->
-                        val coupons = mutableListOf<LoveCouponEntity>()
-                        val buckets = mutableListOf<CoupleBucketItemEntity>()
-                        val quizzes = mutableListOf<QuizItemEntity>()
-                        val dilemmas = mutableListOf<CoupleDilemmaEntity>()
-                        val truths = mutableListOf<TruthOrDareEntity>()
-                        val milestones = mutableListOf<LoveMilestoneEntity>()
-                        val capsules = mutableListOf<LoveCapsuleEntity>()
-                        for (g in items) {
-                            try {
-                                when (g.kind) {
-                                    "coupon" -> coupons.add(localGamesJson.decodeFromString(LoveCouponEntity.serializer(), g.payloadJson))
-                                    "bucket" -> buckets.add(localGamesJson.decodeFromString(CoupleBucketItemEntity.serializer(), g.payloadJson))
-                                    "quiz" -> quizzes.add(localGamesJson.decodeFromString(QuizItemEntity.serializer(), g.payloadJson))
-                                    "dilemma" -> dilemmas.add(localGamesJson.decodeFromString(CoupleDilemmaEntity.serializer(), g.payloadJson))
-                                    "truth_dare" -> truths.add(localGamesJson.decodeFromString(TruthOrDareEntity.serializer(), g.payloadJson))
-                                    "milestone" -> milestones.add(localGamesJson.decodeFromString(LoveMilestoneEntity.serializer(), g.payloadJson))
-                                    "capsule" -> capsules.add(localGamesJson.decodeFromString(LoveCapsuleEntity.serializer(), g.payloadJson))
-                                }
-                            } catch (e: Exception) {
-                                Log.w("FirebaseSync", "Game decode error (${g.kind}): ${e.message}")
-                            }
-                        }
-                        // Liste serveur = vérité partagée : une suppression faite par le partenaire disparaît aussi ici
-                        // (avant, une catégorie vidée gardait ses anciens éléments locaux).
-                        if (items.isEmpty()) return@collect
-                        _coupons.value = coupons
-                        _bucketList.value = buckets
-                        _quizItems.value = quizzes
-                        _dilemmas.value = dilemmas
-                        _truthOrDare.value = truths
-                        _milestones.value = milestones
-                        _loveCapsules.value = capsules
-                    }
-            }
-            launch {
-                firebaseRepository.observeCallSignals(coupleId, uid)
-                    .catch { Log.w("FirebaseSync", "Calls observer stopped: ${it.message}") }
-                    .collect { signals -> handleFirebaseCallSignals(signals, uid) }
-            }
-        }
-    }
-
-    fun stopFirebaseListeners() {
-        firebaseListenersJob?.cancel()
-        firebaseListenersJob = null
-        firebaseListeningCoupleId = ""
-        activeFirebaseIncomingCall = null
-    }
-
-    suspend fun recoverCoupleFromFirebase(): CoupleRecoveryResult {
-        val uid = FirebaseAuthManager.currentUid()
-        if (uid.isBlank()) return CoupleRecoveryResult.NoSession
-        val res = firebaseRepository.findMyCoupleSpaces()
-        if (res.isFailure) {
-            return CoupleRecoveryResult.ServerUnavailable(
-                res.exceptionOrNull()?.message ?: "Firebase indisponible",
-                _coupleSpace.value.isPaired
-            )
-        }
-        val spaces = res.getOrNull().orEmpty()
-        val paired = spaces.filter { it.status == "paired" && it.partner1Id.isNotBlank() && it.partner2Id.isNotBlank() }
-        val waiting = spaces.firstOrNull { it.status == "waiting" }
-        return when {
-            paired.size > 1 -> {
-                val items = paired.map { s ->
-                    val pId = if (s.partner1Id == uid) s.partner2Id else s.partner1Id
-                    val pName = if (s.partner1Id == uid) s.partner2Name else s.partner1Name
-                    CoupleSummaryItem(
-                        coupleId = s.id,
-                        pairingCode = s.pairingCode,
-                        status = "paired",
-                        partnerId = pId,
-                        partnerName = pName.ifBlank { "Mon Partenaire" },
-                        user1Id = s.partner1Id,
-                        user2Id = s.partner2Id,
-                        isPaired = true
-                    )
-                }
-                CoupleRecoveryResult.MultipleCouplesFound(items)
-            }
-            paired.size == 1 -> {
-                val selected = paired.first()
-                applyFirebaseCoupleSpace(selected)
-                startFirebaseListeners(selected.id)
-                CoupleRecoveryResult.SingleCoupleFound(_coupleSpace.value)
-            }
-            waiting != null -> {
-                applyFirebaseCoupleSpace(waiting)
-                CoupleRecoveryResult.WaitingCouple(waiting.pairingCode)
-            }
-            else -> {
-                clearCoupleCache()
-                CoupleRecoveryResult.NoCoupleFound
-            }
-        }
-    }
-
     suspend fun findExistingCoupleSpace(): Boolean {
-        if (isFirebaseMode()) {
-            val result = recoverCoupleFromFirebase()
-            return when (result) {
-                is CoupleRecoveryResult.SingleCoupleFound -> true
-                is CoupleRecoveryResult.MultipleCouplesFound -> {
-                    val first = result.couples.first()
-                    activateCouple(first)
-                    true
-                }
-                is CoupleRecoveryResult.ServerUnavailable -> result.keptCachedCouple
-                else -> false
-            }
-        }
         val result = recoverCoupleFromSupabase()
         return when (result) {
             is CoupleRecoveryResult.SingleCoupleFound -> true
@@ -1329,24 +743,16 @@ class MikayalaRepository(private val context: Context) {
     }
 
     fun clearCoupleCache() {
+        clearCachedAvatar(KEY_PARTNER_AVATAR_CACHE)
         prefs.edit().apply {
-            if (isFirebaseMode()) {
-                remove("fb_pairing_code")
-                remove("fb_couple_id")
-                remove("fb_couple_status")
-                remove("fb_partner_name")
-                remove("fb_user1_id")
-                remove("fb_user2_id")
-            } else {
-                remove("pairing_code")
-                remove("couple_id")
-                remove("couple_status")
-                remove("partner_name")
-                remove("user1_id")
-                remove("user2_id")
-                remove("partner_1_id")
-                remove("partner_2_id")
-            }
+            remove("pairing_code")
+            remove("couple_id")
+            remove("couple_status")
+            remove("partner_name")
+            remove("user1_id")
+            remove("user2_id")
+            remove("partner_1_id")
+            remove("partner_2_id")
             apply()
         }
         _coupleSpace.value = CoupleSpaceEntity()
@@ -1369,26 +775,17 @@ class MikayalaRepository(private val context: Context) {
         val normalizedStatus = if (isPaired) "paired" else if (code.isNotEmpty()) "waiting" else "none"
 
         prefs.edit().apply {
-            if (isFirebaseMode()) {
-                putString("fb_pairing_code", code)
-                putString("fb_partner_name", partnerName)
-                putString("fb_couple_status", normalizedStatus)
-                if (coupleId.isNotEmpty()) putString("fb_couple_id", coupleId)
-                if (u1Id.isNotEmpty()) putString("fb_user1_id", u1Id)
-                if (u2Id.isNotEmpty()) putString("fb_user2_id", u2Id)
-            } else {
-                putString("pairing_code", code)
-                putString("partner_name", partnerName)
-                putString("couple_status", normalizedStatus)
-                if (coupleId.isNotEmpty()) {
-                    putString("couple_id", coupleId)
-                }
-                if (u1Id.isNotEmpty()) {
-                    putString("user1_id", u1Id)
-                }
-                if (u2Id.isNotEmpty()) {
-                    putString("user2_id", u2Id)
-                }
+            putString("pairing_code", code)
+            putString("partner_name", partnerName)
+            putString("couple_status", normalizedStatus)
+            if (coupleId.isNotEmpty()) {
+                putString("couple_id", coupleId)
+            }
+            if (u1Id.isNotEmpty()) {
+                putString("user1_id", u1Id)
+            }
+            if (u2Id.isNotEmpty()) {
+                putString("user2_id", u2Id)
             }
             apply()
         }
@@ -1441,9 +838,6 @@ class MikayalaRepository(private val context: Context) {
     }
 
     fun getCurrentUserId(): String {
-        if (isFirebaseMode()) {
-            return FirebaseAuthManager.currentUid()
-        }
         val sessionUid = supabaseService.getCurrentSessionUid()
         val cachedUid = prefs.getString("user_id", "") ?: ""
         if (!sessionUid.isNullOrEmpty()) {
@@ -1462,7 +856,6 @@ class MikayalaRepository(private val context: Context) {
 
         val myUserId = getCurrentUserId()
         if (myUserId.isNotEmpty() && message.senderId == myUserId) return true
-        if (isFirebaseMode()) return false
 
         val authUid = supabaseService.getCurrentSessionUid()
         if (!authUid.isNullOrEmpty() && message.senderId == authUid) return true
@@ -1487,7 +880,7 @@ class MikayalaRepository(private val context: Context) {
     }
 
     fun resolveCoupleMembers(): Pair<String, String> {
-        val authUid = if (isFirebaseMode()) FirebaseAuthManager.currentUid() else (supabaseService.getCurrentSessionUid() ?: getCurrentUserId())
+        val authUid = supabaseService.getCurrentSessionUid() ?: getCurrentUserId()
         val cachedUid = prefs.getString("user_id", "") ?: ""
         val couple = _coupleSpace.value
         val user1 = couple.partner1Id
@@ -1520,10 +913,6 @@ class MikayalaRepository(private val context: Context) {
         val couple = _coupleSpace.value
         val (myUserId, partnerUserId) = resolveCoupleMembers()
         if (!couple.isPaired || couple.id.isBlank() || myUserId.isBlank()) return
-        if (isFirebaseMode()) {
-            startFirebaseListeners(couple.id)
-            return
-        }
 
         supabaseService.subscribeToMessagesRealtime(
             coupleId = couple.id,
@@ -1586,7 +975,6 @@ class MikayalaRepository(private val context: Context) {
     }
 
     fun disconnectRealtime() {
-        stopFirebaseListeners()
         supabaseService.unsubscribeRealtime()
         _isPartnerOnline.value = false
         _partnerIsTyping.value = false
@@ -1598,24 +986,6 @@ class MikayalaRepository(private val context: Context) {
     }
 
     fun onAppBackground() {
-        if (isFirebaseMode()) {
-            val couple = _coupleSpace.value
-            val uid = FirebaseAuthManager.currentUid()
-            if (couple.id.isNotBlank() && uid.isNotBlank()) {
-                val isP1 = uid == couple.partner1Id
-                val fields = mutableMapOf<String, Any>(
-                    (if (isP1) "partner1TypingAtMs" else "partner2TypingAtMs") to 0L,
-                    (if (isP1) "partner1RecordingAtMs" else "partner2RecordingAtMs") to 0L
-                )
-                if (_userSettings.value.lastSeenPrivacy != "nobody") {
-                    fields[if (isP1) "partner1LastSeenMs" else "partner2LastSeenMs"] = System.currentTimeMillis()
-                }
-                repositoryScope.launch {
-                    firebaseRepository.updateCoupleProfileAndMeta(couple.id, fields)
-                }
-            }
-            return
-        }
         supabaseService.untrackPresence()
         repositoryScope.launch {
             try {
@@ -1627,20 +997,6 @@ class MikayalaRepository(private val context: Context) {
     }
 
     fun onAppForeground() {
-        if (isFirebaseMode()) {
-            val couple = _coupleSpace.value
-            val uid = FirebaseAuthManager.currentUid()
-            if (couple.isPaired && couple.id.isNotBlank() && uid.isNotBlank()) {
-                startFirebaseListeners(couple.id)
-                if (_userSettings.value.lastSeenPrivacy != "nobody") {
-                    val isP1 = uid == couple.partner1Id
-                    repositoryScope.launch {
-                        firebaseService.touchPresence(couple.id, isP1)
-                    }
-                }
-            }
-            return
-        }
         val myUserId = getCurrentUserId()
         if (_userSettings.value.lastSeenPrivacy != "nobody") supabaseService.retrackPresence(myUserId)
         lastProfilesSyncAt = 0L // statut du partenaire rafraîchi à la prochaine synchronisation
@@ -1648,33 +1004,11 @@ class MikayalaRepository(private val context: Context) {
     }
 
     fun sendTypingBroadcast(isTyping: Boolean) {
-        if (isFirebaseMode()) {
-            val couple = _coupleSpace.value
-            val uid = FirebaseAuthManager.currentUid()
-            if (!couple.isPaired || couple.id.isBlank() || uid.isBlank()) return
-            val now = System.currentTimeMillis()
-            if (isTyping && now - lastFirebaseTypingSentAt < 2_500L) return
-            lastFirebaseTypingSentAt = if (isTyping) now else 0L
-            val isP1 = uid == couple.partner1Id
-            repositoryScope.launch { firebaseService.setTypingState(couple.id, isP1, isTyping) }
-            return
-        }
         val myUserId = getCurrentUserId()
         supabaseService.broadcastTyping(isTyping, myUserId)
     }
 
     fun sendRecordingBroadcast(isRecording: Boolean) {
-        if (isFirebaseMode()) {
-            val couple = _coupleSpace.value
-            val uid = FirebaseAuthManager.currentUid()
-            if (!couple.isPaired || couple.id.isBlank() || uid.isBlank()) return
-            val now = System.currentTimeMillis()
-            if (isRecording && now - lastFirebaseRecordingSentAt < 2_500L) return
-            lastFirebaseRecordingSentAt = if (isRecording) now else 0L
-            val isP1 = uid == couple.partner1Id
-            repositoryScope.launch { firebaseService.setRecordingState(couple.id, isP1, isRecording) }
-            return
-        }
         val myUserId = getCurrentUserId()
         supabaseService.broadcastRecording(isRecording, myUserId)
     }
@@ -1689,27 +1023,6 @@ class MikayalaRepository(private val context: Context) {
         if (!signingInFlight.add(storagePath)) return
         repositoryScope.launch {
             try {
-                if (isFirebaseMode()) {
-                    if (!forceRefresh) {
-                        val cached = mediaUrlCache[storagePath]?.takeIf {
-                            !storagePath.startsWith("supa:") || com.example.mikayala.util.SignedUrls.isUsable(it)
-                        }
-                        if (cached != null) {
-                            _messages.update { cur -> cur.map {
-                                if (it.id == messageId) it.copy(mediaUrl = cached) else it
-                            } }
-                            return@launch
-                        }
-                    }
-                    val url = resolveFirebaseOrSupabaseMediaUrl(_coupleSpace.value.id, storagePath)
-                    if (url != null) {
-                        mediaUrlCache[storagePath] = url
-                        _messages.update { cur -> cur.map {
-                            if (it.id == messageId) it.copy(mediaUrl = url) else it
-                        } }
-                    }
-                    return@launch
-                }
                 if (!forceRefresh) {
                     val cached = mediaUrlCache[storagePath]?.takeIf { com.example.mikayala.util.SignedUrls.isUsable(it) }
                     if (cached != null) {
@@ -2020,36 +1333,6 @@ class MikayalaRepository(private val context: Context) {
         // If connected to internet, post to active backend
         if (hasNetwork) {
             repositoryScope.launch {
-                if (isFirebaseMode()) {
-                    val memberUids = listOf(couple.partner1Id, couple.partner2Id).filter { it.isNotBlank() }.distinct()
-                    val res = firebaseRepository.sendMessage(
-                        messageId = messageUuid,
-                        coupleId = coupleId,
-                        memberUids = memberUids,
-                        receiverId = partnerId,
-                        content = content,
-                        type = type,
-                        mediaUrl = mediaUrl,
-                        duration = duration,
-                        isViewOnce = isViewOnce,
-                        replyToId = replyToId,
-                        replyToSender = replyToSender,
-                        replyToContent = replyToContent
-                    )
-                    endOutgoing(messageUuid)
-                    if (res.isFailure) {
-                        _messages.update { cur -> cur.map { if (it.id == messageUuid) it.copy(status = "failed") else it } }
-                        _actionErrors.tryEmit("Envoi Firebase échoué : ${res.exceptionOrNull()?.message ?: "erreur réseau"}")
-                    } else {
-                        // Seuls ces types sont acceptés par le serveur de notifications : les autres
-                        // (jeux, position, document…) étaient refusés et n'arrivaient jamais.
-                        if (type != "call_event") {
-                            val pushType = if (type in setOf("audio", "image", "video")) type else "chat_message"
-                            notifyPartnerAfterInsert(pushType, pushPreviewFor(type, content), messageUuid)
-                        }
-                    }
-                    return@launch
-                }
                 val success = try { supabaseService.postMessageEntity(pendingMsg) } finally { endOutgoing(messageUuid) }
                 Log.d("MikayalaRepository", "[MIKAYALA_MESSAGE] postMessageEntity result=$success for ID $messageUuid")
                 if (success) {
@@ -2115,41 +1398,7 @@ class MikayalaRepository(private val context: Context) {
                     status = "pending"
                 )
                 beginOutgoing(pendingMsg)
-                if (!isFirebaseMode()) saveLocalMessagesCache()
-
-                if (isFirebaseMode()) {
-                    val uploadRes = uploadFirebaseOrSupabaseMedia(coupleId, storagePath, bytes, "audio/mp4")
-                    val (storedPath, downloadUrl) = uploadRes.getOrNull() ?: run {
-                        endOutgoing(messageId)
-                        _messages.update { cur -> cur.map { if (it.id == messageId) it.copy(status = "failed") else it } }
-                        _actionErrors.tryEmit(uploadRes.exceptionOrNull()?.message ?: "Envoi vocal échoué.")
-                        return@launch
-                    }
-                    mediaUrlCache[storedPath] = downloadUrl
-                    val memberUids = listOf(couple.partner1Id, couple.partner2Id).filter { it.isNotBlank() }.distinct()
-                    val insertRes = firebaseRepository.sendMessage(
-                        messageId = messageId,
-                        coupleId = coupleId,
-                        memberUids = memberUids,
-                        receiverId = partnerId,
-                        content = pendingMsg.content,
-                        type = "audio",
-                        mediaUrl = downloadUrl,
-                        storagePath = storedPath,
-                        duration = pendingMsg.duration
-                    )
-                    endOutgoing(messageId)
-                    if (insertRes.isSuccess) {
-                        _messages.update { cur -> cur.map {
-                            if (it.id == messageId) it.copy(status = "sent", mediaUrl = downloadUrl, storagePath = storedPath) else it
-                        } }
-                        notifyPartnerAfterInsert("audio", "🎤 Note vocale reçue", messageId)
-                    } else {
-                        _messages.update { cur -> cur.map { if (it.id == messageId) it.copy(status = "failed") else it } }
-                        _actionErrors.tryEmit("Envoi vocal Firestore échoué : ${insertRes.exceptionOrNull()?.message ?: "erreur"}")
-                    }
-                    return@launch
-                }
+                saveLocalMessagesCache()
 
                 // 3. Envoi via Supabase si réseau disponible
                 if (hasNetwork) {
@@ -2239,41 +1488,6 @@ class MikayalaRepository(private val context: Context) {
                 beginOutgoing(pendingMsg)
                 Log.d("MikayalaRepository", "[MIKAYALA_MEDIA] messageId=$messageId type=image storagePath=$storagePath UPLOAD START")
 
-                if (isFirebaseMode()) {
-                    val uploadRes = uploadFirebaseOrSupabaseMedia(coupleId, storagePath, webpBytes, "image/webp")
-                    val (storedPath, downloadUrl) = uploadRes.getOrNull() ?: run {
-                        endOutgoing(messageId)
-                        _messages.update { cur -> cur.map { if (it.id == messageId) it.copy(status = "failed") else it } }
-                        _actionErrors.tryEmit(uploadRes.exceptionOrNull()?.message ?: "Envoi photo échoué.")
-                        return@launch
-                    }
-                    mediaUrlCache[storedPath] = downloadUrl
-                    val memberUids = listOf(couple.partner1Id, couple.partner2Id).filter { it.isNotBlank() }.distinct()
-                    val insertRes = firebaseRepository.sendMessage(
-                        messageId = messageId,
-                        coupleId = coupleId,
-                        memberUids = memberUids,
-                        receiverId = partnerId,
-                        content = contentText,
-                        type = "image",
-                        mediaUrl = downloadUrl,
-                        storagePath = storedPath,
-                        isViewOnce = isViewOnce
-                    )
-                    endOutgoing(messageId)
-                    if (insertRes.isSuccess) {
-                        _messages.update { cur -> cur.map {
-                            if (it.id == messageId) it.copy(status = "sent", mediaUrl = downloadUrl, storagePath = storedPath) else it
-                        } }
-                        deleteOutgoingCopy(localCopy)
-                        notifyPartnerAfterInsert("image", contentText, messageId)
-                    } else {
-                        _messages.update { cur -> cur.map { if (it.id == messageId) it.copy(status = "failed") else it } }
-                        _actionErrors.tryEmit("Envoi photo Firestore échoué.")
-                    }
-                    return@launch
-                }
-
                 val uploadedPath = supabaseService.uploadMessageMedia(coupleId, storagePath, webpBytes, "image/webp")
                 val uploadSuccess = uploadedPath != null
                 if (!uploadSuccess) {
@@ -2347,40 +1561,6 @@ class MikayalaRepository(private val context: Context) {
                 )
                 beginOutgoing(pendingMsg)
                 Log.d("MikayalaRepository", "[MIKAYALA_MEDIA] messageId=$messageId type=video storagePath=$storagePath UPLOAD START")
-
-                if (isFirebaseMode()) {
-                    val uploadRes = uploadFirebaseOrSupabaseMedia(coupleId, storagePath, bytes, "video/mp4")
-                    val (storedPath, downloadUrl) = uploadRes.getOrNull() ?: run {
-                        endOutgoing(messageId)
-                        _messages.update { cur -> cur.map { if (it.id == messageId) it.copy(status = "failed") else it } }
-                        _actionErrors.tryEmit(uploadRes.exceptionOrNull()?.message ?: "Envoi vidéo échoué.")
-                        return@launch
-                    }
-                    mediaUrlCache[storedPath] = downloadUrl
-                    val memberUids = listOf(couple.partner1Id, couple.partner2Id).filter { it.isNotBlank() }.distinct()
-                    val insertRes = firebaseRepository.sendMessage(
-                        messageId = messageId,
-                        coupleId = coupleId,
-                        memberUids = memberUids,
-                        receiverId = partnerId,
-                        content = contentText,
-                        type = "video",
-                        mediaUrl = downloadUrl,
-                        storagePath = storedPath
-                    )
-                    endOutgoing(messageId)
-                    if (insertRes.isSuccess) {
-                        _messages.update { cur -> cur.map {
-                            if (it.id == messageId) it.copy(status = "sent", mediaUrl = downloadUrl, storagePath = storedPath) else it
-                        } }
-                        notifyPartnerAfterInsert("video", contentText, messageId)
-                        try { videoFile.delete() } catch (_: Exception) {}
-                    } else {
-                        _messages.update { cur -> cur.map { if (it.id == messageId) it.copy(status = "failed") else it } }
-                        _actionErrors.tryEmit("Envoi vidéo Firestore échoué.")
-                    }
-                    return@launch
-                }
 
                 val uploadedPath = supabaseService.uploadMessageMedia(coupleId, storagePath, bytes, "video/mp4")
                 val uploadSuccess = uploadedPath != null
@@ -2476,41 +1656,6 @@ class MikayalaRepository(private val context: Context) {
                 beginOutgoing(pendingMsg)
                 Log.d("MikayalaRepository", "[MIKAYALA_MEDIA] messageId=$messageId type=image storagePath=$storagePath UPLOAD START")
 
-                if (isFirebaseMode()) {
-                    val uploadRes = uploadFirebaseOrSupabaseMedia(coupleId, storagePath, bytes, "image/webp")
-                    val (storedPath, downloadUrl) = uploadRes.getOrNull() ?: run {
-                        endOutgoing(messageId)
-                        _messages.update { cur -> cur.map { if (it.id == messageId) it.copy(status = "failed") else it } }
-                        _actionErrors.tryEmit(uploadRes.exceptionOrNull()?.message ?: "Envoi photo échoué.")
-                        return@launch
-                    }
-                    mediaUrlCache[storedPath] = downloadUrl
-                    val memberUids = listOf(couple.partner1Id, couple.partner2Id).filter { it.isNotBlank() }.distinct()
-                    val insertRes = firebaseRepository.sendMessage(
-                        messageId = messageId,
-                        coupleId = coupleId,
-                        memberUids = memberUids,
-                        receiverId = partnerId,
-                        content = contentText,
-                        type = "image",
-                        mediaUrl = downloadUrl,
-                        storagePath = storedPath,
-                        isViewOnce = isViewOnce
-                    )
-                    endOutgoing(messageId)
-                    if (insertRes.isSuccess) {
-                        _messages.update { cur -> cur.map {
-                            if (it.id == messageId) it.copy(status = "sent", mediaUrl = downloadUrl, storagePath = storedPath) else it
-                        } }
-                        deleteOutgoingCopy(localCopy)
-                        notifyPartnerAfterInsert("image", contentText, messageId)
-                    } else {
-                        _messages.update { cur -> cur.map { if (it.id == messageId) it.copy(status = "failed") else it } }
-                        _actionErrors.tryEmit("Envoi photo Firestore échoué.")
-                    }
-                    return@launch
-                }
-
                 val uploadedPath = supabaseService.uploadMessageMedia(coupleId, storagePath, bytes, "image/webp")
                 val uploadSuccess = uploadedPath != null
                 if (!uploadSuccess) {
@@ -2590,41 +1735,6 @@ class MikayalaRepository(private val context: Context) {
                 beginOutgoing(pendingMsg)
                 Log.d("MikayalaRepository", "[MIKAYALA_MEDIA] messageId=$messageId type=camera_photo storagePath=$storagePath UPLOAD START")
 
-                if (isFirebaseMode()) {
-                    val uploadRes = uploadFirebaseOrSupabaseMedia(coupleId, storagePath, bytes, "image/webp")
-                    val (storedPath, downloadUrl) = uploadRes.getOrNull() ?: run {
-                        endOutgoing(messageId)
-                        _messages.update { cur -> cur.map { if (it.id == messageId) it.copy(status = "failed") else it } }
-                        _actionErrors.tryEmit(uploadRes.exceptionOrNull()?.message ?: "Envoi photo échoué.")
-                        return@launch
-                    }
-                    mediaUrlCache[storedPath] = downloadUrl
-                    val memberUids = listOf(couple.partner1Id, couple.partner2Id).filter { it.isNotBlank() }.distinct()
-                    val insertRes = firebaseRepository.sendMessage(
-                        messageId = messageId,
-                        coupleId = coupleId,
-                        memberUids = memberUids,
-                        receiverId = partnerId,
-                        content = contentText,
-                        type = "image",
-                        mediaUrl = downloadUrl,
-                        storagePath = storedPath,
-                        isViewOnce = isViewOnce
-                    )
-                    endOutgoing(messageId)
-                    if (insertRes.isSuccess) {
-                        _messages.update { cur -> cur.map {
-                            if (it.id == messageId) it.copy(status = "sent", mediaUrl = downloadUrl, storagePath = storedPath) else it
-                        } }
-                        deleteOutgoingCopy(localCopy)
-                        notifyPartnerAfterInsert("image", contentText, messageId)
-                    } else {
-                        _messages.update { cur -> cur.map { if (it.id == messageId) it.copy(status = "failed") else it } }
-                        _actionErrors.tryEmit("Envoi photo Firestore échoué.")
-                    }
-                    return@launch
-                }
-
                 val uploadedPath = supabaseService.uploadMessageMedia(coupleId, storagePath, bytes, "image/webp")
                 val uploadSuccess = uploadedPath != null
                 if (!uploadSuccess) {
@@ -2702,40 +1812,6 @@ class MikayalaRepository(private val context: Context) {
                 beginOutgoing(pendingMsg)
                 Log.d("MikayalaRepository", "[MIKAYALA_MEDIA] messageId=$messageId type=video storagePath=$storagePath UPLOAD START")
 
-                if (isFirebaseMode()) {
-                    val uploadRes = uploadFirebaseOrSupabaseMedia(coupleId, storagePath, bytes, "video/mp4")
-                    val (storedPath, downloadUrl) = uploadRes.getOrNull() ?: run {
-                        endOutgoing(messageId)
-                        _messages.update { cur -> cur.map { if (it.id == messageId) it.copy(status = "failed") else it } }
-                        _actionErrors.tryEmit(uploadRes.exceptionOrNull()?.message ?: "Envoi vidéo échoué.")
-                        return@launch
-                    }
-                    mediaUrlCache[storedPath] = downloadUrl
-                    val memberUids = listOf(couple.partner1Id, couple.partner2Id).filter { it.isNotBlank() }.distinct()
-                    val insertRes = firebaseRepository.sendMessage(
-                        messageId = messageId,
-                        coupleId = coupleId,
-                        memberUids = memberUids,
-                        receiverId = partnerId,
-                        content = pendingMsg.content,
-                        type = "video",
-                        mediaUrl = downloadUrl,
-                        storagePath = storedPath
-                    )
-                    endOutgoing(messageId)
-                    if (insertRes.isSuccess) {
-                        _messages.update { cur -> cur.map {
-                            if (it.id == messageId) it.copy(status = "sent", mediaUrl = downloadUrl, storagePath = storedPath) else it
-                        } }
-                        deleteOutgoingCopy(localCopy)
-                        notifyPartnerAfterInsert("video", pendingMsg.content, messageId)
-                    } else {
-                        _messages.update { cur -> cur.map { if (it.id == messageId) it.copy(status = "failed") else it } }
-                        _actionErrors.tryEmit("Envoi vidéo Firestore échoué.")
-                    }
-                    return@launch
-                }
-
                 val uploadedPath = supabaseService.uploadMessageMedia(coupleId, storagePath, bytes, "video/mp4")
                 val uploadSuccess = uploadedPath != null
                 if (!uploadSuccess) {
@@ -2782,35 +1858,6 @@ class MikayalaRepository(private val context: Context) {
                 val bytes = inputStream?.readBytes()
                 inputStream?.close()
                 if (bytes != null) {
-                    if (isFirebaseMode()) {
-                        val messageId = UUID.randomUUID().toString()
-                        val cleanName = fileName.replace(Regex("[^A-Za-z0-9._-]"), "_").takeLast(80).ifBlank { "document" }
-                        val storagePath = "${couple.id}/documents/${messageId}_$cleanName"
-                        val mime = try { context.contentResolver.getType(uri) } catch (_: Exception) { null } ?: "application/octet-stream"
-                        val uploadRes = uploadFirebaseOrSupabaseMedia(couple.id, storagePath, bytes, mime)
-                        val (storedPath, downloadUrl) = uploadRes.getOrNull() ?: run {
-                            _actionErrors.tryEmit(uploadRes.exceptionOrNull()?.message ?: "Envoi document échoué.")
-                            return@launch
-                        }
-                        mediaUrlCache[storedPath] = downloadUrl
-                        val memberUids = listOf(couple.partner1Id, couple.partner2Id).filter { it.isNotBlank() }.distinct()
-                        val insertRes = firebaseRepository.sendMessage(
-                            messageId = messageId,
-                            coupleId = couple.id,
-                            memberUids = memberUids,
-                            receiverId = partnerId,
-                            content = fileName,
-                            type = "document",
-                            mediaUrl = downloadUrl,
-                            storagePath = storedPath
-                        )
-                        if (insertRes.isSuccess) {
-                            notifyPartnerAfterInsert("chat_message", "📄 $fileName", messageId)
-                        } else {
-                            _actionErrors.tryEmit("Envoi document Firestore échoué.")
-                        }
-                        return@launch
-                    }
                     // 1) Bucket privé messages-media + URL signée (comme photos, vocaux et vidéos)
                     if (sendDocumentViaSignedStorage(uri, fileName, bytes)) return@launch
                     // 2) Repli transitoire : ancien envoi chat_media (URL publique) tant que
@@ -2825,15 +1872,11 @@ class MikayalaRepository(private val context: Context) {
                 }
             } catch (e: Exception) {
                 Log.e("MikayalaRepository", "Failed to send document: ${e.message}")
-                if (isFirebaseMode()) {
-                    _actionErrors.tryEmit("Impossible d'envoyer le document.")
-                } else {
-                    sendMessage(
-                        content = fileName,
-                        type = "document",
-                        mediaUrl = uri.toString()
-                    )
-                }
+                sendMessage(
+                    content = fileName,
+                    type = "document",
+                    mediaUrl = uri.toString()
+                )
             }
         }
     }
@@ -2929,16 +1972,6 @@ class MikayalaRepository(private val context: Context) {
         _messages.update { cur -> cur.map { if (it.id == messageId) it.copy(reactions = optimistic) else it } }
         saveLocalMessagesCache()
         repositoryScope.launch {
-            if (isFirebaseMode()) {
-                val coupleId = _coupleSpace.value.id
-                if (coupleId.isBlank()) return@launch
-                val res = firebaseRepository.updateMessageFields(coupleId, messageId, mapOf("reactions" to optimistic))
-                if (res.isFailure) {
-                    _messages.update { cur -> cur.map { if (it.id == messageId) it.copy(reactions = before) else it } }
-                    _actionErrors.tryEmit("Réaction non enregistrée : vérifiez la connexion")
-                }
-                return@launch
-            }
             val serverCurrent = supabaseService.fetchMessageReactions(messageId)
             val finalJson = if (serverCurrent != null) toggled(serverCurrent) else optimistic
             val ok = supabaseService.updateMessageFields(
@@ -2974,14 +2007,7 @@ class MikayalaRepository(private val context: Context) {
         _messages.update { cur -> cur.map { if (it.id == messageId) it.copy(isPinned = newPinned) else it } }
         saveLocalMessagesCache()
         repositoryScope.launch {
-            val ok = if (isFirebaseMode()) {
-                val coupleId = _coupleSpace.value.id
-                if (coupleId.isNotBlank()) {
-                    firebaseRepository.updateMessageFields(coupleId, messageId, mapOf("isPinned" to newPinned)).isSuccess
-                } else false
-            } else {
-                supabaseService.updateMessageFields(messageId, JSONObject().apply { put("is_pinned", newPinned) })
-            }
+            val ok = supabaseService.updateMessageFields(messageId, JSONObject().apply { put("is_pinned", newPinned) })
             if (!ok) {
                 _messages.update { cur -> cur.map { if (it.id == messageId) it.copy(isPinned = current.isPinned) else it } }
                 saveLocalMessagesCache()
@@ -2995,36 +2021,6 @@ class MikayalaRepository(private val context: Context) {
         _messages.update { cur -> cur.map { if (it.id == messageId) it.copy(mediaUrl = newState) else it } }
         val couple = _coupleSpace.value
         val (_, partnerId) = resolveCoupleMembers()
-        if (isFirebaseMode()) {
-            val coupleId = couple.id
-            val ok = if (coupleId.isNotBlank()) {
-                firebaseRepository.updateMessageFields(coupleId, messageId, mapOf("mediaUrl" to newState)).isSuccess
-            } else false
-            if (!ok) {
-                _messages.update { cur -> cur.map { if (it.id == messageId) it.copy(mediaUrl = before.mediaUrl) else it } }
-                return false
-            }
-            if (coupleId.isNotBlank() && partnerId.isNotBlank()) {
-                val members = listOf(couple.partner1Id, couple.partner2Id).filter { it.isNotBlank() }.distinct()
-                repositoryScope.launch {
-                    firebaseService.sendFcmPush(
-                        coupleId = coupleId,
-                        memberUids = members,
-                        recipientId = partnerId,
-                        type = "game_turn",
-                        title = "Mikayla",
-                        body = "À toi de jouer",
-                        extraData = mapOf(
-                            "partnerName" to _userSettings.value.displayName.ifBlank { "Mon Amour" },
-                            "gameTitle" to gameTitle,
-                            "messageId" to "$messageId:$newState"
-                        ),
-                        hidePreview = false
-                    )
-                }
-            }
-            return true
-        }
         val ok = supabaseService.updateMessageFields(messageId, JSONObject().apply { put("media_url", newState) })
         if (!ok) {
             _messages.update { cur -> cur.map { if (it.id == messageId) it.copy(mediaUrl = before.mediaUrl) else it } }
@@ -3053,29 +2049,18 @@ class MikayalaRepository(private val context: Context) {
         } }
         saveLocalMessagesCache()
         repositoryScope.launch {
-            val ok = if (isFirebaseMode()) {
-                val coupleId = _coupleSpace.value.id
-                if (coupleId.isNotBlank()) {
-                    firebaseRepository.updateMessageFields(
-                        coupleId,
-                        messageId,
-                        mapOf("content" to newContent, "editedAtMs" to now)
-                    ).isSuccess
-                } else false
-            } else {
-                val f = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", java.util.Locale.US)
-                f.timeZone = java.util.TimeZone.getTimeZone("UTC")
-                supabaseService.updateMessageFields(
-                    messageId,
-                    JSONObject().apply {
-                        // Texte modifié chiffré comme à l'envoi (bout en bout)
-                        val stored = if (before.type == "text") com.example.mikayala.util.E2ECrypto.encrypt(newContent) ?: newContent else newContent
-                        put("content", stored)
-                        put("edited_at", f.format(java.util.Date(now)))
-                    },
-                    optionalColumns = setOf("edited_at")
-                )
-            }
+            val f = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", java.util.Locale.US)
+            f.timeZone = java.util.TimeZone.getTimeZone("UTC")
+            val ok = supabaseService.updateMessageFields(
+                messageId,
+                JSONObject().apply {
+                    // Texte modifié chiffré comme à l'envoi (bout en bout)
+                    val stored = if (before.type == "text") com.example.mikayala.util.E2ECrypto.encrypt(newContent) ?: newContent else newContent
+                    put("content", stored)
+                    put("edited_at", f.format(java.util.Date(now)))
+                },
+                optionalColumns = setOf("edited_at")
+            )
             if (!ok) {
                 _messages.update { cur -> cur.map { if (it.id == messageId) it.copy(content = before.content, editedAt = before.editedAt) else it } }
                 saveLocalMessagesCache()
@@ -3093,18 +2078,7 @@ class MikayalaRepository(private val context: Context) {
             } }
             saveLocalMessagesCache()
             repositoryScope.launch {
-                val ok = if (isFirebaseMode()) {
-                    val coupleId = _coupleSpace.value.id
-                    if (coupleId.isNotBlank()) {
-                        firebaseRepository.updateMessageFields(
-                            coupleId,
-                            messageId,
-                            mapOf("isDeletedForEveryone" to true, "content" to "Ce message a été supprimé")
-                        ).isSuccess
-                    } else false
-                } else {
-                    supabaseService.deleteMessageForEveryone(messageId)
-                }
+                val ok = supabaseService.deleteMessageForEveryone(messageId)
                 if (!ok) {
                     _messages.update { cur -> cur.map {
                         if (it.id == messageId) it.copy(isDeletedForEveryone = before.isDeletedForEveryone, content = before.content) else it
@@ -3128,17 +2102,10 @@ class MikayalaRepository(private val context: Context) {
             if (it.id == messageId) it.copy(isViewed = true) else it
         } }
         repositoryScope.launch {
-            if (isFirebaseMode()) {
-                val coupleId = _coupleSpace.value.id
-                if (coupleId.isNotBlank()) {
-                    firebaseRepository.updateMessageFields(coupleId, messageId, mapOf("isViewed" to true))
-                }
-            } else {
-                supabaseService.updateMessageFields(
-                    messageId,
-                    JSONObject().apply { put("is_viewed", true) }
-                )
-            }
+            supabaseService.updateMessageFields(
+                messageId,
+                JSONObject().apply { put("is_viewed", true) }
+            )
         }
     }
 
@@ -3172,24 +2139,10 @@ class MikayalaRepository(private val context: Context) {
         if (ref.startsWith("supa-msgmedia:")) {
             val path = ref.removePrefix("supa-msgmedia:")
             mediaUrlCache[path]?.takeIf { com.example.mikayala.util.SignedUrls.isUsable(it) }?.let { return it }
-            val url = if (isFirebaseMode()) {
-                supabaseService.getSignedUrlViaSupabaseHybrid(
-                    firebaseIdToken = firebaseService.getCurrentIdToken(),
-                    bucket = "messages-media",
-                    storagePath = path,
-                    coupleId = _coupleSpace.value.id
-                )
-            } else {
-                supabaseService.getSignedMessageMediaUrl(path)
-            }
-            return url?.also { mediaUrlCache[path] = it }
+            return supabaseService.getSignedMessageMediaUrl(path)?.also { mediaUrlCache[path] = it }
         }
         if (!ref.startsWith("msgmedia:")) return ref
         val path = ref.removePrefix("msgmedia:")
-        if (isFirebaseMode()) {
-            mediaUrlCache[path]?.let { return it }
-            return resolveFirebaseOrSupabaseMediaUrl(_coupleSpace.value.id, path)?.also { mediaUrlCache[path] = it }
-        }
         mediaUrlCache[path]?.takeIf { com.example.mikayala.util.SignedUrls.isUsable(it) }?.let { return it }
         return supabaseService.getSignedMessageMediaUrl(path)?.also { mediaUrlCache[path] = it }
     }
@@ -3208,22 +2161,6 @@ class MikayalaRepository(private val context: Context) {
             original.recycle()
             val path = "${couple.id}/vault/${UUID.randomUUID()}.webp"
             val bytes = out.toByteArray()
-            if (isFirebaseMode()) {
-                val uploadRes = uploadFirebaseOrSupabaseMedia(couple.id, path, bytes, "image/webp")
-                val (storedPath, url) = uploadRes.getOrNull() ?: run {
-                    _actionErrors.tryEmit(uploadRes.exceptionOrNull()?.message ?: "Upload coffre échoué.")
-                    return false
-                }
-                mediaUrlCache[storedPath] = url
-                val mediaRef = if (storedPath.startsWith("supa:")) {
-                    "supa-msgmedia:${storedPath.removePrefix("supa:")}"
-                } else {
-                    "msgmedia:$storedPath"
-                }
-                val ok = addVaultItem(title.ifBlank { "Photo" }, "photo", category, caption, mediaRef = mediaRef)
-                if (!ok) deleteFirebaseOrSupabaseMedia(couple.id, storedPath)
-                return ok
-            }
             supabaseService.uploadMessageMedia(couple.id, path, bytes, "image/webp") ?: return false
             val ok = addVaultItem(title.ifBlank { "Photo" }, "photo", category, caption, mediaRef = "msgmedia:$path")
             // Élément refusé : ne pas laisser un fichier orphelin dans le stockage
@@ -3243,31 +2180,16 @@ class MikayalaRepository(private val context: Context) {
         if (!couple.isPaired || coupleId.isEmpty() || myUserId.isEmpty()) return false
 
         val id = UUID.randomUUID().toString()
-        val ok = if (isFirebaseMode()) {
-            val memberUids = listOf(couple.partner1Id, couple.partner2Id).filter { it.isNotBlank() }.distinct()
-            firebaseRepository.addVaultItem(
-                itemId = id,
-                coupleId = coupleId,
-                memberUids = memberUids,
-                addedByName = _userSettings.value.displayName.ifBlank { "Moi" },
-                title = title,
-                type = type,
-                category = category,
-                caption = caption,
-                mediaUrl = mediaRef
-            ).isSuccess
-        } else {
-            supabaseService.insertVaultItem(
-                id = id,
-                coupleId = coupleId,
-                senderId = myUserId,
-                title = title,
-                type = type,
-                category = category,
-                caption = caption,
-                mediaUrl = mediaRef
-            )
-        }
+        val ok = supabaseService.insertVaultItem(
+            id = id,
+            coupleId = coupleId,
+            senderId = myUserId,
+            title = title,
+            type = type,
+            category = category,
+            caption = caption,
+            mediaUrl = mediaRef
+        )
         if (!ok) return false
         val newItem = VaultItemEntity(
             id = id,
@@ -3282,7 +2204,7 @@ class MikayalaRepository(private val context: Context) {
             dateAdded = System.currentTimeMillis()
         )
         _vaultItems.update { cur -> listOf(newItem) + cur.filterNot { it.id == id } }
-        if (!isFirebaseMode()) saveLocalVaultCache()
+        saveLocalVaultCache()
         return true
     }
 
@@ -3290,25 +2212,17 @@ class MikayalaRepository(private val context: Context) {
     suspend fun deleteVaultItem(id: String): Boolean {
         val couple = _coupleSpace.value
         val item = _vaultItems.value.firstOrNull { it.id == id }
-        val ok = if (isFirebaseMode()) {
-            if (couple.id.isBlank()) false else firebaseRepository.deleteVaultItem(couple.id, id).isSuccess
-        } else {
-            supabaseService.deleteVaultItem(id)
-        }
+        val ok = supabaseService.deleteVaultItem(id)
         if (!ok) return false
         _vaultItems.update { cur -> cur.filterNot { it.id == id } }
         val rawRef = item?.mediaUrl.orEmpty()
         val path = when {
-            rawRef.startsWith("supa-msgmedia:") -> "supa:" + rawRef.removePrefix("supa-msgmedia:")
+            rawRef.startsWith("supa-msgmedia:") -> rawRef.removePrefix("supa-msgmedia:")
             rawRef.startsWith("msgmedia:") -> rawRef.removePrefix("msgmedia:")
             else -> null
         }
-        if (isFirebaseMode()) {
-            if (path != null && path.contains("/vault/")) deleteFirebaseOrSupabaseMedia(couple.id, path)
-        } else {
-            saveLocalVaultCache()
-            if (path != null && path.contains("/vault/")) supabaseService.deleteMessageMedia(path.removePrefix("supa:"))
-        }
+        saveLocalVaultCache()
+        if (path != null && path.contains("/vault/")) supabaseService.deleteMessageMedia(path)
         return true
     }
 
@@ -3316,10 +2230,6 @@ class MikayalaRepository(private val context: Context) {
     suspend fun refreshVault(): Boolean {
         val couple = _coupleSpace.value
         if (!couple.isPaired || couple.id.isBlank()) return false
-        if (isFirebaseMode()) {
-            startFirebaseListeners(couple.id)
-            return true
-        }
         lastVaultSyncAt = System.currentTimeMillis()
         return syncVaultFromSupabase(couple.id, couple.pairingCode)
     }
@@ -3359,8 +2269,7 @@ class MikayalaRepository(private val context: Context) {
     }
 
     // --- Calls Actions ---
-    // Historique d'appels : enregistré sur le téléphone (avant : uniquement en mémoire, effacé à la
-    // fermeture) et, en mode Firebase, reconstruit depuis call_signals (visible sur les deux téléphones).
+    // Historique d'appels : enregistré sur le téléphone.
 
     fun addCallLog(
         isVideo: Boolean,
@@ -3453,86 +2362,15 @@ class MikayalaRepository(private val context: Context) {
         prefs.edit().remove(KEY_CALL_LOGS).apply()
     }
 
-    /** Traite la liste des signaux d'appel Firestore (historique, appel entrant, appel manqué). */
-    private fun handleFirebaseCallSignals(signals: List<com.example.mikayala.data.firebase.FirebaseCallSignal>, uid: String) {
-        val now = System.currentTimeMillis()
-        val partnerLabel = _userSettings.value.partnerNickname.ifBlank { "Partenaire" }
-        fun tsOf(s: com.example.mikayala.data.firebase.FirebaseCallSignal) = s.createdAt?.toDate()?.time ?: now
-
-        // 1. Historique partagé
-        mergeCallLogs(signals.map { s ->
-            val ts = tsOf(s)
-            val incoming = s.callerUid != uid
-            val staleRinging = s.status == "ringing" && now - ts > CALL_RING_TIMEOUT_MS
-            CallLogEntity(
-                id = s.id,
-                partnerName = partnerLabel,
-                isVideo = s.isVideo,
-                isIncoming = incoming,
-                isMissed = incoming && (s.status == "cancelled" || staleRinging),
-                durationSeconds = s.durationSeconds.toInt(),
-                timestamp = ts,
-                status = if (staleRinging) "no_answer" else s.status
-            )
-        })
-
-        // 2. Statut de l'appel en cours (réponse du partenaire)
-        val currentId = lastOutgoingCallId.ifBlank { currentIncomingCallId }
-        if (currentId.isNotBlank()) {
-            signals.firstOrNull { it.id == currentId }?.let { _currentCallStatus.value = it.status }
-        }
-
-        // 3. Appel entrant : uniquement s'il sonne VRAIMENT (un vieux signal "ringing" resté
-        //    bloqué après un arrêt brutal de l'appelant ne doit plus faire sonner à chaque ouverture)
-        val incoming = signals
-            .filter { it.status == "ringing" && it.callerUid != uid && now - tsOf(it) < CALL_RING_TIMEOUT_MS }
-            .maxByOrNull { tsOf(it) }
-        if (incoming != null && incoming.id != currentIncomingCallId) {
-            activeFirebaseIncomingCall = Pair(true, incoming.isVideo)
-            if (incoming.id != lastIncomingFirebaseSignalId) {
-                lastIncomingFirebaseSignalId = incoming.id
-                com.example.mikayala.util.NotificationHelper.showIncomingCallNotification(
-                    context,
-                    incoming.callerName.ifBlank { partnerLabel },
-                    incoming.isVideo,
-                    incoming.id
-                )
-            }
-        } else if (activeFirebaseIncomingCall != null) {
-            activeFirebaseIncomingCall = null
-            com.example.mikayala.util.NotificationHelper.dismissIncomingCallNotification(context)
-        }
-
-        // 4. Appel manqué : notification (une seule fois par appel, même si le push est aussi arrivé)
-        for (s in signals) {
-            if (s.callerUid == uid || s.id == currentIncomingCallId) continue
-            val ts = tsOf(s)
-            val missed = s.status == "cancelled" || (s.status == "ringing" && now - ts > CALL_RING_TIMEOUT_MS)
-            if (missed && now - ts < MISSED_CALL_NOTIFY_WINDOW_MS &&
-                com.example.mikayala.util.MissedCallTracker.markNotified(context, s.id)
-            ) {
-                com.example.mikayala.util.NotificationHelper.showMissedCallNotification(
-                    context, s.callerName.ifBlank { partnerLabel }, s.isVideo, s.id
-                )
-            }
-        }
-    }
-
     /** Le partenaire appelle et on décroche : l'appelant voit « connecté ». */
     suspend fun acceptIncomingCall(explicitCallId: String = "") {
-        val couple = _coupleSpace.value
-        val target = explicitCallId.ifBlank { lastIncomingFirebaseSignalId }
-        activeFirebaseIncomingCall = null
+        val target = explicitCallId.trim()
         com.example.mikayala.util.NotificationHelper.dismissIncomingCallNotification(context)
         if (target.isBlank()) return
         currentIncomingCallId = target
         _currentCallStatus.value = "accepted"
         com.example.mikayala.util.MissedCallTracker.markNotified(context, target)
-        if (isFirebaseMode()) {
-            if (couple.id.isNotBlank()) firebaseRepository.updateCallSignalStatus(couple.id, target, "accepted", 0)
-        } else {
-            supabaseService.updateCallStatus(target, "accepted")
-        }
+        supabaseService.updateCallStatus(target, "accepted")
     }
 
     /** Fin d'un appel reçu (décroché) : statut "ended" + durée, enregistré dans l'historique. */
@@ -3542,12 +2380,7 @@ class MikayalaRepository(private val context: Context) {
         _currentCallStatus.value = ""
         addCallLog(isVideo, durationSeconds, isIncoming = true, status = "ended", id = target)
         if (target.isBlank()) return
-        val couple = _coupleSpace.value
-        if (isFirebaseMode()) {
-            if (couple.id.isNotBlank()) firebaseRepository.updateCallSignalStatus(couple.id, target, "ended", durationSeconds)
-        } else {
-            supabaseService.updateCallStatus(target, "ended")
-        }
+        supabaseService.updateCallStatus(target, "ended")
     }
 
     /**
@@ -3573,11 +2406,6 @@ class MikayalaRepository(private val context: Context) {
             content = "call|$kind|${if (isVideo) "video" else "voice"}|$durationSeconds",
             type = "call_event"
         )
-    }
-
-    // --- Pairing Actions ---
-    fun updatePairing(code: String) {
-        _coupleSpace.value = _coupleSpace.value.copy(pairingCode = code)
     }
 
     // --- Settings & Customization Actions ---
@@ -3630,20 +2458,6 @@ class MikayalaRepository(private val context: Context) {
         val userId = getCurrentUserId()
         if (userId.isNotEmpty()) {
             repositoryScope.launch {
-                if (isFirebaseMode()) {
-                    firebaseRepository.upsertMyProfile(name, status, avatarUrl, moodEmoji)
-                    val couple = _coupleSpace.value
-                    if (couple.id.isNotBlank()) {
-                        val isP1 = userId == couple.partner1Id
-                        val fields = if (isP1) {
-                            mapOf("partner1Name" to name, "partner1Bio" to status, "partner1Mood" to moodEmoji)
-                        } else {
-                            mapOf("partner2Name" to name, "partner2Bio" to status, "partner2Mood" to moodEmoji)
-                        }
-                        firebaseRepository.updateCoupleProfileAndMeta(couple.id, fields)
-                    }
-                    return@launch
-                }
                 // Nom et statut uniquement : la photo est gérée à part (uploadProfileAvatar)
                 if (!supabaseService.updateProfileText(userId, name, status)) {
                     _actionErrors.tryEmit("Profil non enregistré : vérifiez la connexion et réessayez.")
@@ -3665,21 +2479,6 @@ class MikayalaRepository(private val context: Context) {
             partner2Avatar = avatarUrl
         )
         prefs.edit().putString("partner_name", nickname).putString("partner_custom_nickname", nickname).apply()
-        if (isFirebaseMode()) {
-            // Le surnom du partenaire reste LOCAL (comme un nom de contact) : avant, il écrasait le
-            // pseudo que le partenaire avait choisi pour lui-même sur le serveur.
-            val couple = _coupleSpace.value
-            val myUserId = getCurrentUserId()
-            val partnerUid = if (myUserId == couple.partner1Id) couple.partner2Id else couple.partner1Id
-            if (partnerUid.isNotBlank()) {
-                prefs.edit().apply {
-                    if (nickname.isBlank()) remove("partner_custom_nickname_$partnerUid")
-                    else putString("partner_custom_nickname_$partnerUid", nickname.trim())
-                    apply()
-                }
-            }
-            return
-        }
 
         val myUserId = getCurrentUserId()
         val pairingCode = _coupleSpace.value.pairingCode
@@ -3852,19 +2651,6 @@ class MikayalaRepository(private val context: Context) {
         val (myUserId, partnerId) = resolveCoupleMembers()
         if (!couple.isPaired || couple.id.isBlank() || partnerId.isBlank() || myUserId == partnerId) return false
         val myName = _userSettings.value.displayName.ifBlank { "Mon Amour" }
-        if (isFirebaseMode()) {
-            val members = listOf(couple.partner1Id, couple.partner2Id).filter { it.isNotBlank() }.distinct()
-            return dispatchFirebaseModePush(
-                coupleId = couple.id,
-                memberUids = members,
-                recipientId = partnerId,
-                type = "love_bomb",
-                title = "Mikayla",
-                body = "$myName pense à vous 💓",
-                extraData = mapOf("partnerName" to myName, "kissCount" to "1"),
-                hidePreview = false
-            )
-        }
         return supabaseService.sendFcmPush(
             coupleId = couple.id,
             recipientId = partnerId,
@@ -3979,16 +2765,6 @@ class MikayalaRepository(private val context: Context) {
             "love_time", "love_time",
             org.json.JSONObject().put("anniversaryDate", anniversaryDate).put("loveQuote", loveQuote).toString()
         )
-        if (isFirebaseMode() && _coupleSpace.value.id.isNotBlank()) {
-            val cid = _coupleSpace.value.id
-            repositoryScope.launch {
-                firebaseRepository.updateCoupleProfileAndMeta(
-                    cid,
-                    if (safeAnniversary > 0L) mapOf("anniversaryDate" to safeAnniversary, "loveQuote" to loveQuote)
-                    else mapOf("loveQuote" to loveQuote)
-                )
-            }
-        }
     }
 
     private fun cacheLoveTime(anniversaryDate: Long, loveQuote: String) {
@@ -4012,31 +2788,20 @@ class MikayalaRepository(private val context: Context) {
             isUnlocked = false
         )
         _milestones.value = _milestones.value + newMilestone
-        syncGameToFirebase(newMilestone.id, "milestone", localGamesJson.encodeToString(LoveMilestoneEntity.serializer(), newMilestone), isUpdate = false)
+        syncGameToServer(newMilestone.id, "milestone", localGamesJson.encodeToString(LoveMilestoneEntity.serializer(), newMilestone))
     }
 
     fun deleteMilestone(id: String) {
         _milestones.value = _milestones.value.filterNot { it.id == id }
-        deleteGameFromFirebase(id, "milestone")
+        deleteGameFromServer(id, "milestone")
     }
 
-    private fun syncGameToFirebase(gameId: String, kind: String, payloadJson: String, isUpdate: Boolean) {
+    private fun syncGameToServer(gameId: String, kind: String, payloadJson: String) {
         pushCoupleItem(kind, gameId, payloadJson)
-        if (!isFirebaseMode()) return
-        val couple = _coupleSpace.value
-        if (!couple.isPaired || couple.id.isBlank()) return
-        val memberUids = listOf(couple.partner1Id, couple.partner2Id).filter { it.isNotBlank() }.distinct()
-        repositoryScope.launch {
-            firebaseRepository.upsertGameItem(gameId, couple.id, memberUids, kind, payloadJson, isUpdate)
-        }
     }
 
-    private fun deleteGameFromFirebase(gameId: String, kind: String) {
+    private fun deleteGameFromServer(gameId: String, kind: String) {
         pushCoupleItem(kind, gameId, "{}", deleted = true)
-        if (!isFirebaseMode()) return
-        val coupleId = _coupleSpace.value.id
-        if (coupleId.isBlank()) return
-        repositoryScope.launch { firebaseRepository.deleteGameItem(coupleId, gameId) }
     }
 
     // ------------------------------------------------------------ espace couple partagé (Supabase)
@@ -4070,7 +2835,6 @@ class MikayalaRepository(private val context: Context) {
 
     /** Envoie une modification de l'espace couple au partenaire (en attente si hors ligne). */
     private fun pushCoupleItem(kind: String, id: String, payloadJson: String, deleted: Boolean = false) {
-        if (isFirebaseMode()) return
         val couple = _coupleSpace.value
         if (!couple.isPaired || couple.id.isBlank()) return
         val item = PendingCoupleItem(kind, id, payloadJson, deleted)
@@ -4234,13 +2998,6 @@ class MikayalaRepository(private val context: Context) {
         _events.value = _events.value + newEvent
         scheduleEventReminder(newEvent)
         pushCoupleItem("event", newEvent.id, localGamesJson.encodeToString(CoupleEventEntity.serializer(), newEvent))
-        if (isFirebaseMode() && _coupleSpace.value.id.isNotBlank()) {
-            val couple = _coupleSpace.value
-            val memberUids = listOf(couple.partner1Id, couple.partner2Id).filter { it.isNotBlank() }.distinct()
-            repositoryScope.launch {
-                firebaseRepository.upsertEvent(newEvent.id, couple.id, memberUids, title, date, category, note, isCreate = true)
-            }
-        }
     }
 
     fun updateEvent(id: String, title: String, date: Long, category: String, note: String = "") {
@@ -4251,22 +3008,11 @@ class MikayalaRepository(private val context: Context) {
             scheduleEventReminder(it)
             pushCoupleItem("event", it.id, localGamesJson.encodeToString(CoupleEventEntity.serializer(), it))
         }
-        if (isFirebaseMode() && _coupleSpace.value.id.isNotBlank()) {
-            val couple = _coupleSpace.value
-            val memberUids = listOf(couple.partner1Id, couple.partner2Id).filter { it.isNotBlank() }.distinct()
-            repositoryScope.launch {
-                firebaseRepository.upsertEvent(id, couple.id, memberUids, title, date, category, note, isCreate = false)
-            }
-        }
     }
 
     fun deleteEvent(id: String) {
         _events.value = _events.value.filterNot { it.id == id }
         pushCoupleItem("event", id, "{}", deleted = true)
-        if (isFirebaseMode() && _coupleSpace.value.id.isNotBlank()) {
-            val cid = _coupleSpace.value.id
-            repositoryScope.launch { firebaseRepository.deleteEvent(cid, id) }
-        }
     }
 
     // --- Quiz & Games Actions ---
@@ -4275,7 +3021,7 @@ class MikayalaRepository(private val context: Context) {
             if (it.id == id) it.copy(answerMe = answer, isLocked = false) else it
         }
         _quizItems.value.firstOrNull { it.id == id }?.let { item ->
-            syncGameToFirebase(id, "quiz", localGamesJson.encodeToString(QuizItemEntity.serializer(), item), isUpdate = true)
+            syncGameToServer(id, "quiz", localGamesJson.encodeToString(QuizItemEntity.serializer(), item))
         }
     }
 
@@ -4287,12 +3033,12 @@ class MikayalaRepository(private val context: Context) {
             category = category
         )
         _quizItems.value = _quizItems.value + newQuiz
-        syncGameToFirebase(newQuiz.id, "quiz", localGamesJson.encodeToString(QuizItemEntity.serializer(), newQuiz), isUpdate = false)
+        syncGameToServer(newQuiz.id, "quiz", localGamesJson.encodeToString(QuizItemEntity.serializer(), newQuiz))
     }
 
     fun deleteQuizItem(id: String) {
         _quizItems.value = _quizItems.value.filterNot { it.id == id }
-        deleteGameFromFirebase(id, "quiz")
+        deleteGameFromServer(id, "quiz")
     }
 
     // --- Coupons Actions ---
@@ -4301,7 +3047,7 @@ class MikayalaRepository(private val context: Context) {
             if (it.id == id) it.copy(isRedeemed = true) else it
         }
         _coupons.value.firstOrNull { it.id == id }?.let { item ->
-            syncGameToFirebase(id, "coupon", localGamesJson.encodeToString(LoveCouponEntity.serializer(), item), isUpdate = true)
+            syncGameToServer(id, "coupon", localGamesJson.encodeToString(LoveCouponEntity.serializer(), item))
         }
     }
 
@@ -4315,12 +3061,12 @@ class MikayalaRepository(private val context: Context) {
             category = category
         )
         _coupons.value = listOf(newCoupon) + _coupons.value
-        syncGameToFirebase(newCoupon.id, "coupon", localGamesJson.encodeToString(LoveCouponEntity.serializer(), newCoupon), isUpdate = false)
+        syncGameToServer(newCoupon.id, "coupon", localGamesJson.encodeToString(LoveCouponEntity.serializer(), newCoupon))
     }
 
     fun deleteCoupon(id: String) {
         _coupons.value = _coupons.value.filterNot { it.id == id }
-        deleteGameFromFirebase(id, "coupon")
+        deleteGameFromServer(id, "coupon")
     }
 
     // --- Bucket List Actions ---
@@ -4329,7 +3075,7 @@ class MikayalaRepository(private val context: Context) {
             if (it.id == id) it.copy(isCompleted = !it.isCompleted) else it
         }
         _bucketList.value.firstOrNull { it.id == id }?.let { item ->
-            syncGameToFirebase(id, "bucket", localGamesJson.encodeToString(CoupleBucketItemEntity.serializer(), item), isUpdate = true)
+            syncGameToServer(id, "bucket", localGamesJson.encodeToString(CoupleBucketItemEntity.serializer(), item))
         }
     }
 
@@ -4341,12 +3087,12 @@ class MikayalaRepository(private val context: Context) {
             category = category
         )
         _bucketList.value = _bucketList.value + newItem
-        syncGameToFirebase(newItem.id, "bucket", localGamesJson.encodeToString(CoupleBucketItemEntity.serializer(), newItem), isUpdate = false)
+        syncGameToServer(newItem.id, "bucket", localGamesJson.encodeToString(CoupleBucketItemEntity.serializer(), newItem))
     }
 
     fun deleteBucketItem(id: String) {
         _bucketList.value = _bucketList.value.filterNot { it.id == id }
-        deleteGameFromFirebase(id, "bucket")
+        deleteGameFromServer(id, "bucket")
     }
 
     // --- Truth or Dare Actions ---
@@ -4358,12 +3104,12 @@ class MikayalaRepository(private val context: Context) {
             intensity = intensity
         )
         _truthOrDare.value = listOf(newCard) + _truthOrDare.value
-        syncGameToFirebase(newCard.id, "truth_dare", localGamesJson.encodeToString(TruthOrDareEntity.serializer(), newCard), isUpdate = false)
+        syncGameToServer(newCard.id, "truth_dare", localGamesJson.encodeToString(TruthOrDareEntity.serializer(), newCard))
     }
 
     fun deleteTruthOrDare(id: String) {
         _truthOrDare.value = _truthOrDare.value.filterNot { it.id == id }
-        deleteGameFromFirebase(id, "truth_dare")
+        deleteGameFromServer(id, "truth_dare")
     }
 
     // --- Dilemmas Actions ---
@@ -4372,7 +3118,7 @@ class MikayalaRepository(private val context: Context) {
             if (it.id == id) it.copy(myChoice = choice) else it
         }
         _dilemmas.value.firstOrNull { it.id == id }?.let { item ->
-            syncGameToFirebase(id, "dilemma", localGamesJson.encodeToString(CoupleDilemmaEntity.serializer(), item), isUpdate = true)
+            syncGameToServer(id, "dilemma", localGamesJson.encodeToString(CoupleDilemmaEntity.serializer(), item))
         }
     }
 
@@ -4383,7 +3129,7 @@ class MikayalaRepository(private val context: Context) {
             optionB = optionB
         )
         _dilemmas.value = listOf(newDilemma) + _dilemmas.value
-        syncGameToFirebase(newDilemma.id, "dilemma", localGamesJson.encodeToString(CoupleDilemmaEntity.serializer(), newDilemma), isUpdate = false)
+        syncGameToServer(newDilemma.id, "dilemma", localGamesJson.encodeToString(CoupleDilemmaEntity.serializer(), newDilemma))
     }
 
     // --- Flo-style Cycle & Care Actions ---
@@ -4493,7 +3239,7 @@ class MikayalaRepository(private val context: Context) {
             photoHint = photoHint
         )
         _loveCapsules.value = listOf(newCapsule) + _loveCapsules.value
-        syncGameToFirebase(newCapsule.id, "capsule", localGamesJson.encodeToString(LoveCapsuleEntity.serializer(), newCapsule), isUpdate = false)
+        syncGameToServer(newCapsule.id, "capsule", localGamesJson.encodeToString(LoveCapsuleEntity.serializer(), newCapsule))
     }
 
     fun unlockLoveCapsule(id: String) {
@@ -4501,13 +3247,13 @@ class MikayalaRepository(private val context: Context) {
             if (it.id == id) it.copy(isUnlocked = true, isOpened = true) else it
         }
         _loveCapsules.value.firstOrNull { it.id == id }?.let { cap ->
-            syncGameToFirebase(id, "capsule", localGamesJson.encodeToString(LoveCapsuleEntity.serializer(), cap), isUpdate = true)
+            syncGameToServer(id, "capsule", localGamesJson.encodeToString(LoveCapsuleEntity.serializer(), cap))
         }
     }
 
     fun deleteLoveCapsule(id: String) {
         _loveCapsules.value = _loveCapsules.value.filterNot { it.id == id }
-        deleteGameFromFirebase(id, "capsule")
+        deleteGameFromServer(id, "capsule")
     }
 
     // --- Supabase Realtime & API Integrations ---
@@ -4524,18 +3270,6 @@ class MikayalaRepository(private val context: Context) {
     }
 
     suspend fun createCoupleSpaceInSupabase(pairingCode: String, partnerName: String): Boolean {
-        if (isFirebaseMode()) {
-            val res = firebaseRepository.createCoupleSpace(
-                pairingCode = pairingCode,
-                partnerName = partnerName,
-                moodEmoji = _userSettings.value.moodEmoji,
-                bio = _userSettings.value.customStatus.ifBlank { "En ligne" },
-                avatarUrl = _userSettings.value.avatarUrl
-            )
-            val space = res.getOrNull() ?: return false
-            applyFirebaseCoupleSpace(space)
-            return true
-        }
         Log.d("RepoDiag", "createCoupleSpaceInSupabase")
         
         // On s'assure d'avoir un UID Supabase avant d'appeler le RPC
@@ -4572,19 +3306,6 @@ class MikayalaRepository(private val context: Context) {
     }
 
     suspend fun joinCoupleSpaceInSupabase(pairingCode: String, partnerName: String): Boolean {
-        if (isFirebaseMode()) {
-            val res = firebaseRepository.joinCoupleSpace(
-                pairingCode = pairingCode,
-                partnerName = partnerName,
-                moodEmoji = _userSettings.value.moodEmoji,
-                bio = _userSettings.value.customStatus.ifBlank { "En ligne" },
-                avatarUrl = _userSettings.value.avatarUrl
-            )
-            val space = res.getOrNull() ?: return false
-            applyFirebaseCoupleSpace(space)
-            startFirebaseListeners(space.id)
-            return true
-        }
         Log.d("RepoDiag", "joinCoupleSpaceInSupabase")
         
         if (!ensureAnonymousSession(partnerName)) {
@@ -4627,16 +3348,6 @@ class MikayalaRepository(private val context: Context) {
     }
 
     suspend fun checkPartnerConnectedInSupabase(pairingCode: String): String? {
-        if (isFirebaseMode()) {
-            val space = firebaseRepository.getCoupleSpaceByCode(pairingCode).getOrNull() ?: return null
-            if (space.status == "paired" && space.partner1Id.isNotBlank() && space.partner2Id.isNotBlank()) {
-                applyFirebaseCoupleSpace(space)
-                startFirebaseListeners(space.id)
-                val myUid = FirebaseAuthManager.currentUid()
-                return if (myUid == space.partner1Id) space.partner2Name.ifBlank { "Partenaire" } else space.partner1Name.ifBlank { "Partenaire" }
-            }
-            return null
-        }
         val result = supabaseService.getCoupleSpace(pairingCode)
         if (result != null) {
             val status = result.optString("status", "")
@@ -4718,31 +3429,6 @@ class MikayalaRepository(private val context: Context) {
     }
 
     suspend fun syncProfiles() {
-        if (isFirebaseMode()) {
-            val uid = FirebaseAuthManager.currentUid()
-            if (uid.isBlank()) return
-            val couple = _coupleSpace.value
-            if (couple.isPaired && couple.id.isNotBlank() && _userSettings.value.lastSeenPrivacy != "nobody") {
-                firebaseService.touchPresence(couple.id, isPartner1 = uid == couple.partner1Id)
-            }
-            val profile = firebaseRepository.fetchMyProfile().getOrNull()
-            if (profile != null) {
-                val dispName = profile.displayName.takeIf { it.isNotBlank() } ?: _userSettings.value.displayName
-                val bio = profile.bio.ifBlank { _userSettings.value.bio }
-                val avatarUrl = profile.avatarUrl.ifBlank { _userSettings.value.avatarUrl }
-                _userSettings.update {
-                    it.copy(
-                        userId = uid,
-                        displayName = dispName,
-                        bio = bio,
-                        avatarUrl = avatarUrl,
-                        moodEmoji = profile.moodEmoji.ifBlank { it.moodEmoji }
-                    )
-                }
-                if (dispName.isNotBlank()) prefs.edit().putString("display_name", dispName).apply()
-            }
-            return
-        }
         val myUserId = getCurrentUserId()
         if (myUserId.isEmpty()) return
 
@@ -4772,12 +3458,7 @@ class MikayalaRepository(private val context: Context) {
                 supabaseService.publishE2eKey(myUserId, myE2eKey)
             }
 
-            var finalAvatarUrl = ""
-            if (avatarPath.isNotEmpty()) {
-                val signedUrl = supabaseService.getSignedAvatarUrl(avatarPath)
-                // Échec ponctuel (réseau) : garder la photo déjà affichée plutôt que l'effacer
-                finalAvatarUrl = signedUrl ?: _userSettings.value.avatarUrl
-            }
+            val finalAvatarUrl = resolveSignedAvatarUrl(KEY_MY_AVATAR_CACHE, avatarPath, _userSettings.value.avatarUrl)
 
             _userSettings.value = _userSettings.value.copy(
                 userId = myUserId,
@@ -4785,6 +3466,7 @@ class MikayalaRepository(private val context: Context) {
                 bio = bio,
                 avatarUrl = finalAvatarUrl
             )
+            _coupleSpace.update { it.copy(partner1Avatar = finalAvatarUrl) }
             prefs.edit().putString("display_name", dispName).apply()
         }
 
@@ -4812,11 +3494,11 @@ class MikayalaRepository(private val context: Context) {
                             partnerProfileJson.optString("e2e_public_key", "").takeIf { it != "null" }
                         )
 
-                        var partnerFinalAvatarUrl = ""
-                        if (partnerAvatarPath.isNotEmpty()) {
-                            val signedUrl = supabaseService.getSignedAvatarUrl(partnerAvatarPath)
-                            partnerFinalAvatarUrl = signedUrl ?: _userSettings.value.partnerAvatarUrl
-                        }
+                        val partnerFinalAvatarUrl = resolveSignedAvatarUrl(
+                            KEY_PARTNER_AVATAR_CACHE,
+                            partnerAvatarPath,
+                            _userSettings.value.partnerAvatarUrl
+                        )
 
                         // Load private nickname if any
                         val localNickname = prefs.getString("partner_custom_nickname_$partnerUserId", "")?.ifEmpty {
@@ -4854,6 +3536,7 @@ class MikayalaRepository(private val context: Context) {
                         }
                     }
                 } else {
+                    clearCachedAvatar(KEY_PARTNER_AVATAR_CACHE)
                     _userSettings.value = _userSettings.value.copy(
                         partnerNickname = "En attente du partenaire",
                         partnerBio = "",
@@ -4870,112 +3553,153 @@ class MikayalaRepository(private val context: Context) {
         }
     }
 
-    suspend fun uploadProfileAvatar(uri: android.net.Uri): Boolean {
-        val myUserId = getCurrentUserId()
-        if (myUserId.isEmpty()) return false
-        try {
-            val bytes = compressToWebP(context, uri) ?: return false
-            val avatarUuid = UUID.randomUUID().toString()
-            if (isFirebaseMode()) {
-                val oldAvatarUrl = _userSettings.value.avatarUrl
-                var downloadUrl: String? = null
-                if (!firebaseService.storageUnavailable) {
-                    val uploadRes = firebaseService.uploadAvatar(myUserId, avatarUuid, bytes)
-                    downloadUrl = uploadRes.getOrNull()?.second
-                    if (downloadUrl == null && !firebaseService.storageUnavailable && !supabaseService.isConfigured()) {
-                        _actionErrors.tryEmit(uploadRes.exceptionOrNull()?.message ?: "Erreur Firebase Storage pour l'avatar.")
-                        return false
-                    }
-                }
-                if (downloadUrl == null) {
-                    if (!supabaseService.isConfigured()) {
-                        _actionErrors.tryEmit("Stockage non disponible : configurez Supabase (gratuit) dans Paramètres > Serveur Supabase.")
-                        return false
-                    }
-                    downloadUrl = supabaseService.uploadMediaViaSupabaseHybrid(
-                        firebaseIdToken = firebaseService.getCurrentIdToken(),
-                        bucket = "avatars",
-                        storagePath = "$myUserId/$avatarUuid.webp",
-                        coupleId = _coupleSpace.value.id,
-                        bytes = bytes,
-                        mimeType = "image/webp"
-                    )
-                    if (downloadUrl.isNullOrBlank()) {
-                        _actionErrors.tryEmit("Échec de l'upload de l'avatar sur Supabase Storage.")
-                        return false
-                    }
-                }
-                val profileRes = firebaseRepository.upsertMyProfile(
-                    displayName = _userSettings.value.displayName.ifBlank { "Moi" },
-                    bio = _userSettings.value.customStatus,
-                    avatarUrl = downloadUrl,
-                    moodEmoji = _userSettings.value.moodEmoji
-                )
-                if (profileRes.isFailure) return false
-                val couple = _coupleSpace.value
-                if (couple.id.isNotBlank()) {
-                    val avatarField = if (myUserId == couple.partner1Id) "partner1Avatar" else "partner2Avatar"
-                    firebaseRepository.updateCoupleProfileAndMeta(couple.id, mapOf(avatarField to downloadUrl))
-                }
-                _userSettings.update { it.copy(avatarUrl = downloadUrl) }
-                _coupleSpace.update { it.copy(partner1Avatar = downloadUrl) }
-                if (oldAvatarUrl.isNotBlank() && oldAvatarUrl != downloadUrl) {
-                    firebaseService.deleteAvatarByUrl(oldAvatarUrl)
-                }
-                return true
-            }
-            val newPath = supabaseService.uploadAvatar(myUserId, avatarUuid, bytes)
-            if (newPath != null) {
-                val curProfile = supabaseService.getProfile(myUserId)
-                val oldPath = curProfile?.optString("avatar_path", "").takeIf { it != "null" }.orEmpty() ?: ""
-                val currentVer = curProfile?.optInt("avatar_version", 0) ?: 0
+    private fun loadFreshCachedAvatarUrl(prefix: String): String {
+        val url = prefs.getString("${prefix}_url", "").orEmpty()
+        val cachedAt = prefs.getLong("${prefix}_at_ms", 0L)
+        return if (url.isNotBlank() && System.currentTimeMillis() - cachedAt < AVATAR_SIGNED_URL_TTL_MS) url else ""
+    }
 
-                val success = supabaseService.updateAvatarPath(myUserId, newPath, currentVer + 1)
-                if (success) {
-                    // Affichage immédiat sur ce téléphone (copie locale), puis lien serveur à la synchro
-                    try {
-                        val local = java.io.File(context.filesDir, "my_avatar.webp")
-                        local.writeBytes(bytes)
-                        val localUri = android.net.Uri.fromFile(local).toString() + "?v=" + System.currentTimeMillis()
-                        _userSettings.update { it.copy(avatarUrl = localUri) }
-                        _coupleSpace.update { it.copy(partner1Avatar = localUri) }
-                    } catch (_: Exception) {}
-                    if (oldPath.isNotEmpty() && oldPath != newPath) {
-                        supabaseService.deleteAvatarFile(oldPath)
-                    }
-                    syncProfiles()
-                    return true
-                } else {
-                    // Le profil n'a pas pris la photo : on retire le fichier envoyé pour rien
-                    supabaseService.deleteAvatarFile(newPath)
+    private fun saveCachedAvatar(prefix: String, path: String, signedUrl: String) {
+        prefs.edit()
+            .putString("${prefix}_path", path)
+            .putString("${prefix}_url", signedUrl)
+            .putLong("${prefix}_at_ms", System.currentTimeMillis())
+            .apply()
+    }
+
+    private fun clearCachedAvatar(prefix: String) {
+        prefs.edit()
+            .remove("${prefix}_path")
+            .remove("${prefix}_url")
+            .remove("${prefix}_at_ms")
+            .apply()
+    }
+
+    /**
+     * Réutilise le lien signé tant que avatar_path n'a pas changé et qu'il a moins de 7 jours.
+     * Évite de redemander une URL signée à chaque synchronisation.
+     */
+    private suspend fun resolveSignedAvatarUrl(prefix: String, avatarPath: String, fallbackUrl: String): String {
+        if (avatarPath.isBlank()) {
+            clearCachedAvatar(prefix)
+            return ""
+        }
+        val cachedPath = prefs.getString("${prefix}_path", "").orEmpty()
+        val cachedUrl = prefs.getString("${prefix}_url", "").orEmpty()
+        val cachedAt = prefs.getLong("${prefix}_at_ms", 0L)
+        val isFresh = cachedPath == avatarPath && cachedUrl.isNotBlank() &&
+            System.currentTimeMillis() - cachedAt < AVATAR_SIGNED_URL_TTL_MS
+        if (isFresh) return cachedUrl
+
+        val signedUrl = supabaseService.getSignedAvatarUrl(avatarPath)
+        if (!signedUrl.isNullOrBlank()) {
+            saveCachedAvatar(prefix, avatarPath, signedUrl)
+            return signedUrl
+        }
+        // Échec ponctuel (réseau) : garder l'ancien lien uniquement s'il correspond au même fichier
+        return if (cachedPath == avatarPath && cachedUrl.isNotBlank()) cachedUrl else fallbackUrl
+    }
+
+    /** Tourne dans repositoryScope : survit au verrouillage / destruction de l'écran après la galerie. */
+    suspend fun uploadProfileAvatar(uri: android.net.Uri): Boolean =
+        uploadProfileAvatarWithResult(uri) == null
+
+    /** Retourne null en cas de succès, sinon un message d'erreur précis en français. */
+    suspend fun uploadProfileAvatarWithResult(uri: android.net.Uri): String? =
+        repositoryScope.async(Dispatchers.IO) { uploadProfileAvatarInternal(uri) }.await()
+
+    private suspend fun uploadProfileAvatarInternal(uri: android.net.Uri): String? {
+        val myUserId = getCurrentUserId()
+        if (myUserId.isEmpty()) return "Profil non mis à jour"
+        _isUploadingAvatar.value = true
+        return try {
+            val bytes = compressToWebP(context, uri) ?: return "Photo illisible"
+            val avatarUuid = UUID.randomUUID().toString()
+            val (newPath, httpCode) = supabaseService.uploadAvatarDetailed(myUserId, avatarUuid, bytes)
+            if (newPath == null) {
+                return if (httpCode > 0) "Envoi refusé (code $httpCode)" else "Envoi refusé (réseau indisponible)"
+            }
+            val curProfile = supabaseService.getProfile(myUserId)
+            val oldPath = curProfile?.optString("avatar_path", "").takeIf { it != "null" }.orEmpty()
+            val currentVer = curProfile?.optInt("avatar_version", 0) ?: 0
+
+            val success = supabaseService.updateAvatarPath(myUserId, newPath, currentVer + 1)
+            if (!success) {
+                // Le profil n'a pas pris la photo : on retire le fichier envoyé pour rien
+                supabaseService.deleteAvatarFile(newPath)
+                return "Profil non mis à jour"
+            }
+
+            // Affichage immédiat sur ce téléphone (copie locale)
+            var localUri = ""
+            try {
+                val local = java.io.File(context.filesDir, "my_avatar.webp")
+                local.writeBytes(bytes)
+                localUri = android.net.Uri.fromFile(local).toString() + "?v=" + System.currentTimeMillis()
+                _userSettings.update { it.copy(avatarUrl = localUri) }
+                _coupleSpace.update { it.copy(partner1Avatar = localUri) }
+            } catch (_: Exception) {}
+
+            // URL signée mise en cache immédiatement (7 jours)
+            val signedUrl = supabaseService.getSignedAvatarUrl(newPath)
+            if (!signedUrl.isNullOrBlank()) {
+                saveCachedAvatar(KEY_MY_AVATAR_CACHE, newPath, signedUrl)
+                _userSettings.update { it.copy(avatarUrl = signedUrl) }
+                _coupleSpace.update { it.copy(partner1Avatar = signedUrl) }
+            } else {
+                clearCachedAvatar(KEY_MY_AVATAR_CACHE)
+                if (localUri.isNotBlank()) {
+                    _userSettings.update { it.copy(avatarUrl = localUri) }
+                    _coupleSpace.update { it.copy(partner1Avatar = localUri) }
                 }
             }
+
+            if (oldPath.isNotEmpty() && oldPath != newPath) {
+                supabaseService.deleteAvatarFile(oldPath)
+            }
+            null
+        } catch (e: OutOfMemoryError) {
+            android.util.Log.e("MikayalaRepository", "uploadProfileAvatar OOM: ${e.message}")
+            "Photo illisible"
         } catch (e: Exception) {
             android.util.Log.e("MikayalaRepository", "uploadProfileAvatar error: ${e.message}")
+            "Envoi refusé (réseau indisponible)"
+        } finally {
+            _isUploadingAvatar.value = false
         }
-        return false
+    }
+
+    private fun decodeAvatar(context: Context, uri: android.net.Uri, target: Int = 500): android.graphics.Bitmap? {
+        val cr = context.contentResolver
+        val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        cr.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it, null, bounds) }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sample = 1
+        while (minOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= target) sample *= 2
+        val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+        val bmp = cr.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it, null, opts) } ?: return null
+        val degrees = if (android.os.Build.VERSION.SDK_INT >= 24) runCatching {
+            cr.openInputStream(uri)?.use {
+                when (android.media.ExifInterface(it).getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, 1)) {
+                    android.media.ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                    android.media.ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                    android.media.ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                    else -> 0f
+                }
+            }
+        }.getOrNull() ?: 0f else 0f
+        // Carré centré, réduit et redressé
+        val side = minOf(bmp.width, bmp.height)
+        val scale = minOf(1f, target.toFloat() / side)
+        val m = android.graphics.Matrix().apply { postScale(scale, scale); postRotate(degrees) }
+        val result = android.graphics.Bitmap.createBitmap(bmp, (bmp.width - side) / 2, (bmp.height - side) / 2, side, side, m, true)
+        if (result !== bmp) bmp.recycle()
+        return result
     }
 
     private fun compressToWebP(context: Context, uri: android.net.Uri): ByteArray? {
         return try {
-            val inputStream = context.contentResolver.openInputStream(uri)
-            val originalBitmap = android.graphics.BitmapFactory.decodeStream(inputStream)
-            inputStream?.close()
-
-            if (originalBitmap == null) return null
-
-            val maxDim = 500
-            val width = originalBitmap.width
-            val height = originalBitmap.height
-            val resizedBitmap = if (width > maxDim || height > maxDim) {
-                val ratio = width.toFloat() / height.toFloat()
-                val newWidth = if (ratio > 1) maxDim else (maxDim * ratio).toInt()
-                val newHeight = if (ratio > 1) (maxDim / ratio).toInt() else maxDim
-                android.graphics.Bitmap.createScaledBitmap(originalBitmap, newWidth, newHeight, true)
-            } else {
-                originalBitmap
-            }
-
+            val resizedBitmap = decodeAvatar(context, uri) ?: return null
             val outputStream = java.io.ByteArrayOutputStream()
             val format = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
                 android.graphics.Bitmap.CompressFormat.WEBP_LOSSY
@@ -4986,7 +3710,11 @@ class MikayalaRepository(private val context: Context) {
             resizedBitmap.compress(format, 80, outputStream)
             val bytes = outputStream.toByteArray()
             outputStream.close()
+            resizedBitmap.recycle()
             bytes
+        } catch (e: OutOfMemoryError) {
+            android.util.Log.e("AvatarHelper", "compressToWebP OOM: ${e.message}")
+            null
         } catch (e: Exception) {
             android.util.Log.e("AvatarHelper", "compressToWebP failed: ${e.message}")
             null
@@ -5037,12 +3765,6 @@ class MikayalaRepository(private val context: Context) {
         val ids = partnerMessageIds(coupleId, setOf("sent"))
         if (ids.isEmpty()) return
         val now = System.currentTimeMillis()
-        if (isFirebaseMode()) {
-            for (id in ids) {
-                firebaseRepository.updateMessageFields(coupleId, id, mapOf("status" to "delivered", "deliveredAtMs" to now))
-            }
-            return
-        }
         if (supabaseService.markMessagesDeliveredIds(coupleId, ids)) {
             val set = ids.toSet()
             _messages.update { cur -> cur.map {
@@ -5061,16 +3783,6 @@ class MikayalaRepository(private val context: Context) {
         val ids = partnerMessageIds(coupleId, setOf("sent", "delivered"))
         if (ids.isEmpty()) return
         val now = System.currentTimeMillis()
-        if (isFirebaseMode()) {
-            for (id in ids) {
-                firebaseRepository.updateMessageFields(
-                    coupleId,
-                    id,
-                    mapOf("status" to "read", "readAtMs" to now, "deliveredAtMs" to now)
-                )
-            }
-            return
-        }
         if (supabaseService.markMessagesReadIds(coupleId, ids)) {
             val set = ids.toSet()
             _messages.update { cur -> cur.map {
@@ -5114,6 +3826,9 @@ class MikayalaRepository(private val context: Context) {
         private const val KEY_CALL_LOGS = "call_logs_cache_v1"
         private const val KEY_LOVE_ANNIVERSARY = "love_anniversary_ms"
         private const val KEY_LOVE_QUOTE = "love_quote"
+        private const val KEY_MY_AVATAR_CACHE = "my_avatar_cache"
+        private const val KEY_PARTNER_AVATAR_CACHE = "partner_avatar_cache"
+        private const val AVATAR_SIGNED_URL_TTL_MS = 7L * 24 * 60 * 60 * 1000
         private const val MAX_CALL_LOGS = 150
         /** Au-delà, un appel qui « sonne » encore est considéré comme sans réponse. */
         const val CALL_RING_TIMEOUT_MS = 50_000L
@@ -5183,10 +3898,6 @@ class MikayalaRepository(private val context: Context) {
     private suspend fun syncWithSupabaseLocked() {
         val couple = _coupleSpace.value
         if (!couple.isPaired || couple.id.isBlank()) return
-        if (isFirebaseMode()) {
-            startFirebaseListeners(couple.id)
-            return
-        }
         // Session pas encore rechargée : ne jamais interroger Supabase sans identité (résultats vides trompeurs).
         if (!supabaseService.hasActiveSession()) return
         val coupleId = couple.id
@@ -5287,23 +3998,6 @@ class MikayalaRepository(private val context: Context) {
         if (!couple.isPaired || couple.id.isBlank()) return 0
         val oldest = _messages.value.filter { it.coupleId == couple.id || it.coupleId.isEmpty() }
             .minByOrNull { it.createdAt } ?: return 0
-        if (isFirebaseMode()) {
-            val uid = FirebaseAuthManager.currentUid()
-            if (uid.isBlank()) return -1
-            val page = firebaseService.loadOlderMessages(couple.id, uid, oldest.createdAt, OLDER_PAGE)
-                .getOrElse { return -1 }
-            if (page.size < OLDER_PAGE) _hasOlderMessages.value = false
-            val fetched = page.map { mapFirebaseMessage(it, uid) }
-            if (fetched.isNotEmpty()) {
-                _messages.update { cur -> mergeMessageLists(cur, fetched) }
-                for (m in fetched) {
-                    if (!m.storagePath.isNullOrBlank() && m.mediaUrl.isNullOrBlank()) {
-                        fetchAndApplySignedUrl(m.id, m.storagePath)
-                    }
-                }
-            }
-            return fetched.size
-        }
         val f = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", java.util.Locale.US)
         f.timeZone = java.util.TimeZone.getTimeZone("UTC")
         val beforeIso = f.format(java.util.Date(oldest.createdAt))
@@ -5498,36 +4192,11 @@ class MikayalaRepository(private val context: Context) {
         }
         if (declined) return
         if (failed && !answered) {
-            if (!isFirebaseMode()) supabaseService.updateCallStatus(callId, "ended")
+            supabaseService.updateCallStatus(callId, "ended")
             return
         }
         val couple = _coupleSpace.value
         val (_, partnerId) = resolveCoupleMembers()
-        if (isFirebaseMode()) {
-            val cid = couple.id
-            if (cid.isNotBlank()) {
-                firebaseRepository.updateCallSignalStatus(cid, callId, status, durationSeconds)
-                if (!answered && partnerId.isNotBlank()) {
-                    val members = listOf(couple.partner1Id, couple.partner2Id).filter { it.isNotBlank() }.distinct()
-                    dispatchFirebaseModePush(
-                        coupleId = cid,
-                        memberUids = members,
-                        recipientId = partnerId,
-                        type = "call_cancelled",
-                        title = "Mikayla",
-                        body = "",
-                        extraData = mapOf(
-                            "callId" to callId,
-                            "coupleId" to cid,
-                            "callerName" to _userSettings.value.displayName.ifBlank { "Mon Amour" },
-                            "callType" to if (lastOutgoingIsVideo) "video" else "voice"
-                        ),
-                        hidePreview = false
-                    )
-                }
-            }
-            return
-        }
         supabaseService.updateCallStatus(callId, status)
         if (!answered && partnerId.isNotBlank() && couple.id.isNotBlank()) {
             supabaseService.sendFcmPush(
@@ -5556,37 +4225,6 @@ class MikayalaRepository(private val context: Context) {
         lastOutgoingIsVideo = isVideo
         _currentCallStatus.value = "ringing"
         val myName = if (couple.partner1Name.isNotEmpty()) couple.partner1Name else "Moi"
-        if (isFirebaseMode()) {
-            val signalId = "call_${UUID.randomUUID().toString().take(12)}"
-            val members = listOf(couple.partner1Id, couple.partner2Id).filter { it.isNotBlank() }.distinct()
-            val res = firebaseRepository.createCallSignal(signalId, coupleId, members, myName, isVideo)
-            if (res.isSuccess) {
-                lastOutgoingCallId = signalId
-                addCallLog(isVideo, 0, isIncoming = false, status = "ringing", id = signalId)
-                val (_, partnerId) = resolveCoupleMembers()
-                if (partnerId.isNotBlank()) {
-                    repositoryScope.launch {
-                        dispatchFirebaseModePush(
-                            coupleId = coupleId,
-                            memberUids = members,
-                            recipientId = partnerId,
-                            type = "call",
-                            title = "Mikayla",
-                            body = if (isVideo) "📹 Appel Vidéo Entrant" else "📞 Appel Vocal Entrant",
-                            extraData = mapOf(
-                                "callerName" to myName,
-                                "callType" to if (isVideo) "video" else "voice",
-                                "callId" to signalId,
-                                "coupleId" to coupleId
-                            ),
-                            hidePreview = false
-                        )
-                    }
-                }
-                return JSONObject().put("id", signalId)
-            }
-            return null
-        }
         val res = supabaseService.initiateCall(coupleId, myName, if (isVideo) "video" else "voice", pairingCode)
         if (res != null) {
             val callId = res.optString("id")
@@ -5650,7 +4288,6 @@ class MikayalaRepository(private val context: Context) {
     }
 
     suspend fun checkForIncomingCall(): Pair<Boolean, Boolean>? {
-        if (isFirebaseMode()) return activeFirebaseIncomingCall
         val couple = _coupleSpace.value
         if (!couple.isPaired || couple.id.isBlank()) return null
         val coupleId = couple.id
@@ -5684,35 +4321,6 @@ class MikayalaRepository(private val context: Context) {
 
     suspend fun declineIncomingCall(explicitCallId: String = "") {
         val couple = _coupleSpace.value
-        if (isFirebaseMode()) {
-            val targetId = explicitCallId.ifBlank { lastIncomingFirebaseSignalId }
-            activeFirebaseIncomingCall = null
-            if (targetId.isNotBlank()) com.example.mikayala.util.MissedCallTracker.markNotified(context, targetId)
-            if (targetId.isNotBlank() && couple.id.isNotBlank()) {
-                firebaseRepository.updateCallSignalStatus(couple.id, targetId, "declined", 0)
-                val (_, partnerId) = resolveCoupleMembers()
-                if (partnerId.isNotBlank()) {
-                    val myName = _userSettings.value.displayName.ifBlank { "Mon Amour" }
-                    val members = listOf(couple.partner1Id, couple.partner2Id).filter { it.isNotBlank() }.distinct()
-                    repositoryScope.launch {
-                        dispatchFirebaseModePush(
-                            coupleId = couple.id,
-                            memberUids = members,
-                            recipientId = partnerId,
-                            type = "call_declined",
-                            title = "Mikayla",
-                            body = "Appel refusé par $myName",
-                            extraData = mapOf(
-                                "callerName" to myName,
-                                "callId" to targetId
-                            ),
-                            hidePreview = false
-                        )
-                    }
-                }
-            }
-            return
-        }
         val targetCallId = if (explicitCallId.isNotBlank()) {
             explicitCallId
         } else {
@@ -5745,32 +4353,6 @@ class MikayalaRepository(private val context: Context) {
     }
 
     suspend fun signOut(force: Boolean = false): Boolean = withContext(Dispatchers.IO) {
-        if (isFirebaseMode()) {
-            withContext(NonCancellable) {
-                try {
-                    com.example.mikayala.services.MyFirebaseMessagingService
-                        .getSyncEngine(context)
-                        .unregisterDeviceTokenOnLogout()
-                } catch (e: Exception) {
-                    Log.w("MikayalaAuth", "Désinscription token FCM Firebase ignorée: ${e.message}")
-                }
-                stopFirebaseListeners()
-                FirebaseAuthManager.signOut(context)
-                // Le compte mémorisé sert de repli aux notifications appli fermée : l'effacer
-                prefs.edit().remove("user_id").apply()
-                try {
-                    (context.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager).cancelAll()
-                } catch (_: Exception) {}
-                clearCoupleCache()
-                _messages.value = emptyList()
-                _vaultItems.value = emptyList()
-                _userSettings.value = com.example.mikayala.data.UiPreferencesStore.load(
-                    prefs,
-                    com.example.mikayala.data.model.UserSettingsEntity()
-                )
-            }
-            return@withContext true
-        }
         val unregistered = try {
             com.example.mikayala.services.MyFirebaseMessagingService.getSyncEngine(context).unregisterDeviceTokenOnLogout()
         } catch (e: Exception) {
@@ -5796,6 +4378,8 @@ class MikayalaRepository(private val context: Context) {
             (context.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager).cancelAll()
         } catch (_: Exception) {}
         clearCoupleCache()
+        clearCachedAvatar(KEY_MY_AVATAR_CACHE)
+        try { java.io.File(context.filesDir, "my_avatar.webp").delete() } catch (_: Exception) {}
         prefs.edit().apply {
             remove("user_id")
             remove("user_email")

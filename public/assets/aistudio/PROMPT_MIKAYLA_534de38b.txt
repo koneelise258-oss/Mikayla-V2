@@ -1,0 +1,1307 @@
+﻿# MIKAYLA — Prompts pour Google AI Studio
+
+## Mode d'emploi (pour toi, ne pas envoyer)
+
+1. Ouvre le projet dans AI Studio à partir de la branche **`main`** du dépôt `koneelise258-oss/Mikayla-V2` (commit `30748d5` ou plus récent).
+2. Envoie **un seul bloc à la fois**, dans l'ordre. Ne colle pas tout d'un coup : l'IA bâclerait.
+3. Commence chaque nouvelle conversation par le **BLOC 0** (les règles).
+4. Après chaque étape : pousse sur GitHub, attends que la compilation soit verte, installe l'APK **sur les deux téléphones**, fais les tests indiqués. Passe à la suite seulement si c'est bon.
+5. Après l'étape 1, vérifie tout de suite les notifications, appli fermée.
+
+| Étape | Sujet |
+|---|---|
+| 1 | Enlever Firebase (sauf les notifications) |
+| 1 bis | Photo de profil |
+| 2 | Vrai scan QR |
+| 3 | Photos et vidéos : albums, plein écran, miniatures |
+| 4 | Vue unique |
+| 5 | Notes vocales |
+| 6 | Stickers et émojis |
+| 7 | P2P refait |
+| 8 | Vitesse |
+| 9 | Fonds d'écran et design du chat |
+| 10 | Paramètres, appels, finitions |
+| 11 | Contrôle final |
+
+---
+
+# BLOC 0 — RÈGLES (à envoyer au début de chaque conversation)
+
+```text
+Tu es développeur Android senior (Kotlin, Jetpack Compose, Material 3). Tu travailles sur Mikayla, une messagerie privée pour couple. Réponds en français.
+
+CONTEXTE
+- Package com.example.mikayala, applicationId com.mikayla.app, minSdk 23, targetSdk 36, Coil 2.6.0, Media3 1.5.1.
+- Sources : app/src/main/java/com/example/mikayala/
+- Serveur : Supabase (table messages, Storage privé "messages-media", Realtime). Il est en place et il marche.
+- Les gros fichiers : data/repository/MikayalaRepository.kt, ui/screens/ChatScreen.kt, ui/screens/SettingsScreen.kt.
+
+RÈGLES ABSOLUES
+1. NOTIFICATIONS INTOUCHABLES. Elles marchent. Supabase déclenche l'envoi (fonction send-fcm), Firebase Cloud Messaging livre au téléphone. Ne modifie pas : services/MyFirebaseMessagingService.kt, FcmTokenSyncEngine.kt, DirectReplyReceiver.kt, CallActionReceiver.kt, DeliveryAckWorker.kt, util/NotificationHelper.kt, NotificationPrefs.kt, MissedCallTracker.kt, IntentGuard.kt, les canaux, ni les services et receivers du manifeste. Seule exception : l'étape 1, et uniquement les lignes que je liste.
+2. GARDE firebase-bom, firebase-messaging, le plugin com.google.gms.google-services et google-services.json.
+3. AUCUN changement du serveur : pas de migration SQL, pas de nouvelle colonne, pas de règle RLS, pas de fonction Edge. La colonne message_type n'accepte que text, image, audio, video ; les autres types passent par util/MessageTypeTag.kt.
+4. Chemins de stockage acceptés par le serveur, rien d'autre :
+   <coupleId>/photos/<uuid>.webp|jpg|png, <coupleId>/audio/<uuid>.m4a, <coupleId>/video/<uuid>.mp4, <coupleId>/documents/<uuid>_<nom>. Limite 50 Mo.
+5. Ne change ni le chiffrement (util/E2ECrypto.kt), ni l'applicationId, ni versionCode, ni la signature, ni .github/workflows.
+6. INTERDIT : simulation, faux bouton, fausse valeur, TODO, fonction vide, "bientôt disponible". Si quelque chose est impossible, dis-le.
+7. Ne supprime aucune fonction existante que je n'ai pas citée. Pas de réécriture complète d'un fichier : des modifications ciblées.
+8. Le code fourni est un point de départ : adapte les imports et vérifie les noms dans le vrai code avant de l'utiliser.
+9. Couleurs : MikayalaColors (clair et sombre). Pas de couleur en dur, sauf dans un visuel de thème.
+10. Tous les textes affichés sont en français simple.
+
+À LA FIN DE CHAQUE ÉTAPE
+- Le projet doit compiler (assembleDebug) et les tests unitaires passer.
+- Donne : la liste des fichiers modifiés, ce qui a changé, et ce que tu n'as PAS pu vérifier sur un vrai téléphone. N'écris jamais "ça marche" pour quelque chose que tu n'as pas testé.
+- Fais uniquement l'étape demandée.
+```
+
+---
+
+# ÉTAPE 1 — Enlever Firebase, garder les notifications
+
+```text
+ÉTAPE 1. L'appli contient deux serveurs : Supabase (utilisé) et un ancien mode Firebase (abandonné : backendProvider vaut toujours "supabase"). Supprime le mode Firebase. Garde uniquement Firebase Cloud Messaging pour les notifications.
+
+À SUPPRIMER
+- Tout le dossier data/firebase/ (FirebaseAuthManager, FirebaseCoupleRepository, FirebaseModels, FirebaseService, FirestoreErrorHandler).
+- Dans MikayalaRepository.kt : les imports et variables Firebase ; chaque "if (isFirebaseMode()) { ... }" en gardant TOUJOURS le chemin Supabase ; les fonctions isFirebaseMode, dispatchFirebaseModePush, uploadFirebaseOrSupabaseMedia, resolveFirebaseOrSupabaseMediaUrl, deleteFirebaseOrSupabaseMedia, attemptFirebaseAutoSignIn, signInWithGoogle, applyFirebaseCoupleSpace, mapFirebaseMessage, startFirebaseListeners, stopFirebaseListeners, handleFirebaseCallSignals.
+- ATTENTION : syncGameToFirebase et deleteGameFromFirebase font AUSSI la synchro Supabase des jeux (pushCoupleItem). Garde cette partie et renomme-les syncGameToServer et deleteGameFromServer.
+- Dans SupabaseService.kt : sendFcmPushWithFirebaseToken, callMediaBridge et les fonctions "Hybrid" qui demandent un jeton Firebase. GARDE sendFcmPush : c'est elle qui envoie les notifications.
+- MainActivity.kt : firebaseUser, fbSessionOk, l'appel attemptFirebaseAutoSignIn, le LaunchedEffect du mode Firebase. Remplace key(firebaseUser?.uid ?: "supabase") par son contenu.
+- AuthScreen.kt : le bloc "if (isFirebase)", le sélecteur masqué, la connexion Google.
+- OnboardingScreen.kt : les trois backendLabel deviennent "Supabase".
+- SettingsScreen.kt : import FirebaseAuthManager et branche "firebase".
+- backendProvider : retire-le de UserSettingsEntity et UiPreferencesStore si plus rien ne le lit.
+- Gradle : firebase-firestore, firebase-auth, firebase-storage, credentials, credentials-play-services, googleid (build.gradle.kts et libs.versions.toml).
+- Racine : firebase-blueprint.json, firebase.json, firebase_backend/, firestore.rules, firestore.test.js, supabase/functions/media-bridge/, res/values/firebase_applet_config.xml. Avant chaque suppression, vérifie qu'aucun fichier conservé ne s'en sert.
+- UiPreferencesAndFirebaseModelsTest.kt : renomme-le UiPreferencesTest.kt, garde les tests de préférences, retire ceux des modèles Firebase. NE TOUCHE PAS aux tests de NotificationEventsTest et VoiceAndPushUnitTest, sauf si un symbole supprimé les empêche de compiler ; dans ce cas, explique.
+
+SEULES RETOUCHES AUTORISÉES DANS LES FICHIERS DE NOTIFICATION
+a) DeliveryAckWorker.kt : retire l'import FirebaseService, KEY_FIREBASE et le paramètre useFirebase. Il reste :
+```
+
+```kotlin
+suspend fun markDelivered(context: Context, coupleId: String, messageId: String?): Boolean {
+    val svc = SupabaseService.getInstance()
+    return if (messageId.isNullOrBlank()) svc.markMessagesDelivered(coupleId)
+    else svc.markMessagesDeliveredIds(coupleId, listOf(messageId))
+}
+// doWork() : sessionReady = SupabaseService.getInstance().awaitSessionReady(15_000L)
+```
+
+```text
+b) MyFirebaseMessagingService.kt : retire l'import FirebaseService, isFirebaseBackend et les branches Firebase ; garde mot pour mot les branches Supabase. Aucune autre ligne ne change.
+c) DirectReplyReceiver.kt : garde uniquement les deux branches SupabaseService. Aucune autre ligne ne change.
+d) FcmTokenSyncEngine.kt : aucun changement. Son interface FirebaseTokenFetcher concerne le jeton de notification, elle reste.
+
+VÉRIFICATION
+- Cherche "firebase" dans tout le code : il ne doit rester que Firebase Messaging, FirebaseTokenFetcher et des commentaires.
+- Montre-moi le diff complet des trois fichiers de notification.
+```
+
+**Tes tests :** appli complètement fermée sur le téléphone B, envoie un message, un vocal et un appel depuis A : B doit être notifié. Réponds depuis la notification. Fais aussi l'inverse.
+
+---
+
+# ÉTAPE 1 BIS — Photo de profil (à envoyer juste après l'étape 1)
+
+```text
+ÉTAPE 1 BIS. La photo de profil ne s'affiche pas après l'ajout. Ne change rien dans Supabase : le dossier "avatars" et ses droits sont corrects.
+
+CAUSE : dans SupabaseService.getSignedAvatarUrl, Supabase renvoie un lien court "/object/sign/avatars/...". Le code fabrique "$supabaseUrl$partialUrl" et oublie "/storage/v1" : le lien répond 404. getSignedMessageMediaUrl (photos du chat) le fait déjà correctement. Après l'envoi, uploadProfileAvatar affiche la copie locale, puis syncProfiles() la remplace par ce lien cassé : la photo disparaît. La photo du partenaire utilise la même fonction, donc le même défaut.
+
+À FAIRE
+1. Une seule fonction absoluteStorageUrl() pour les deux méthodes (code ci-dessous).
+2. Dans uploadProfileAvatar, l'envoi doit tourner dans repositoryScope, pas dans le scope de l'écran : si l'appli se verrouille au retour de la galerie, l'écran est détruit et l'envoi est annulé.
+3. compressToWebP charge la photo entière en mémoire et ignore son orientation. Utilise decodeAvatar() ci-dessous, puis garde la compression WebP actuelle. Intercepte aussi OutOfMemoryError.
+4. Ne redemande pas un lien signé à chaque synchronisation : garde le lien tant que avatar_path est le même et qu'il a moins de 7 jours. Même chose pour le partenaire.
+5. Messages d'erreur précis : "Photo illisible", "Envoi refusé (code X)", "Profil non mis à jour". Affiche un rond de chargement sur la photo pendant l'envoi.
+6. Affiche la photo partout où il y a un avatar : en-tête du chat, accueil, profil, appels. Si l'image échoue, montre la silhouette, jamais un rond vide.
+```
+
+```kotlin
+// SupabaseService
+private fun absoluteStorageUrl(path: String): String = when {
+    path.startsWith("http://") || path.startsWith("https://") -> path
+    path.startsWith("/storage/v1") -> "$supabaseUrl$path"
+    path.startsWith("/") -> "$supabaseUrl/storage/v1$path"
+    else -> "$supabaseUrl/storage/v1/$path"
+}
+// getSignedAvatarUrl : if (partialUrl.isNotEmpty()) return@withContext absoluteStorageUrl(partialUrl)
+
+// MikayalaRepository : renomme l'ancienne fonction en uploadProfileAvatarInternal
+suspend fun uploadProfileAvatar(uri: android.net.Uri): Boolean =
+    repositoryScope.async(Dispatchers.IO) { uploadProfileAvatarInternal(uri) }.await()
+
+private fun decodeAvatar(context: Context, uri: android.net.Uri, target: Int = 500): android.graphics.Bitmap? {
+    val cr = context.contentResolver
+    val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    cr.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it, null, bounds) }
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    var sample = 1
+    while (minOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= target) sample *= 2
+    val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+    val bmp = cr.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it, null, opts) } ?: return null
+    val degrees = if (android.os.Build.VERSION.SDK_INT >= 24) runCatching {
+        cr.openInputStream(uri)?.use {
+            when (android.media.ExifInterface(it).getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, 1)) {
+                android.media.ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                android.media.ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                android.media.ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                else -> 0f
+            }
+        }
+    }.getOrNull() ?: 0f else 0f
+    // Carré centré, réduit et redressé
+    val side = minOf(bmp.width, bmp.height)
+    val scale = minOf(1f, target.toFloat() / side)
+    val m = android.graphics.Matrix().apply { postScale(scale, scale); postRotate(degrees) }
+    return android.graphics.Bitmap.createBitmap(bmp, (bmp.width - side) / 2, (bmp.height - side) / 2, side, side, m, true)
+}
+```
+
+**Tes tests :** ajoute une photo sur chaque téléphone. Attends 30 secondes : elle doit rester. Ferme et rouvre l'appli : elle doit encore être là. Vérifie que l'autre téléphone la voit. Refais l'essai avec le code PIN activé, en restant plus de 10 secondes dans la galerie.
+
+---
+
+# ÉTAPE 2 — Vrai scan QR
+
+```text
+ÉTAPE 2. Dans ui/components/PairingDialog.kt, l'onglet "Scanner" est faux : le bouton "Simuler détection du QR code" renvoie "MIKAYALA_QR_CONNECTED". En plus, dans SettingsScreen.kt, onPairSuccess appelle repository.updatePairing(code), qui change seulement un texte en mémoire. Aucun jumelage n'a lieu, mais l'appli annonce "Espace couple synchronisé".
+
+À FAIRE
+1. Supprime le bouton de simulation et la fausse caméra. Utilise le vrai composant ui/components/QRScanner.kt.
+2. Demande la permission CAMERA avant d'afficher la caméra. Si elle est refusée : une explication et un bouton vers les réglages de l'appli.
+3. "Saisir" et "Scanner" passent par la même fonction : repository.joinCoupleSpaceInSupabase(code, nom), qui renvoie true seulement si le serveur accepte.
+4. Pendant l'attente : bouton désactivé + indicateur. Succès affiché seulement si true. Sinon : "Code inconnu, déjà utilisé, ou pas de connexion."
+5. Si le couple est DÉJÀ jumelé, ne lance pas de jumelage : montre le code et le QR, et explique qu'il faut passer par "Autres appareils". Il ne faut jamais casser un couple existant.
+6. Supprime repository.updatePairing si plus rien ne l'appelle. Renomme SimulatedQrCanvas en PairingQrCode (il dessine un vrai QR).
+7. Corrige QRScanner : il peut renvoyer le même code plusieurs fois et ne libère ni la caméra ni le lecteur.
+```
+
+```kotlin
+// QRScanner : une seule lecture + libération propre
+val delivered = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
+val currentOnCode by rememberUpdatedState(onCodeScanned)
+val scanner = remember { BarcodeScanning.getClient() }
+val deliverOnce: (String) -> Unit = { code ->
+    if (delivered.compareAndSet(false, true)) currentOnCode(code)
+}
+DisposableEffect(Unit) {
+    onDispose {
+        runCatching { if (cameraProviderFuture.isDone) cameraProviderFuture.get().unbindAll() }
+        runCatching { scanner.close() }
+        cameraExecutor.shutdown()
+    }
+}
+
+// PairingDialog : code de jumelage = "MIK-" + 4 caractères
+fun parsePairingCode(raw: String): String? =
+    raw.trim().uppercase().takeIf { Regex("^MIK-[A-Z0-9]{4}$").matches(it) }
+```
+
+**Tes tests :** scanne un QR quelconque (rien ne doit se passer), puis le vrai code avec un compte de test non jumelé. Coupe Internet et réessaie : un message d'erreur doit apparaître, jamais « réussi ».
+
+---
+
+# ÉTAPE 3 — Photos et vidéos comme WhatsApp
+
+```text
+ÉTAPE 3. Problèmes constatés dans le code :
+- 6 photos choisies = 6 bulles séparées (galleryLauncher : uris.forEach).
+- Le plein écran montre une seule photo, sans glisser vers la suivante.
+- Une vidéo s'affiche comme un rectangle sombre, sans image.
+- Les photos sont décodées sans lire l'orientation EXIF : une photo prise en portrait peut partir couchée (sendImageMedia, addVaultPhoto, PhotoEditorViewModel.loadMedia).
+- La photo est chargée en taille réelle avant d'être réduite : lenteur, risque de plantage.
+- sendVideoMedia refuse certains formats sans prévenir, et rien ne dit que la limite est de 50 Mo.
+- "Partager" sur une photo partage seulement son texte. Aucun bouton pour enregistrer dans la galerie.
+- Les liens signés changent : la même photo est retéléchargée.
+
+3A. DÉCODAGE. Ajoute androidx.exifinterface:exifinterface:1.3.7 et crée util/ImageDecode.kt. Utilise-le aux trois endroits cités.
+```
+
+```kotlin
+object ImageDecode {
+    /** Décode une photo déjà réduite et dans le bon sens. À appeler hors du fil principal. */
+    fun decodeOriented(context: Context, uri: Uri, maxSide: Int): Bitmap? {
+        val cr = context.contentResolver
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        cr.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        val longest = maxOf(bounds.outWidth, bounds.outHeight)
+        if (longest <= 0) return null
+        var sample = 1
+        while (longest / (sample * 2) >= maxSide) sample *= 2
+        val raw = cr.openInputStream(uri)?.use {
+            BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
+        } ?: return null
+        val exif = runCatching {
+            cr.openInputStream(uri)?.use { androidx.exifinterface.media.ExifInterface(it) }
+        }.getOrNull() ?: return raw
+        if (exif.rotationDegrees == 0 && !exif.isFlipped) return raw
+        val m = Matrix().apply {
+            if (exif.isFlipped) postScale(-1f, 1f)
+            postRotate(exif.rotationDegrees.toFloat())
+        }
+        val out = Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, m, true)
+        if (out !== raw) raw.recycle()
+        return out
+    }
+
+    /** Première image d'une vidéo, en WebP de 640 px maximum. */
+    fun videoThumbnail(context: Context, uri: Uri): ByteArray? {
+        val r = MediaMetadataRetriever()
+        return try {
+            r.setDataSource(context, uri)
+            val frame = r.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC) ?: return null
+            val k = 640f / maxOf(frame.width, frame.height)
+            val small = if (k < 1f) Bitmap.createScaledBitmap(
+                frame, (frame.width * k).toInt().coerceAtLeast(1), (frame.height * k).toInt().coerceAtLeast(1), true
+            ) else frame
+            @Suppress("DEPRECATION")
+            ByteArrayOutputStream().also { small.compress(Bitmap.CompressFormat.WEBP, 75, it) }.toByteArray()
+        } catch (_: Exception) { null } finally { runCatching { r.release() } }
+    }
+}
+```
+
+```text
+3B. ENVOI GROUPÉ. Crée repository.sendMediaBatch(uris) et appelle-la dans galleryLauncher quand il y a plusieurs médias. Sépare sendImageMedia et sendVideoMedia en deux temps :
+  1) préparer : décoder, compresser, copie locale (saveOutgoingCopy), beginOutgoing. Tous les médias apparaissent tout de suite dans le chat.
+  2) envoyer : l'un après l'autre, dans l'ordre choisi, en relisant le fichier local. Ne garde pas toutes les images en mémoire.
+Remets outgoingInFlight[id] à l'heure actuelle quand l'envoi de ce média commence, et libère-le (endOutgoing) dans un finally. Un échec ne bloque pas les suivants : il passe "failed" et le renvoi automatique existant le reprend.
+Vidéo de plus de 50 Mo ou format refusé : message clair avec _actionErrors, jamais un abandon silencieux.
+Pendant l'envoi, affiche un indicateur discret sur la vignette, et "Réessayer" en cas d'échec. Pas de pourcentage inventé.
+
+3C. MINIATURE DES VIDÉOS, sans changer le serveur. À l'envoi (sendVideoMedia ET sendEditedVideoMedia), envoie aussi la miniature à l'adresse "<coupleId>/photos/<idDuMessageVideo>.webp" avec uploadMessageMedia (type image/webp). L'autre téléphone recalcule ce chemin avec l'id du message, puis appelle getSignedMessageMediaUrl. Si la miniature n'existe pas (anciennes vidéos), garde un fond neutre avec l'icône lecture et mémorise l'échec pour ne pas redemander sans arrêt. Quand la vidéo est supprimée pour tous, supprime aussi sa miniature.
+
+3D. ALBUMS. Le regroupement se fait à l'AFFICHAGE, sans toucher aux messages. Crée ui/chat/ChatRows.kt :
+```
+
+```kotlin
+sealed interface ChatRow {
+    val key: String
+    val items: List<MessageEntity>
+    data class Single(val message: MessageEntity) : ChatRow {
+        override val key get() = message.id
+        override val items get() = listOf(message)
+    }
+    data class Album(override val items: List<MessageEntity>) : ChatRow {
+        override val key get() = "album_" + items.first().id
+    }
+}
+
+private const val ALBUM_MAX_GAP_MS = 10 * 60_000L
+private val DEFAULT_CAPTIONS = setOf(
+    "Photo partagée 🖼️", "Photo instantanée 📸", "Vidéo partagée 🎬"
+)
+
+private fun MessageEntity.canJoinAlbum(): Boolean =
+    type in setOf("image", "photo", "video") && !isViewOnce && !isDeletedForEveryone &&
+        replyToContent.isNullOrBlank() && (content.isBlank() || content in DEFAULT_CAPTIONS)
+
+/** Regroupe les photos/vidéos qui se suivent, même personne, même jour. */
+fun buildChatRows(messages: List<MessageEntity>, dayOf: (Long) -> String): List<ChatRow> {
+    val rows = ArrayList<ChatRow>(messages.size)
+    val run = ArrayList<MessageEntity>()
+    fun flush() {
+        when {
+            run.size >= 2 -> rows.add(ChatRow.Album(run.toList()))
+            run.size == 1 -> rows.add(ChatRow.Single(run[0]))
+        }
+        run.clear()
+    }
+    for (m in messages) {
+        if (!m.canJoinAlbum()) { flush(); rows.add(ChatRow.Single(m)); continue }
+        val last = run.lastOrNull()
+        if (last != null && (last.senderId != m.senderId ||
+                m.createdAt - last.createdAt > ALBUM_MAX_GAP_MS ||
+                dayOf(last.createdAt) != dayOf(m.createdAt))) flush()
+        run.add(m)
+    }
+    flush()
+    return rows
+}
+```
+
+```text
+Dans ChatScreen, calcule rows = remember(messages) { buildChatRows(messages, ::getDayHeaderText) } et utilise itemsIndexed(rows, key = { _, r -> r.key }).
+TRÈS IMPORTANT : la liste n'a plus un élément par message. Recalcule TOUS les index avec rows : jumpToMessageById, recherche, message épinglé, défilement au départ, défilement en bas, bouton "aller en bas", compteur de non lus, et le +1 de hasOlderHeader. Pour trouver un message : rows.indexOfFirst { r -> r.items.any { it.id == id } }.
+Écris des tests unitaires de buildChatRows : 1 photo, 6 photos, texte au milieu, deux expéditeurs, changement de jour, vue unique, légende personnalisée.
+
+Bulle d'album (AlbumMessageItem) :
+- 2 médias : côte à côte. 3 : un grand et deux petits. 4 et plus : grille 2 x 2. Au-delà de 4 : la 4e case est assombrie avec "+N" (N = total - 4 : 6 médias affichent "+2").
+- Largeur 270 dp maximum, coins arrondis, 3 dp entre les cases, une seule heure et une seule coche pour tout l'album (l'état le moins avancé).
+- Icône lecture sur les vidéos. Petite réaction affichée sur la case concernée.
+- Appui sur une case : ouvre la visionneuse à ce média. Appui sur "+N" : ouvre au 4e.
+- Appui long : sélectionne tout l'album, avec le système de sélection existant.
+
+3E. VISIONNEUSE. Remplace FullScreenPhotoDialog et FullScreenVideoDialog par ui/chat/MediaViewerDialog.kt :
+- HorizontalPager sur TOUTES les photos et vidéos chargées de la conversation (sauf vues uniques et supprimées), ouvert sur le bon média.
+- Zoom 1 à 4, double appui, retour à la taille normale en changeant de page. Glisser vers le bas ferme.
+- En haut : "Vous" ou le surnom, date et heure, "3 / 12". En bas : Répondre, Réagir ❤️, Enregistrer, Partager, Mettre dans le coffre.
+- Une seule vidéo joue : crée le lecteur uniquement pour la page affichée et libère-le en changeant de page ou en fermant.
+- Enregistrer : MediaStore, album "Mikayla" (Android 10+). Avant Android 10, demande WRITE_EXTERNAL_STORAGE.
+- Partager : partage le vrai fichier avec FileProvider, pas le texte. L'appli n'a pas encore de FileProvider : ajoute-le au manifeste (autorité ${applicationId}.fileprovider, exported=false) avec un res/xml/file_paths.xml limité à un sous-dossier du cache. Corrige aussi l'action "Partager" de MessageOptionBottomSheet.
+```
+
+```kotlin
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ZoomableImage(model: Any?, isCurrentPage: Boolean, onZoomed: (Boolean) -> Unit) {
+    var scale by remember { mutableFloatStateOf(1f) }
+    var offset by remember { mutableStateOf(Offset.Zero) }
+    fun setZoom(newScale: Float, newOffset: Offset) {
+        scale = newScale.coerceIn(1f, 4f)
+        offset = if (scale > 1f) newOffset else Offset.Zero
+        onZoomed(scale > 1f)
+    }
+    LaunchedEffect(isCurrentPage) { if (!isCurrentPage) { scale = 1f; offset = Offset.Zero } }
+    val state = rememberTransformableState { zoom, pan, _ -> setZoom(scale * zoom, offset + pan) }
+    AsyncImage(
+        model = model, contentDescription = "Photo", contentScale = ContentScale.Fit,
+        modifier = Modifier.fillMaxSize()
+            // Sans zoom, le glissement horizontal reste au pager
+            .transformable(state, canPan = { scale > 1f })
+            .pointerInput(Unit) {
+                detectTapGestures(onDoubleTap = { setZoom(if (scale > 1f) 1f else 2.5f, Offset.Zero) })
+            }
+            .graphicsLayer {
+                scaleX = scale; scaleY = scale; translationX = offset.x; translationY = offset.y
+            }
+    )
+}
+// HorizontalPager(state = pagerState, userScrollEnabled = !zoomed) { page -> ... }
+// Limite le déplacement pour que la photo ne sorte jamais entièrement de l'écran.
+```
+
+```text
+3F. CACHE. Fais implémenter ImageLoaderFactory par MikayalaApplication (sans toucher à la partie FirebaseMessaging) et donne aux images une clé stable, le storagePath :
+```
+
+```kotlin
+class MikayalaApplication : Application(), ImageLoaderFactory {
+    override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)
+        .memoryCache { MemoryCache.Builder(this).maxSizePercent(0.20).build() }
+        .diskCache {
+            DiskCache.Builder().directory(cacheDir.resolve("images")).maxSizeBytes(250L * 1024 * 1024).build()
+        }
+        .respectCacheHeaders(false)
+        .crossfade(true)
+        .build()
+    // onCreate() : inchangé
+}
+
+fun mediaRequest(context: Context, url: String?, storagePath: String?): ImageRequest =
+    ImageRequest.Builder(context).data(url).apply {
+        if (!storagePath.isNullOrBlank()) { memoryCacheKey(storagePath); diskCacheKey(storagePath) }
+    }.build()
+```
+
+**Tes tests :** envoie 6 photos + 1 vidéo d'un coup, dont une photo prise en portrait. Vérifie l'album « +N » sur les **deux** téléphones, le glissement entre les photos, le zoom, l'enregistrement. Clique sur un ancien message cité : le chat doit aller au bon endroit.
+
+---
+
+# ÉTAPE 4 — Vue unique
+
+```text
+ÉTAPE 4. Problèmes constatés dans ImageMessageItem et markViewOnceAsViewed :
+- L'expéditeur peut ouvrir sa propre photo et la "consommer" avant le partenaire.
+- La photo est marquée "vue" au moment de l'appui, même si elle n'est pas chargée : elle peut être perdue sans avoir été vue.
+- Après lecture, le fichier reste sur le serveur.
+- Les captures d'écran ne sont pas bloquées pendant l'affichage.
+- "Mettre dans le coffre", "Partager" et "Copier" restent accessibles.
+- La vue unique n'existe pas pour les vidéos.
+
+À FAIRE
+1. Expéditeur : bulle non cliquable. Texte "Photo à vue unique", puis "Ouverte" quand isViewed = true.
+2. Destinataire : l'appui charge la photo. onViewed est appelé UNE fois, seulement quand elle est réellement affichée (onSuccess de Coil ; pour une vidéo, première image rendue).
+3. En cas d'erreur réseau : "Réessayer", sans consommer.
+4. À la fermeture APRÈS lecture : attends que updateMessageFields(is_viewed = true) renvoie true, PUIS deleteMessageMedia(storagePath). Si le réseau manque, garde l'opération dans une petite liste enregistrée et refais-la au retour d'Internet.
+5. Aucun cache pour ces médias, ni mémoire ni disque, et suppression de toute copie locale.
+6. Captures bloquées dans cette fenêtre, sur les deux appareils, quel que soit le réglage général.
+7. Dans MessageOptionBottomSheet, la sélection multiple, la visionneuse et l'onglet médias du profil : pas de coffre, partage, enregistrement, copie ni épinglage pour une vue unique.
+8. Vidéo : ajoute isViewOnce à sendVideoMedia et sendEditedVideoMedia, avec le même bouton "1" que pour les photos dans l'écran d'aperçu. Pas de miniature envoyée au serveur pour une vidéo à vue unique.
+9. Bulle : cercle avec "1", libellé "Photo" ou "Vidéo", état "Ouverte" grisé.
+Ne promets pas une protection totale : un autre appareil peut toujours filmer l'écran.
+```
+
+```kotlin
+Dialog(
+    onDismissRequest = onClose,
+    properties = DialogProperties(
+        usePlatformDefaultWidth = false,
+        securePolicy = SecureFlagPolicy.SecureOn   // bloque les captures ici seulement
+    )
+) {
+    var viewed by remember { mutableStateOf(false) }
+    AsyncImage(
+        model = ImageRequest.Builder(LocalContext.current).data(url)
+            .memoryCachePolicy(CachePolicy.DISABLED).diskCachePolicy(CachePolicy.DISABLED).build(),
+        contentDescription = "Photo à vue unique",
+        contentScale = ContentScale.Fit,
+        onSuccess = { if (!viewed) { viewed = true; onViewed() } },
+        onError = { onLoadError() },
+        modifier = Modifier.fillMaxSize().background(Color.Black)
+    )
+}
+```
+
+**Tes tests :** l'expéditeur ne peut pas l'ouvrir. Le destinataire l'ouvre une fois, puis « Ouverte » apparaît des deux côtés. Essaie une capture d'écran. Essaie aussi en mode avion : la photo ne doit pas être perdue.
+
+---
+
+# ÉTAPE 5 — Notes vocales
+
+```text
+ÉTAPE 5. L'enregistrement (glisser pour annuler, verrouiller, pause, préécoute) est déjà bien fait : garde-le. Problèmes constatés :
+- Les ondes affichées dans le chat sont FAUSSES : le même dessin (basePattern) pour tous les vocaux, car "amplitudes" n'est jamais fourni.
+- Le lecteur est dans la bulle : si on fait défiler et que la bulle sort de l'écran, le son se coupe.
+- La vitesse 1,5x / 2x est oubliée d'un vocal à l'autre.
+- Les vocaux ne s'enchaînent pas.
+- Sur un vocal reçu, la photo du partenaire manque : senderAvatarUrl = if (isSender) userSettings.avatarUrl else "".
+- Rien n'indique si un vocal reçu a déjà été écouté.
+- Le fichier est relu depuis Internet à chaque fois.
+
+À FAIRE
+1. util/VoiceFiles.kt : télécharge une seule fois le vocal dans cacheDir/voice/<messageId>.m4a (fichier temporaire puis renommage). S'il existe déjà en local, utilise-le.
+2. Vraies ondes calculées depuis le fichier, puis gardées en cache à côté. En attendant, affiche de petites barres neutres identiques, jamais un faux dessin.
+3. Un seul lecteur pour toute l'appli (VoicePlayer ci-dessous). VoicePlayerWaveform devient un simple affichage qui lit son état. Adapte aussi la préécoute de VoiceNoteRecorder. Supprime ensuite VoicePlaybackCoordinator et utils/VoiceRecorderManager.kt si plus rien ne les utilise.
+4. Le son continue quand on fait défiler. Une petite barre sous l'en-tête du chat montre le vocal en cours : lecture/pause, vitesse, fermer, et l'appui ramène au message.
+5. À la fin d'un vocal reçu, joue automatiquement le vocal NON écouté qui le suit immédiatement.
+6. Vitesse 1x, 1,5x, 2x, retenue dans les préférences.
+7. senderAvatarUrl : userSettings.avatarUrl pour moi, userSettings.partnerAvatarUrl pour l'autre.
+8. "Écouté" : au démarrage de la lecture d'un vocal REÇU, passe is_viewed à true avec updateMessageFields (la colonne existe déjà, l'appli s'en sert pour la vue unique). Micro et point de couleur "secondary" tant qu'il n'est pas écouté, puis "accent". L'expéditeur voit le micro changer de couleur quand le partenaire a écouté. Respecte readReceiptsEnabled : si désactivé, garde l'état seulement sur ce téléphone.
+9. Mets la lecture en pause au début d'un appel et d'un enregistrement.
+10. Taille des fichiers : AAC mono (setAudioChannels(1)), 64 kbit/s, 44 100 Hz au lieu de 128 kbit/s. Suffisant pour la voix et deux fois plus léger.
+
+DESIGN DE LA BULLE
+- Photo ronde 44 dp avec petit micro, bouton lecture 44 dp, 44 barres arrondies de 3 dp, durée à gauche, heure et coches à droite.
+- Pendant la lecture, la photo laisse place à la pastille de vitesse, comme WhatsApp.
+- Barres jouées en couleur pleine, les autres à 35 %.
+- Dessine TOUTES les barres dans un seul Canvas (pas 44 composables).
+- Touche "love" : le curseur de lecture est un petit cœur.
+```
+
+```kotlin
+object VoiceWaveform {
+    /** Vraies amplitudes (0..1) d'un fichier audio. À appeler sur Dispatchers.IO. Liste vide si illisible. */
+    fun extract(file: File, bars: Int = 44): List<Float> {
+        val ex = MediaExtractor()
+        var codec: MediaCodec? = null
+        return try {
+            ex.setDataSource(file.absolutePath)
+            val track = (0 until ex.trackCount).firstOrNull {
+                ex.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
+            } ?: return emptyList()
+            ex.selectTrack(track)
+            val format = ex.getTrackFormat(track)
+            if (!format.containsKey(MediaFormat.KEY_DURATION)) return emptyList()
+            val durationUs = format.getLong(MediaFormat.KEY_DURATION).coerceAtLeast(1L)
+            val peaks = FloatArray(bars)
+            val c = MediaCodec.createDecoderByType(format.getString(MediaFormat.KEY_MIME)!!)
+            codec = c
+            c.configure(format, null, null, 0)
+            c.start()
+            val info = MediaCodec.BufferInfo()
+            var inputDone = false
+            val deadline = SystemClock.elapsedRealtime() + 15_000L
+            while (SystemClock.elapsedRealtime() < deadline) {
+                if (!inputDone) {
+                    val i = c.dequeueInputBuffer(5_000)
+                    if (i >= 0) {
+                        val n = ex.readSampleData(c.getInputBuffer(i)!!, 0)
+                        if (n < 0) {
+                            c.queueInputBuffer(i, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            inputDone = true
+                        } else {
+                            c.queueInputBuffer(i, 0, n, ex.sampleTime, 0)
+                            ex.advance()
+                        }
+                    }
+                }
+                val o = c.dequeueOutputBuffer(info, 5_000)
+                if (o >= 0) {
+                    if (info.size > 0) {
+                        val buf = c.getOutputBuffer(o)!!
+                        buf.position(info.offset)
+                        buf.limit(info.offset + info.size)
+                        val pcm = buf.slice().order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+                        var max = 0
+                        while (pcm.hasRemaining()) max = maxOf(max, kotlin.math.abs(pcm.get().toInt()))
+                        val bar = (info.presentationTimeUs * bars / durationUs).toInt().coerceIn(0, bars - 1)
+                        peaks[bar] = maxOf(peaks[bar], max / 32768f)
+                    }
+                    c.releaseOutputBuffer(o, false)
+                    if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) break
+                }
+            }
+            val top = peaks.max().coerceAtLeast(0.02f)
+            peaks.map { (it / top).coerceIn(0.08f, 1f) }
+        } catch (e: Exception) {
+            Log.w("VoiceWaveform", "Ondes illisibles : ${e.message}")
+            emptyList()
+        } finally {
+            runCatching { codec?.stop() }
+            runCatching { codec?.release() }
+            runCatching { ex.release() }
+        }
+    }
+}
+
+/** Lecteur unique des vocaux. À utiliser depuis le fil principal. */
+object VoicePlayer {
+    data class State(
+        val id: String? = null, val isPlaying: Boolean = false,
+        val positionMs: Long = 0, val durationMs: Long = 0,
+        val speed: Float = 1f, val error: Boolean = false
+    )
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val _state = MutableStateFlow(State())
+    val state: StateFlow<State> = _state.asStateFlow()
+    var onFinished: ((String) -> Unit)? = null
+    private var player: ExoPlayer? = null
+    private var ticker: Job? = null
+
+    private fun ensure(context: Context): ExoPlayer = player ?: ExoPlayer.Builder(context.applicationContext).build().also { p ->
+        p.setAudioAttributes(
+            AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_SPEECH).build(), true
+        )
+        p.setHandleAudioBecomingNoisy(true)   // pause si on débranche le casque
+        p.addListener(object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                _state.update { it.copy(isPlaying = isPlaying) }
+                ticker?.cancel()
+                if (isPlaying) ticker = scope.launch {
+                    while (isActive) { _state.update { it.copy(positionMs = p.currentPosition) }; delay(80) }
+                }
+            }
+            override fun onPlaybackStateChanged(s: Int) {
+                if (s == Player.STATE_READY) _state.update { it.copy(durationMs = p.duration.coerceAtLeast(0)) }
+                if (s == Player.STATE_ENDED) {
+                    val id = _state.value.id
+                    stop()
+                    if (id != null) onFinished?.invoke(id)
+                }
+            }
+            override fun onPlayerError(error: PlaybackException) {
+                _state.update { it.copy(isPlaying = false, error = true) }
+            }
+        })
+        player = p
+    }
+
+    fun toggle(context: Context, id: String, file: File, startMs: Long = 0) {
+        val p = ensure(context)
+        if (_state.value.id == id && !_state.value.error) { if (p.isPlaying) p.pause() else p.play(); return }
+        _state.update { State(id = id, speed = it.speed, positionMs = startMs) }
+        p.setMediaItem(MediaItem.fromUri(Uri.fromFile(file)), startMs)
+        p.setPlaybackSpeed(_state.value.speed)
+        p.prepare(); p.play()
+    }
+    fun pause() { player?.pause() }
+    fun seekTo(ms: Long) { player?.seekTo(ms); _state.update { it.copy(positionMs = ms) } }
+    fun setSpeed(speed: Float) { player?.setPlaybackSpeed(speed); _state.update { it.copy(speed = speed) } }
+    fun stop() {
+        ticker?.cancel(); player?.stop(); player?.clearMediaItems()
+        _state.update { State(speed = it.speed) }
+    }
+}
+```
+
+**Tes tests :** envoie un vocal avec un long silence au milieu : on doit voir un creux dans les ondes. Lance-le et fais défiler : le son continue. Envoie 3 vocaux d'affilée : ils s'enchaînent. Vérifie que les anciens vocaux se lisent encore.
+
+---
+
+# ÉTAPE 6 — Stickers et émojis
+
+```text
+ÉTAPE 6. Problèmes constatés :
+- Il n'y a AUCUN sticker dans le chat. Le mot existe seulement dans l'éditeur photo.
+- Le bouton émoji ouvre le panneau sans fermer le clavier : les deux peuvent s'empiler.
+- L'émoji choisi est toujours ajouté à la fin du texte, pas à l'endroit du curseur.
+- Il n'y a pas de touche "effacer" dans le panneau.
+
+6A. PANNEAU ÉMOJIS + STICKERS
+- Deux onglets : "Émojis" (EmojiPicker existant) et "Stickers".
+- Ouvrir le panneau ferme le clavier (LocalSoftwareKeyboardController) ; toucher le champ de texte ferme le panneau ; Retour ferme d'abord le panneau. Même hauteur que le clavier, sans saut de l'écran.
+- Remplace le texte de saisie String par TextFieldValue pour insérer au curseur. Garde le brouillon, la mise en majuscule automatique, "Entrée pour envoyer", la modification d'un message et l'indicateur "écrit…".
+- Touche effacer : retire un émoji ENTIER (BreakIterator.getCharacterInstance), pas une moitié.
+
+6B. STICKERS — deux familles
+1) Stickers de l'appli, 100 % hors ligne : 32 modèles dessinés en Compose (gros émoji Noto déjà embarqué + texte court + forme et couleurs). Catégories : Amour, Tendresse, Humour, Bonjour/Bonne nuit, Réconciliation, Fête. Exemples : "Tu me manques", "Bisou", "Je boude", "Pardon", "Bonne nuit mon cœur", "J'arrive", "Fier de toi", "Câlin ?".
+2) "Mes stickers" : photo de la galerie, recadrée en carré, forme au choix (cercle, cœur, carré arrondi), contour blanc, WebP transparent de 512 px. Gardés dans filesDir/stickers/. Suppression par appui long.
+Section "Récents" en premier.
+
+6C. ENVOI, sans changer le serveur
+- type = "sticker". MessageTypeTag le transporte déjà, comme les jeux.
+- Sticker de l'appli : content = "<idModele>|<émoji> <texte>". repository.sendMessage(content = ..., type = "sticker").
+- Sticker photo : même méthode que sendDocumentViaSignedStorage, fichier "<coupleId>/photos/<uuid>.webp", type = "sticker", content = "photo|💟".
+- Dans uploadPendingMessages, le type "sticker" doit partir en "image/webp" (sinon il part en octet-stream au renvoi) : utilise "image/webp" pour tout storagePath finissant par ".webp".
+- La notification existe déjà ("Autocollant") : ne touche pas aux notifications.
+
+6D. AFFICHAGE
+- Sticker sans bulle, 150 dp, heure et coche dans une petite pilule. Petit rebond à la première apparition seulement.
+- Réponse, réaction, suppression, sélection : comme les autres messages. Dans une citation, le message épinglé et la recherche : affiche "Sticker", jamais le code interne.
+- Appui sur un sticker photo reçu : "Ajouter à mes stickers".
+- Modèle inconnu (appli pas à jour) : affiche l'émoji et le texte contenus dans content.
+
+6E. ÉMOJIS SEULS. ChatTextHelpers.emojiOnlyCount existe : 1 émoji très grand, 2 ou 3 grands, sans bulle. Vérifie que c'est bien appliqué et ne le refais pas si c'est déjà fait. ❤️ seul : léger battement.
+
+Ne propose pas de recherche de GIF : elle demande un service externe et une clé.
+```
+
+```kotlin
+data class StickerDef(val id: String, val emoji: String, val text: String, val category: String, val colors: List<Color>)
+
+fun encodeSticker(s: StickerDef) = "${s.id}|${s.emoji} ${s.text}".trim()
+
+/** Retourne (identifiant, texte de secours). */
+fun decodeSticker(content: String): Pair<String, String> {
+    val i = content.indexOf('|')
+    return if (i <= 0) "" to content else content.substring(0, i) to content.substring(i + 1)
+}
+
+/** Efface le dernier caractère visible avant le curseur (un émoji composé compte pour un). */
+fun TextFieldValue.backspace(): TextFieldValue {
+    if (!selection.collapsed) {
+        return TextFieldValue(text.removeRange(selection.min, selection.max), TextRange(selection.min))
+    }
+    val end = selection.start
+    if (end == 0) return this
+    val it = java.text.BreakIterator.getCharacterInstance().apply { setText(text) }
+    val start = it.preceding(end).coerceAtLeast(0)
+    return TextFieldValue(text.removeRange(start, end), TextRange(start))
+}
+
+fun TextFieldValue.insert(s: String): TextFieldValue =
+    TextFieldValue(text.replaceRange(selection.min, selection.max, s), TextRange(selection.min + s.length))
+```
+
+**Tes tests :** installe la même version sur les deux téléphones, sinon le sticker s'affiche en texte. Envoie un sticker de l'appli et un sticker photo dans les deux sens, puis un en mode avion et reconnecte-toi.
+
+---
+
+# ÉTAPE 7 — P2P : le refaire avec Nearby Connections
+
+```text
+ÉTAPE 7. Le mode hors ligne n'a jamais fonctionné. Causes trouvées dans le code (P2PSocketManager, P2PWifiLink, OfflineP2PLinkScreen) :
+1. Le bouton Retour appelle stopAllConnections() : quitter l'écran pour aller discuter COUPE la liaison.
+2. Le premier QR affiché contient une adresse alors qu'aucun réseau commun n'a été créé.
+3. Quand on crée ensuite le réseau, l'ancienne écoute se ferme et peut mettre la nouvelle en erreur.
+4. L'adresse IP est lue avant que le point d'accès soit prêt.
+5. bindProcessToNetwork détourne tout l'Internet de l'appli.
+6. readLine() bloque malgré le délai prévu ; aucune détection de coupure ; aucune reconnexion.
+7. Le PIN "QR_AUTO" laisse entrer n'importe qui.
+8. La vitesse (48,5 Mo/s) et la latence (12 ms) affichées sont inventées.
+9. sendFile envoie seulement le NOM du fichier.
+
+DÉCISION : on abandonne le point d'accès maison. Utilise Google Nearby Connections, qui choisit et gère lui-même Bluetooth et Wi-Fi, sans Internet, et chiffre la liaison.
+Dépendance : com.google.android.gms:play-services-nearby:19.3.0
+
+EXPÉRIENCE VOULUE : les deux partenaires sont déjà jumelés. Chacun ouvre "Liaison sans Internet" et appuie sur "Se connecter". C'est tout : pas de QR, pas de code, pas de mot de passe Wi-Fi, pas de rôle à choisir. Les téléphones se reconnaissent grâce à l'identifiant du couple.
+
+7A. MANIFESTE. Ajoute BLUETOOTH_ADVERTISE. Ajoute android:usesPermissionFlags="neverForLocation" à BLUETOOTH_SCAN. Garde tout le reste, notamment ACCESS_FINE_LOCATION (partage de position).
+
+7B. Remplace le contenu de util/P2PSocketManager.kt par le code ci-dessous. Garde le nom de l'objet, isChatScreenActive, sendMessageWithId, sendReadAckAll et les callbacks : d'autres fichiers les utilisent, dont le service de notification.
+```
+
+```kotlin
+package com.example.mikayala.util
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Context
+import android.os.Build
+import android.util.Base64
+import android.util.Log
+import com.google.android.gms.nearby.Nearby
+import com.google.android.gms.nearby.connection.*
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.*
+import org.json.JSONObject
+import java.io.File
+import java.security.MessageDigest
+import java.security.SecureRandom
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
+
+sealed class P2PState {
+    object Idle : P2PState()
+    object Searching : P2PState()
+    data class Connecting(val step: String) : P2PState()
+    data class Connected(val partnerName: String) : P2PState()
+    data class Error(val message: String) : P2PState()
+}
+
+/** Description d'un média envoyé en direct. */
+data class P2PMediaMeta(
+    val messageId: String, val type: String, val content: String, val storagePath: String,
+    val extension: String, val duration: Int, val createdAt: Long
+)
+
+/** Liaison directe entre les deux téléphones du couple (Bluetooth / Wi-Fi, sans Internet). */
+object P2PSocketManager {
+    private const val TAG = "P2PNearby"
+    private const val SERVICE_ID = "com.mikayla.app.nearby.v1"
+    private const val SEARCH_TIMEOUT_MS = 120_000L
+
+    private data class Session(
+        val coupleId: String, val myId: String, val partnerId: String, val myName: String
+    ) {
+        /** Un seul téléphone annonce, l'autre cherche : décidé par les identifiants, donc jamais de conflit. */
+        val iAdvertise get() = myId < partnerId
+        val tag: String get() = sha256("mikayla-nearby|$coupleId").take(20)
+    }
+
+    private val main = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val _p2pState = MutableStateFlow<P2PState>(P2PState.Idle)
+    val p2pState: StateFlow<P2PState> = _p2pState.asStateFlow()
+
+    var isChatScreenActive: Boolean = false
+    var onP2PMessageReceived: ((msgId: String, createdAt: Long, senderName: String, content: String) -> Unit)? = null
+    var onP2PMediaReceived: ((meta: P2PMediaMeta, file: File) -> Unit)? = null
+    var onP2PStatusUpdated: ((msgId: String, status: String) -> Unit)? = null
+    var onP2PAllReadReceived: (() -> Unit)? = null
+    var onP2PConnected: (() -> Unit)? = null
+
+    private var app: Context? = null
+    private var session: Session? = null
+    private var endpointId: String? = null
+    private var myNonce = ""
+    private var verified = false
+    private var timeoutJob: Job? = null
+    private var restartJob: Job? = null
+    private val incomingFiles = HashMap<Long, Payload>()
+    private val incomingMetas = HashMap<Long, P2PMediaMeta>()
+    private val completedFiles = HashSet<Long>()
+    /** Fichiers envoyés : gardés en vie jusqu'à la fin du transfert. */
+    private val outgoingFiles = HashMap<Long, Payload>()
+
+    fun requiredPermissions(): Array<String> = when {
+        Build.VERSION.SDK_INT >= 33 -> arrayOf(
+            Manifest.permission.BLUETOOTH_ADVERTISE, Manifest.permission.BLUETOOTH_CONNECT,
+            Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.NEARBY_WIFI_DEVICES
+        )
+        Build.VERSION.SDK_INT >= 31 -> arrayOf(
+            Manifest.permission.BLUETOOTH_ADVERTISE, Manifest.permission.BLUETOOTH_CONNECT,
+            Manifest.permission.BLUETOOTH_SCAN,
+            Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION
+        )
+        else -> arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+    }
+
+    fun start(context: Context, coupleId: String, myId: String, partnerId: String, myName: String) {
+        main.launch {
+            stopInternal()
+            app = context.applicationContext
+            session = Session(coupleId, myId, partnerId, myName.ifBlank { "Mon amour" })
+            search()
+        }
+    }
+
+    fun stopAllConnections() { main.launch { stopInternal(); _p2pState.value = P2PState.Idle } }
+
+    private fun client(): ConnectionsClient? = app?.let { Nearby.getConnectionsClient(it) }
+
+    private fun stopInternal() {
+        timeoutJob?.cancel(); restartJob?.cancel()
+        client()?.run { stopAdvertising(); stopDiscovery(); stopAllEndpoints() }
+        session = null; resetLink()
+    }
+
+    private fun resetLink() {
+        endpointId = null; verified = false; myNonce = ""
+        incomingFiles.clear(); incomingMetas.clear(); completedFiles.clear(); outgoingFiles.clear()
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun search() {
+        val s = session ?: return
+        val c = client() ?: return
+        resetLink()
+        c.stopAdvertising(); c.stopDiscovery()
+        _p2pState.value = P2PState.Searching
+        val strategy = Strategy.P2P_POINT_TO_POINT
+        val task = if (s.iAdvertise) {
+            c.startAdvertising(s.tag, SERVICE_ID, lifecycle, AdvertisingOptions.Builder().setStrategy(strategy).build())
+        } else {
+            c.startDiscovery(SERVICE_ID, discovery, DiscoveryOptions.Builder().setStrategy(strategy).build())
+        }
+        task.addOnFailureListener { e ->
+            Log.e(TAG, "Démarrage impossible", e)
+            fail("Active le Bluetooth, le Wi-Fi et la localisation, puis réessaie. (${e.message})")
+        }
+        timeoutJob?.cancel()
+        timeoutJob = main.launch {
+            delay(SEARCH_TIMEOUT_MS)
+            if (_p2pState.value !is P2PState.Connected) {
+                fail("Partenaire introuvable. Ouvrez cet écran sur les deux téléphones et rapprochez-les.")
+            }
+        }
+    }
+
+    private fun fail(message: String) { stopInternal(); _p2pState.value = P2PState.Error(message) }
+
+    private fun retrySoon() {
+        if (session == null) return
+        restartJob?.cancel()
+        restartJob = main.launch { delay(2_000); search() }
+    }
+
+    private val discovery = object : EndpointDiscoveryCallback() {
+        @SuppressLint("MissingPermission")
+        override fun onEndpointFound(id: String, info: DiscoveredEndpointInfo) {
+            val s = session ?: return
+            if (info.endpointName != s.tag || endpointId != null) return   // un autre couple : ignoré
+            endpointId = id
+            _p2pState.value = P2PState.Connecting("Partenaire trouvé…")
+            client()?.requestConnection(s.tag, id, lifecycle)?.addOnFailureListener { e ->
+                Log.w(TAG, "requestConnection: ${e.message}")
+                retrySoon()
+            }
+        }
+        override fun onEndpointLost(id: String) { if (!verified && endpointId == id) endpointId = null }
+    }
+
+    private val lifecycle = object : ConnectionLifecycleCallback() {
+        override fun onConnectionInitiated(id: String, info: ConnectionInfo) {
+            val s = session
+            if (s == null || info.endpointName != s.tag) { client()?.rejectConnection(id); return }
+            endpointId = id
+            _p2pState.value = P2PState.Connecting("Vérification…")
+            client()?.acceptConnection(id, payloads)
+        }
+        override fun onConnectionResult(id: String, result: ConnectionResolution) {
+            if (!result.status.isSuccess) { retrySoon(); return }
+            client()?.run { stopAdvertising(); stopDiscovery() }
+            endpointId = id
+            // Chacun prouve qu'il connaît l'identifiant secret du couple
+            myNonce = ByteArray(16).also { SecureRandom().nextBytes(it) }.let { Base64.encodeToString(it, Base64.NO_WRAP) }
+            sendRaw(JSONObject().put("type", "hello").put("nonce", myNonce))
+        }
+        override fun onDisconnected(id: String) {
+            Log.i(TAG, "Liaison coupée, nouvelle recherche")
+            retrySoon()
+        }
+    }
+
+    private val payloads = object : PayloadCallback() {
+        override fun onPayloadReceived(id: String, payload: Payload) {
+            when (payload.type) {
+                Payload.Type.BYTES -> payload.asBytes()?.let { b ->
+                    runCatching { handle(JSONObject(String(b, Charsets.UTF_8))) }
+                        .onFailure { Log.w(TAG, "Message illisible : ${it.message}") }
+                }
+                Payload.Type.FILE -> if (verified) incomingFiles[payload.id] = payload
+                else client()?.cancelPayload(payload.id)
+            }
+        }
+        override fun onPayloadTransferUpdate(id: String, update: PayloadTransferUpdate) {
+            val pid = update.payloadId
+            when (update.status) {
+                PayloadTransferUpdate.Status.SUCCESS -> {
+                    outgoingFiles.remove(pid)
+                    if (incomingFiles.containsKey(pid)) { completedFiles.add(pid); finishFile(pid) }
+                }
+                PayloadTransferUpdate.Status.FAILURE, PayloadTransferUpdate.Status.CANCELED -> {
+                    outgoingFiles.remove(pid); incomingFiles.remove(pid); incomingMetas.remove(pid)
+                }
+            }
+        }
+    }
+
+    private fun handle(j: JSONObject) {
+        val s = session ?: return
+        when (j.optString("type")) {
+            "hello" -> {
+                sendRaw(JSONObject().put("type", "proof").put("name", s.myName)
+                    .put("mac", hmac(s.coupleId, j.optString("nonce") + "|" + s.myId)))
+                return
+            }
+            "proof" -> {
+                val expected = hmac(s.coupleId, "$myNonce|${s.partnerId}")
+                if (myNonce.isBlank() || !MessageDigest.isEqual(expected.toByteArray(), j.optString("mac").toByteArray())) {
+                    fail("Ce téléphone n'est pas celui de ton/ta partenaire."); return
+                }
+                timeoutJob?.cancel()
+                verified = true
+                _p2pState.value = P2PState.Connected(j.optString("name", "Partenaire"))
+                // Laisse à l'autre téléphone le temps de vérifier à son tour
+                main.launch { delay(500); if (verified) onP2PConnected?.invoke() }
+                return
+            }
+        }
+        if (!verified) return
+        when (j.optString("type")) {
+            "chat" -> {
+                val id = j.getString("id")
+                onP2PMessageReceived?.invoke(id, j.optLong("createdAt", System.currentTimeMillis()), j.optString("sender"), j.optString("content"))
+                ack(id)
+                if (!isChatScreenActive || !AppForeground.isResumed) app?.let {
+                    NotificationHelper.showProximityMessageNotification(
+                        context = it, senderName = j.optString("sender"),
+                        content = MessageTypeTag.decode(j.optString("content")).second, isFile = false
+                    )
+                }
+            }
+            "media" -> {
+                val pid = j.getLong("payloadId")
+                incomingMetas[pid] = P2PMediaMeta(
+                    j.getString("id"), j.getString("mediaType"), j.optString("content"), j.optString("storagePath"),
+                    j.optString("ext").filter { it.isLetterOrDigit() }.take(5), j.optInt("duration"), j.optLong("createdAt")
+                )
+                finishFile(pid)
+            }
+            "ack_delivered" -> onP2PStatusUpdated?.invoke(j.optString("msg_id"), "delivered")
+            "ack_read" -> onP2PStatusUpdated?.invoke(j.optString("msg_id"), "read")
+            "ack_read_all" -> onP2PAllReadReceived?.invoke()
+        }
+    }
+
+    private fun ack(messageId: String) {
+        val read = isChatScreenActive && AppForeground.isResumed
+        sendRaw(JSONObject().put("type", if (read) "ack_read" else "ack_delivered").put("msg_id", messageId))
+    }
+
+    /** Copie le média reçu dès que la description ET le fichier complet sont là (l'ordre peut varier). */
+    private fun finishFile(pid: Long) {
+        if (pid !in completedFiles) return
+        val meta = incomingMetas[pid] ?: return
+        val source = incomingFiles[pid]?.asFile() ?: return
+        val ctx = app ?: return
+        if (!Regex("^[0-9a-fA-F-]{36}$").matches(meta.messageId)) return
+        incomingMetas.remove(pid); incomingFiles.remove(pid); completedFiles.remove(pid)
+        main.launch {
+            val file = withContext(Dispatchers.IO) {
+                runCatching {
+                    val dir = File(ctx.filesDir, "p2p_media").apply { mkdirs() }
+                    val out = File(dir, "${meta.messageId}.${meta.extension}")
+                    val uri = source.asUri()
+                    val input = if (uri != null) ctx.contentResolver.openInputStream(uri)
+                    else android.os.ParcelFileDescriptor.AutoCloseInputStream(source.asParcelFileDescriptor())
+                    input!!.use { i -> out.outputStream().use { o -> i.copyTo(o) } }
+                    if (uri != null) runCatching { ctx.contentResolver.delete(uri, null, null) }
+                    out
+                }.onFailure { Log.e(TAG, "Copie du média impossible", it) }.getOrNull()
+            } ?: return@launch
+            onP2PMediaReceived?.invoke(meta, file)
+            ack(meta.messageId)
+        }
+    }
+
+    fun sendMessageWithId(context: Context, msgId: String, text: String, createdAt: Long = System.currentTimeMillis()) {
+        main.launch {
+            if (!verified || text.isBlank()) return@launch
+            sendRaw(JSONObject().put("type", "chat").put("id", msgId).put("sender", session?.myName.orEmpty())
+                .put("content", text).put("createdAt", createdAt))
+        }
+    }
+
+    fun sendMedia(meta: P2PMediaMeta, file: File) {
+        main.launch {
+            val id = endpointId
+            if (!verified || id == null || !file.exists()) return@launch
+            val payload = runCatching { Payload.fromFile(file) }.getOrNull() ?: return@launch
+            outgoingFiles[payload.id] = payload
+            sendRaw(JSONObject().put("type", "media").put("payloadId", payload.id).put("id", meta.messageId)
+                .put("mediaType", meta.type).put("content", meta.content).put("storagePath", meta.storagePath)
+                .put("ext", meta.extension).put("duration", meta.duration).put("createdAt", meta.createdAt))
+            client()?.sendPayload(id, payload)
+        }
+    }
+
+    fun sendReadAckAll() { main.launch { if (verified) sendRaw(JSONObject().put("type", "ack_read_all")) } }
+
+    private fun sendRaw(json: JSONObject) {
+        val id = endpointId ?: return
+        client()?.sendPayload(id, Payload.fromBytes(json.toString().toByteArray(Charsets.UTF_8)))
+            ?.addOnFailureListener { Log.w(TAG, "Envoi impossible : ${it.message}") }
+    }
+
+    private fun sha256(v: String) = MessageDigest.getInstance("SHA-256").digest(v.toByteArray())
+        .joinToString("") { "%02x".format(it) }
+
+    private fun hmac(key: String, data: String): String = Mac.getInstance("HmacSHA256").run {
+        init(SecretKeySpec(key.toByteArray(), "HmacSHA256"))
+        Base64.encodeToString(doFinal(data.toByteArray()), Base64.NO_WRAP)
+    }
+}
+```
+
+```text
+7C. MikayalaRepository.kt
+- Ajoute startNearbyLink() et branche les callbacks à côté de ceux qui existent (autour de onP2PMessageReceived).
+- Le contenu reçu peut porter une étiquette de type : décode-le.
+- À la connexion, renvoie les messages texte et stickers encore en attente.
+- Dans sendMessage : n'envoie en direct que "text" et "sticker" sans mediaUrl. Les jeux ont besoin d'un état que cette liaison ne transporte pas : hors ligne, ils restent en attente d'Internet.
+- Un message n'est "delivered" qu'après l'accusé de l'autre téléphone.
+```
+
+```kotlin
+fun startNearbyLink(): Boolean {
+    val couple = _coupleSpace.value
+    val (me, partner) = resolveCoupleMembers()
+    if (!couple.isPaired || couple.id.isBlank() || me.isBlank() || partner.isBlank() || me == partner) return false
+    P2PSocketManager.start(context, couple.id, me, partner, _userSettings.value.displayName)
+    return true
+}
+
+// Dans init, avec les autres callbacks
+P2PSocketManager.onP2PConnected = {
+    val waiting = _messages.value.filter {
+        isMessageFromMe(it) && (it.status == "pending" || it.status == "failed" ||
+            (it.status == "sent" && p2pUnsyncedIds.contains(it.id))) &&
+            it.type in setOf("text", "sticker") && it.storagePath.isNullOrBlank() && !it.isDeletedForEveryone
+    }
+    for (m in waiting) {
+        P2PSocketManager.sendMessageWithId(context, m.id, MessageTypeTag.encode(m.type, m.content), m.createdAt)
+        markP2PUnsynced(m.id)   // sera aussi publié sur Supabase au retour d'Internet
+    }
+}
+P2PSocketManager.onP2PMediaReceived = { meta, file ->
+    val (me, partner) = resolveCoupleMembers()
+    val msg = MessageEntity(
+        id = meta.messageId, coupleId = _coupleSpace.value.id, senderId = partner, receiverId = me,
+        content = meta.content, type = meta.type, mediaUrl = file.absolutePath, storagePath = meta.storagePath,
+        duration = meta.duration, createdAt = meta.createdAt, status = "delivered", deliveredAt = System.currentTimeMillis()
+    )
+    _messages.update { cur -> if (cur.any { it.id == msg.id }) cur else (cur + msg).sortedBy { it.createdAt } }
+    saveLocalMessagesCache()
+}
+// onP2PMessageReceived : val (t, clean) = MessageTypeTag.decode(content) ; type = t ?: "text" ; content = clean
+```
+
+```text
+- Médias hors ligne : dans l'envoi des photos, vidéos et vocaux, après saveOutgoingCopy et beginOutgoing, si isP2PConnected() et pas d'Internet : appelle sendMedia avec la copie locale, puis markP2PUnsynced(id), puis endOutgoing(id). Garde la copie locale : uploadPendingMessages l'enverra sur Supabase au retour d'Internet, avec le MÊME identifiant, donc sans doublon. Vérifie que le code de synchronisation ne remet pas "failed" sur un message déjà livré en direct.
+- Les photos à vue unique ne passent PAS par la liaison directe : affiche "Disponible avec Internet".
+
+7D. ÉCRAN OfflineP2PLinkScreen.kt, refait simplement
+- Une illustration (deux téléphones et un cœur), un gros bouton "Se connecter", l'état réel : Recherche, Vérification, Connecté à <nom>, ou l'erreur en clair avec "Réessayer".
+- Avant de commencer, vérifie et explique ce qui manque : permissions, Bluetooth, Wi-Fi, et localisation activée (Android 12 et moins). Si une permission est refusée définitivement : bouton vers les réglages.
+- Le bouton Retour NE COUPE PLUS la liaison. Seul "Se déconnecter" coupe.
+- Une fois connecté : bouton "Ouvrir la discussion". Dans l'en-tête du chat : pastille "Connecté sans Internet".
+- Supprime : rôles, QR, PIN, adresse IP, vitesse, latence, champ de message séparé.
+- Supprime P2PWifiLink.kt, P2PDirectStudioOverlay.kt, P2PBeamToolCard s'ils ne servent plus. Garde QRScanner et QRCodeGenerator (jumelage).
+- Limite à écrire dans l'écran : les deux applis doivent rester ouvertes et les téléphones proches (quelques mètres). Les services Google Play sont nécessaires.
+```
+
+**Tes tests, dans cet ordre, avec deux vrais téléphones :**
+1. Avec Internet, vérifie que le chat marche normalement.
+2. Mode avion sur les deux, puis réactive Bluetooth et Wi-Fi (sans te connecter à un réseau). Active la localisation si Android 12 ou moins.
+3. Ouvre « Liaison sans Internet » sur les deux, appuie sur « Se connecter ».
+4. Quand c'est connecté, fais **Retour**, va dans la discussion, écris dans les deux sens. Envoie une photo et un vocal.
+5. Éloigne-toi puis reviens : la liaison doit se refaire.
+6. Remets Internet : aucun message perdu, aucun doublon.
+
+Si ça échoue, note le message exact affiché et le modèle + version Android des deux téléphones.
+
+---
+
+# ÉTAPE 8 — Vitesse, batterie, stockage
+
+```text
+ÉTAPE 8. Causes de lenteur trouvées dans le code :
+1. VoiceNoteRecorder.kt : 4 animations infinies tournent EN PERMANENCE dès que le chat est ouvert, même sans enregistrer.
+2. saveLocalMessagesCache() convertit 250 messages en JSON à chaque changement (plus de 20 endroits l'appellent) et les écrit dans les SharedPreferences.
+3. La synchronisation part toutes les 4 secondes, même si le temps réel est connecté et même en arrière-plan. La recherche d'appel entrant part toutes les 3 secondes.
+4. 67 collectAsState() continuent quand l'appli est cachée.
+5. MainDashboardScreen, ChatScreen et le profil lisent chacun toute la liste des messages.
+
+À FAIRE
+A. Animations : crée rememberInfiniteTransition uniquement dans un composable affiché pendant l'enregistrement. Même contrôle pour LoveHeart et l'écran P2P.
+B. Cache des messages : fichier filesDir/messages_cache.json, écrit sur Dispatchers.IO, regroupé (au plus une écriture par seconde), écriture atomique avec AtomicFile. Relis l'ancien cache SharedPreferences une seule fois pour ne rien perdre, puis supprime cette clé. Écris immédiatement quand l'appli passe en arrière-plan.
+C. Synchronisation : temps réel connecté = toutes les 30 s ; sinon 5 s ; appli cachée = aucune boucle. Au retour au premier plan : requestFullSync() tout de suite. Le renvoi des messages en attente doit rester automatique au retour d'Internet.
+D. Appels entrants : garde la vérification de 3 s, mais seulement quand l'appli est visible. Appli cachée, c'est la notification qui prévient, comme aujourd'hui. N'y touche pas.
+E. Remplace collectAsState() par collectAsStateWithLifecycle() dans les écrans. Ne le fais pas pour l'appel en cours (ActiveCallOverlay).
+F. Dashboard : ne lui donne que le nombre de non lus (map + distinctUntilChanged), pas toute la liste.
+G. LazyColumn du chat : contentType par type de message, formats de date mémorisés, pas de journal Log à chaque affichage de photo.
+H. "Messages précédents" : charge automatiquement en arrivant en haut, sans faire sauter la position. Garde le bouton en secours si le réseau échoue.
+I. Paramètres > Stockage : StorageStats existe. Affiche la taille des photos, vidéos, vocaux en cache, et un bouton "Vider le cache" qui ne supprime jamais un média en attente d'envoi (outgoing_media), ni p2p_media non synchronisé, ni les stickers.
+Mesure avant/après (nombre d'écritures du cache par minute, nombre de requêtes par minute) et donne les chiffres réels. N'active pas R8/minify dans cette étape.
+```
+
+```kotlin
+// B. Écriture regroupée
+private val cacheDirty = MutableSharedFlow<Unit>(replay = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+fun saveLocalMessagesCache() { cacheDirty.tryEmit(Unit) }
+
+// init : seule boucle qui écrit. "conflate + delay" garantit au moins une écriture par seconde d'activité.
+repositoryScope.launch(Dispatchers.IO) {
+    cacheDirty.conflate().collect { writeMessagesCacheNow(); delay(1_000) }
+}
+
+private val cacheLock = Any()
+private fun writeMessagesCacheNow() = synchronized(cacheLock) {
+    val file = android.util.AtomicFile(File(context.filesDir, "messages_cache.json"))
+    var out: java.io.FileOutputStream? = null
+    try {
+        val json = messagesToJson(_messages.value.takeLast(250)).toString()
+        out = file.startWrite()
+        out.write(json.toByteArray())
+        file.finishWrite(out)
+    } catch (e: Exception) { out?.let { file.failWrite(it) } }
+}
+
+// C. Boucle liée au premier plan (AppForeground existe déjà)
+while (isActive) {
+    if (AppForeground.isResumed) runCatching { syncWithSupabase() }
+    delay(if (supabaseService.isMessagesRealtimeConnected()) 30_000L else 5_000L)
+}
+// isMessagesRealtimeConnected() est à créer : canal des messages au statut RealtimeChannel.Status.SUBSCRIBED
+```
+
+**Tes tests :** ouvre une longue discussion et fais défiler vite. Envoie un message, ferme l'appli de force aussitôt, rouvre-la : rien ne doit manquer. Vérifie qu'un message arrive toujours en moins de 2 secondes et qu'un appel sonne.
+
+---
+
+# ÉTAPE 9 — Fonds d'écran et design du chat : moderne et « love »
+
+```text
+ÉTAPE 9. Objectif : la simplicité de WhatsApp avec une identité de couple douce. Garde la palette violet et émeraude, et tous les réglages déjà enregistrés par l'utilisateur.
+
+9A. ÉCRAN "FOND D'ÉCRAN" PLEIN ÉCRAN (ui/screens/WallpaperScreen.kt)
+Aujourd'hui les réglages sont une longue liste dans Paramètres, et l'aperçu photo est une petite fenêtre de 200 dp.
+- Aperçu réel en haut, avec de vraies bulles (reçue, envoyée, vocale) dans le style choisi.
+- Onglets : Love, Couleurs, Motifs, Ma photo. Miniatures en grille, pas une liste de textes.
+- Ma photo : déplacer et zoomer pour cadrer, flou, assombrir, visibilité. Enregistre l'image FINALE recadrée à la taille de l'écran dans filesDir/wallpapers/, pas seulement son adresse : l'accès à l'originale peut se perdre.
+- Bouton "Lisible" qui choisit un assombrissement correct selon la luminosité moyenne de la photo.
+- "Annuler" ne change rien, "Appliquer" enregistre. "Revenir au fond par défaut".
+- Le menu du chat et Paramètres ouvrent CE même écran. Retire les anciens réglages en double.
+
+9B. NOUVEAUX FONDS dans SoftChatStyles (garde les anciens identifiants)
+love_blush, love_sunset, love_starry, love_lavender, chacun en version claire et sombre. Motif "hearts" redessiné : aujourd'hui c'est deux cercles et deux traits. Utilise le tracé ci-dessous, tailles et inclinaisons variées, opacité faible.
+
+9C. BULLES
+- Choix supplémentaire "love_gradient" : dégradé violet vers rose, texte blanc. SoftChatStyles.Bubble reçoit un brush facultatif : applique-le aussi dans l'aperçu.
+- Pointe de bulle en haut, seulement sur le premier message d'un groupe. Le texte de réglage dit "coin inférieur" : corrige en "coin supérieur", et vérifie l'aperçu.
+- Espace : 2 dp dans un groupe, 10 dp entre deux groupes. Largeur maximum 78 %, déjà en place.
+- Heure et coches sur la dernière ligne du texte quand il y a la place.
+- Contraste du texte d'au moins 4,5:1 sur toutes les bulles, en clair et en sombre.
+
+9D. EN-TÊTE ET BARRE DE SAISIE
+- En-tête : photo avec anneau dégradé quand le partenaire est en ligne, surnom, état ("en ligne", "écrit…", "enregistre un vocal…", "vu à 21:14"), appel vidéo, appel vocal, menu. L'appui ouvre le profil.
+- Les filtres (Tous, Non lus, Médias, Liens…) prennent une ligne en permanence. Cache-les : ils apparaissent avec la recherche.
+- Barre de saisie : une pilule arrondie avec émoji, texte, trombone, appareil photo, puis un bouton rond séparé micro/envoyer. 6 lignes maximum.
+- Le bouton "Envoyer" a une petite animation quand on passe du micro à l'avion.
+
+9E. TOUCHES "LOVE", discrètes
+- Double appui sur un message : ❤️, avec un petit cœur qui s'agrandit sur la bulle. LoveEffects existe déjà : réutilise-le, ne crée pas un second système.
+- Réactions en pilule posée sur le bord bas de la bulle.
+- Une carte dans le fil le jour d'un mois ou d'un an ensemble, calculée sur le téléphone, sans créer de message sur le serveur.
+- Respecte l'interrupteur existant "Petites animations" et le réglage "supprimer les animations" d'Android.
+
+9F. ACCESSIBILITÉ
+Aucun texte sous 11 sp, boutons de 48 dp minimum, contentDescription sur les boutons sans texte, rien de coupé avec la police "Très grande" ni sur un écran de 320 dp.
+```
+
+```kotlin
+/** Cœur propre, centré en (cx, cy), de largeur s. */
+fun heartPath(cx: Float, cy: Float, s: Float) = Path().apply {
+    val top = cy - s * 0.22f
+    moveTo(cx, cy + s * 0.45f)
+    cubicTo(cx - s * 0.75f, cy - s * 0.02f, cx - s * 0.45f, cy - s * 0.62f, cx, top)
+    cubicTo(cx + s * 0.45f, cy - s * 0.62f, cx + s * 0.75f, cy - s * 0.02f, cx, cy + s * 0.45f)
+    close()
+}
+
+// SoftChatStyles.wallpaper(...)
+"love_blush" -> Brush.verticalGradient(
+    if (p.isDark) listOf(Color(0xFF2A1220), Color(0xFF1B1026), Color(0xFF110B1A))
+    else listOf(Color(0xFFFFF0F4), Color(0xFFFBEAF5), Color(0xFFF3E9FF)))
+"love_sunset" -> Brush.verticalGradient(
+    if (p.isDark) listOf(Color(0xFF2B1426), Color(0xFF2A1A1C), Color(0xFF14101C))
+    else listOf(Color(0xFFFFE9E3), Color(0xFFFFE3EE), Color(0xFFEDE4FF)))
+"love_starry" -> Brush.verticalGradient(
+    if (p.isDark) listOf(Color(0xFF0D0B24), Color(0xFF1A1236), Color(0xFF0B1020))
+    else listOf(Color(0xFFE8E9FF), Color(0xFFF1EAFF), Color(0xFFFDF0F8)))
+"love_lavender" -> Brush.verticalGradient(
+    if (p.isDark) listOf(Color(0xFF1A1330), Color(0xFF151A2A), Color(0xFF0D1218))
+    else listOf(Color(0xFFF1EBFF), Color(0xFFEAF3FF), Color(0xFFE8F8F2)))
+
+// Bulle "love_gradient" (envoyée), texte blanc
+val loveBubble = Brush.linearGradient(listOf(Color(0xFF7C3AED), Color(0xFFBE2D78)))
+```
+
+**Tes tests :** regarde chaque fond en clair et en sombre, avec une photo très claire puis très foncée. Mets la police « Très grande ». Redémarre le téléphone : le fond photo doit rester.
+
+---
+
+# ÉTAPE 10 — Paramètres, appels, coffre et finitions
+
+```text
+ÉTAPE 10.
+
+PARAMÈTRES
+1. Trois réglages sont enregistrés mais ne servent à rien : disappearingMessagesDays, mediaVisibilityInGallery, autoDownloadMedia. Supprime disappearingMessagesDays (les messages éphémères existent déjà avec disappearingSeconds). Fais fonctionner les deux autres :
+   - autoDownloadMedia : Wi-Fi et données / Wi-Fi seulement / jamais. Vérifie le type de réseau AVANT de charger une photo, une miniature ou un vocal ; sinon, un bouton "Télécharger".
+   - mediaVisibilityInGallery : désactivé par défaut. Si activé, enregistre les photos et vidéos REÇUES dans l'album Mikayla. Jamais les vues uniques.
+2. Organise la page : Profil, Couple, Confidentialité, Discussions (dont "Fond d'écran"), Notifications, Stockage et données, Liaison sans Internet, À propos (version réelle avec BuildConfig.VERSION_NAME). Ajoute une recherche de réglage.
+3. Les notifications : tu peux améliorer l'AFFICHAGE de cette page, mais garde exactement les mêmes appels à NotificationPrefs. Ajoute un état lisible, sans modifier leur logique : autorisées ou non, avec un bouton vers les réglages du téléphone.
+4. Remplace les couleurs en dur par MikayalaColors.
+
+APPELS (WebRTC intouchable, seulement l'écran)
+5. En appel vocal, téléphone contre l'oreille, l'écran ne s'éteint plus : cette protection a été retirée. Remets-la dans ActiveCallOverlay.kt avec le code ci-dessous.
+6. CallsScreen : "Audio & FaceTime chiffrés" devient "Appels audio et vidéo chiffrés".
+7. Historique : regroupe les appels identiques qui se suivent ("Appel manqué (3)"), couleur pour les manqués, appui = rappeler avec confirmation.
+
+COFFRE, PROFIL, JEUX
+8. Coffre : balayage d'une photo à l'autre avec la visionneuse de l'étape 3, tri par date. Chargement et état vide soignés.
+9. Profil du partenaire : onglets Médias, Vocaux, Documents, Liens, Favoris, en grille. L'appui sur un lien, un favori ou un document doit ramener au message.
+10. Jeux et calendrier : boutons de 48 dp minimum, textes lisibles, couleurs de MikayalaColors. Ne change pas les règles des jeux ni leur synchronisation.
+
+NETTOYAGE
+11. Supprime les composants jamais utilisés (SoftContentWidth, SoftSecondaryButton, SoftSectionHeader, SoftTextField), après avoir vérifié chacun.
+```
+
+```kotlin
+val proximityWakeLock = remember {
+    try {
+        val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+        if (pm.isWakeLockLevelSupported(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK))
+            pm.newWakeLock(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK, "mikayla:appel_oreille")
+                .apply { setReferenceCounted(false) }
+        else null
+    } catch (_: Exception) { null }
+}
+val useProximity = !isVideo && accepted && !speakerOn && !minimized && call != null &&
+    state != WebRtcCall.State.ENDED && state != WebRtcCall.State.FAILED
+LaunchedEffect(useProximity) {
+    try {
+        if (useProximity) { if (proximityWakeLock?.isHeld == false) proximityWakeLock.acquire(3 * 60 * 60 * 1000L) }
+        else if (proximityWakeLock?.isHeld == true) proximityWakeLock.release()
+    } catch (_: Exception) {}
+}
+DisposableEffect(Unit) {
+    onDispose { try { if (proximityWakeLock?.isHeld == true) proximityWakeLock.release() } catch (_: Exception) {} }
+}
+```
+
+**Tes tests :** pendant un appel vocal, approche le téléphone de l'oreille : l'écran s'éteint. Haut-parleur : il reste allumé. Change chaque réglage, ferme et rouvre l'appli : il doit être gardé.
+
+---
+
+# ÉTAPE 11 — Contrôle final
+
+```text
+ÉTAPE 11. N'ajoute aucune fonction. Relis tout le code et donne un rapport honnête.
+1. Compile (assembleDebug), lance testDebugUnitTest, donne le résultat exact.
+2. Cherche dans le code : simul, fictif, demo, TODO, "bientôt", onClick = { }, "QR_AUTO", "MIKAYALA_QR_CONNECTED". Explique chaque résultat restant.
+3. Cherche toute référence Firebase autre que Messaging.
+4. Compare les fichiers de notification avec le commit 30748d5 : seules les lignes de l'étape 1 doivent avoir changé. Montre le diff.
+5. Vérifie qu'aucun fichier SQL, aucune fonction Edge conservée et aucun workflow n'a été modifié.
+6. Fais un tableau : fonction / codée / testée par un test automatique / à tester sur deux téléphones. N'écris "testé" que si c'est vrai.
+```
+
+**Liste de contrôle sur les deux téléphones**
+
+- [ ] Notification de message, vocal et appel, appli fermée, dans les deux sens
+- [ ] Réponse depuis la notification
+- [ ] Message texte, coches reçu et lu
+- [ ] Album de 6 photos et une vidéo, photo portrait bien droite
+- [ ] Vue unique photo et vidéo
+- [ ] Vocal : vraies ondes, défilement, enchaînement, vitesse
+- [ ] Sticker de l'appli et sticker photo
+- [ ] Liaison sans Internet : texte, photo, vocal, retour d'Internet sans doublon
+- [ ] Appel vocal et vidéo, écran éteint contre l'oreille
+- [ ] Fond d'écran gardé après redémarrage
+- [ ] Anciens messages toujours lisibles

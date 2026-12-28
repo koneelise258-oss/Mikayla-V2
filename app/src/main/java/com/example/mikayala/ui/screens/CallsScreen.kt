@@ -1,5 +1,8 @@
 package com.example.mikayala.ui.screens
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -21,6 +24,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -30,6 +34,7 @@ import coil.compose.AsyncImage
 import com.example.mikayala.data.model.CallLogEntity
 import com.example.mikayala.data.repository.MikayalaRepository
 import com.example.mikayala.theme.*
+import com.example.mikayala.ui.components.AppleMotion
 import com.example.mikayala.ui.icons.AppleSvgIcons
 import java.text.SimpleDateFormat
 import java.util.*
@@ -90,21 +95,14 @@ fun CallsScreen(
                             .border(1.5.dp, palette.secondary.copy(alpha = 0.6f), CircleShape),
                         contentAlignment = Alignment.Center
                     ) {
-                        if (callsSettings.partnerAvatarUrl.isNotBlank()) {
-                            AsyncImage(
-                                model = callsSettings.partnerAvatarUrl,
-                                contentDescription = "Photo de votre partenaire",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        } else {
-                            Icon(
-                                AppleSvgIcons.Person,
-                                contentDescription = "Partenaire",
-                                tint = palette.accent,
-                                modifier = Modifier.size(26.dp)
-                            )
-                        }
+                        com.example.mikayala.ui.components.ProfileAvatar(
+                            url = callsSettings.partnerAvatarUrl,
+                            contentDescription = "Photo de votre partenaire",
+                            tint = palette.accent,
+                            iconSize = 26.dp,
+                            fallbackIcon = AppleSvgIcons.Person,
+                            modifier = Modifier.fillMaxSize()
+                        )
                     }
 
                     Spacer(modifier = Modifier.width(12.dp))
@@ -183,14 +181,29 @@ fun CallsScreen(
                     "audio" to "Audio"
                 ).forEach { (key, label) ->
                     val selected = activeFilter == key
+                    val segBg by animateColorAsState(
+                        targetValue = if (selected) palette.surfaceElevated else Color.Transparent,
+                        animationSpec = tween(180),
+                        label = "calls_seg_bg_$key"
+                    )
+                    val segScale by animateFloatAsState(
+                        targetValue = if (selected) 1f else 0.96f,
+                        animationSpec = AppleMotion.bouncySpring(),
+                        label = "calls_seg_scale_$key"
+                    )
                     Surface(
                         onClick = { activeFilter = key },
-                        shape = RoundedCornerShape(11.dp),
-                        color = if (selected) palette.surfaceElevated else Color.Transparent,
+                        shape = RoundedCornerShape(12.dp),
+                        color = segBg,
                         border = if (selected) BorderStroke(0.5.dp, palette.borderStrong) else null,
+                        shadowElevation = if (selected) 2.dp else 0.dp,
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 34.dp)
+                            .graphicsLayer {
+                                scaleX = segScale
+                                scaleY = segScale
+                            }
                             .testTag("calls_filter_$key")
                     ) {
                         Box(

@@ -45,7 +45,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import kotlinx.coroutines.launch
-import com.example.mikayala.data.firebase.FirebaseAuthManager
 import com.example.mikayala.data.model.ConnectionMode
 import com.example.mikayala.data.repository.MikayalaRepository
 import com.example.mikayala.theme.*
@@ -162,25 +161,18 @@ fun SettingsScreen(
         }
     }
 
+    val isUploadingAvatar by repository.isUploadingAvatar.collectAsState()
+
     val myAvatarPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
         uri?.let {
             scope.launch {
-                val success = repository.uploadProfileAvatar(it)
-                if (success) {
+                val error = repository.uploadProfileAvatarWithResult(it)
+                if (error == null) {
                     Toast.makeText(context, "Photo de profil mise à jour", Toast.LENGTH_SHORT).show()
                 } else {
-                    val msg = if (settings.backendProvider == "firebase") {
-                        if (repository.supabaseService.isConfigured()) {
-                            "Échec de l'envoi de l'avatar. Vérifiez la connexion ou les règles Storage."
-                        } else {
-                            "Configurez Serveur Supabase (gratuit) pour les photos sans forfait Blaze."
-                        }
-                    } else {
-                        "Erreur lors de l'upload sur Supabase Storage."
-                    }
-                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                    Toast.makeText(context, error, Toast.LENGTH_LONG).show()
                 }
             }
         }
@@ -269,25 +261,33 @@ fun SettingsScreen(
                                     .size(68.dp)
                                     .clip(CircleShape)
                                     .background(AccentRose.copy(alpha = 0.2f))
-                                    .clickable {
+                                    .clickable(enabled = !isUploadingAvatar) {
                                         myAvatarPickerLauncher.launch(
                                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                                         )
                                     },
                                 contentAlignment = Alignment.Center
                             ) {
-                                // Ma vraie photo (avant : seul l'emoji d'humeur s'affichait, la photo
-                                // envoyée semblait ne jamais être prise en compte)
-                                if (settings.avatarUrl.isNotBlank()) {
-                                    coil.compose.AsyncImage(
-                                        model = settings.avatarUrl,
-                                        contentDescription = "Ma photo de profil",
-                                        contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                } else {
-                                    // Pas encore de photo : silhouette (plus d'emoji à la place de la photo)
-                                    Icon(Icons.Rounded.Person, contentDescription = "Choisir ma photo", tint = AccentRose, modifier = Modifier.size(36.dp))
+                                com.example.mikayala.ui.components.ProfileAvatar(
+                                    url = settings.avatarUrl,
+                                    contentDescription = "Ma photo de profil",
+                                    tint = AccentRose,
+                                    iconSize = 36.dp,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                if (isUploadingAvatar) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .background(Color.Black.copy(alpha = 0.45f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        CircularProgressIndicator(
+                                            color = Color.White,
+                                            strokeWidth = 2.5.dp,
+                                            modifier = Modifier.size(26.dp)
+                                        )
+                                    }
                                 }
                             }
                             Surface(
@@ -295,7 +295,7 @@ fun SettingsScreen(
                                 color = AccentRose,
                                 modifier = Modifier
                                     .size(24.dp)
-                                    .clickable {
+                                    .clickable(enabled = !isUploadingAvatar) {
                                         myAvatarPickerLauncher.launch(
                                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                                         )
@@ -340,16 +340,13 @@ fun SettingsScreen(
                                 .background(AccentViolet.copy(alpha = 0.2f)),
                             contentAlignment = Alignment.Center
                         ) {
-                            if (settings.partnerAvatarUrl.isNotBlank()) {
-                                coil.compose.AsyncImage(
-                                    model = settings.partnerAvatarUrl,
-                                    contentDescription = "Photo de votre partenaire",
-                                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            } else {
-                                Icon(Icons.Rounded.Person, contentDescription = "Photo de votre partenaire", tint = AccentRose, modifier = Modifier.size(36.dp))
-                            }
+                            com.example.mikayala.ui.components.ProfileAvatar(
+                                url = settings.partnerAvatarUrl,
+                                contentDescription = "Photo de votre partenaire",
+                                tint = AccentRose,
+                                iconSize = 36.dp,
+                                modifier = Modifier.fillMaxSize()
+                            )
                         }
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
@@ -773,10 +770,23 @@ fun SettingsScreen(
     if (showPairingDialog) {
         PairingDialog(
             currentPairingCode = coupleSpace.pairingCode,
+            isAlreadyPaired = coupleSpace.isPaired,
             onDismiss = { showPairingDialog = false },
-            onPairSuccess = { code ->
-                repository.updatePairing(code)
-                Toast.makeText(context, "Espace couple synchronisé avec $code !", Toast.LENGTH_SHORT).show()
+            onJoinCouple = { code ->
+                if (coupleSpace.isPaired) {
+                    false
+                } else {
+                    val myName = settings.displayName.ifBlank { "Partenaire" }
+                    val joined = repository.joinCoupleSpaceInSupabase(code, myName)
+                    if (joined) {
+                        Toast.makeText(context, "Espace couple synchronisé avec $code !", Toast.LENGTH_SHORT).show()
+                    }
+                    joined
+                }
+            },
+            onOpenOtherDevices = {
+                showPairingDialog = false
+                showOnboardingScreen = true
             }
         )
     }
@@ -1034,15 +1044,26 @@ fun SettingsScreen(
                                 .border(1.5.dp, Brush.linearGradient(listOf(p.accent, p.secondary)), CircleShape),
                             contentAlignment = Alignment.Center
                         ) {
-                            if (settings.avatarUrl.isNotBlank()) {
-                                coil.compose.AsyncImage(
-                                    model = settings.avatarUrl,
-                                    contentDescription = "Ma photo",
-                                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            } else {
-                                Icon(Icons.Rounded.Person, contentDescription = "Ma photo", tint = p.accent, modifier = Modifier.size(30.dp))
+                            com.example.mikayala.ui.components.ProfileAvatar(
+                                url = settings.avatarUrl,
+                                contentDescription = "Ma photo",
+                                tint = p.accent,
+                                iconSize = 30.dp,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                            if (isUploadingAvatar) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(Color.Black.copy(alpha = 0.45f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    CircularProgressIndicator(
+                                        color = Color.White,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
                             }
                         }
                         Spacer(modifier = Modifier.width(14.dp))

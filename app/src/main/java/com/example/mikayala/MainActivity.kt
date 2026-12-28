@@ -20,7 +20,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.mikayala.data.firebase.FirebaseAuthManager
 import com.example.mikayala.data.repository.MikayalaRepository
 import com.example.mikayala.theme.MikayalaColors
 import com.example.mikayala.theme.MikayalaTheme
@@ -88,8 +87,6 @@ class MainActivity : FragmentActivity() {
             } else {
                 com.example.mikayala.data.model.UserSettingsEntity() // Default fallback
             }
-            val firebaseUser by remember { FirebaseAuthManager.authStateFlow() }
-                .collectAsStateWithLifecycle(initialValue = FirebaseAuthManager.currentUser())
 
             // Anti-capture d'écran (et contenu masqué dans les applications récentes) : FLAG_SECURE réel
             val secureScreen = userSettings.antiScreenshotEnabled || userSettings.screenBlurOnSwitch
@@ -106,20 +103,6 @@ class MainActivity : FragmentActivity() {
             ) {
                 var navigationState by remember { 
                     mutableStateOf(if (startupError != null) AppNavigationState.ERROR else AppNavigationState.SPLASH) 
-                }
-
-                // En mode Firebase, aucun écran protégé n'est composé sans session Google active
-                LaunchedEffect(userSettings.backendProvider, firebaseUser?.uid) {
-                    if (userSettings.backendProvider == "firebase" && firebaseUser == null &&
-                        navigationState in listOf(
-                            AppNavigationState.MAIN_APP,
-                            AppNavigationState.ONBOARDING,
-                            AppNavigationState.SET_FIRST_PASSWORD,
-                            AppNavigationState.LOCK
-                        )
-                    ) {
-                        navigationState = AppNavigationState.AUTH
-                    }
                 }
 
                 // Verrouillage automatique (Paramètres > Confidentialité > Délai de verrouillage) :
@@ -196,11 +179,6 @@ class MainActivity : FragmentActivity() {
                                     onSplashFinished = {
                                         lifecycleScope.launch {
                                             try {
-                                                if (repository.isFirebaseMode() && repository.getCurrentUserId().isEmpty()) {
-                                                    withTimeoutOrNull(3500L) {
-                                                        repository.attemptFirebaseAutoSignIn()
-                                                    }
-                                                }
                                                 if (repository.getCurrentUserId().isEmpty()) {
                                                     navigationState = AppNavigationState.AUTH
                                                 } else {
@@ -315,20 +293,7 @@ class MainActivity : FragmentActivity() {
                             }
                             AppNavigationState.MAIN_APP -> {
                                 val coupleSpace by repository.activeCoupleSpace.collectAsState()
-                                val fbSessionOk = userSettings.backendProvider != "firebase" || firebaseUser != null
-                                if (!fbSessionOk) {
-                                    Box(
-                                        modifier = Modifier.fillMaxSize(),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        androidx.compose.material3.CircularProgressIndicator(
-                                            color = MikayalaColors.accent
-                                        )
-                                    }
-                                    LaunchedEffect(Unit) {
-                                        navigationState = AppNavigationState.AUTH
-                                    }
-                                } else if (!coupleSpace.isPaired) {
+                                if (!coupleSpace.isPaired) {
                                     Box(
                                         modifier = Modifier.fillMaxSize(),
                                         contentAlignment = Alignment.Center
@@ -341,21 +306,19 @@ class MainActivity : FragmentActivity() {
                                         navigationState = AppNavigationState.ONBOARDING
                                     }
                                 } else {
-                                    key(firebaseUser?.uid ?: "supabase") {
-                                        MainDashboardScreen(
-                                            repository = repository,
-                                            pendingIntentExtras = pendingIntentExtras,
-                                            onClearIntentExtras = { pendingIntentExtras = null },
-                                            onLockApp = {
-                                                val currentSettings = repository.userSettings.value
-                                                if (currentSettings.hasLocalPassword && currentSettings.pinCode.isNotEmpty()) {
-                                                    navigationState = AppNavigationState.LOCK
-                                                } else {
-                                                    android.widget.Toast.makeText(this@MainActivity, "Aucun code PIN configuré", android.widget.Toast.LENGTH_SHORT).show()
-                                                }
+                                    MainDashboardScreen(
+                                        repository = repository,
+                                        pendingIntentExtras = pendingIntentExtras,
+                                        onClearIntentExtras = { pendingIntentExtras = null },
+                                        onLockApp = {
+                                            val currentSettings = repository.userSettings.value
+                                            if (currentSettings.hasLocalPassword && currentSettings.pinCode.isNotEmpty()) {
+                                                navigationState = AppNavigationState.LOCK
+                                            } else {
+                                                android.widget.Toast.makeText(this@MainActivity, "Aucun code PIN configuré", android.widget.Toast.LENGTH_SHORT).show()
                                             }
-                                        )
-                                    }
+                                        }
+                                    )
                                 }
                             }
                             AppNavigationState.ONBOARDING -> {

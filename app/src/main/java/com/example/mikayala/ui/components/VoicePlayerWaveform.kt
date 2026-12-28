@@ -394,11 +394,14 @@ fun VoicePlayerWaveform(
                         .background(if (onOutgoingBubble) Color.White.copy(alpha = 0.18f) else c.accentSoft),
                     contentAlignment = Alignment.Center
                 ) {
-                    if (senderAvatarUrl.isNotBlank()) {
+                    var avatarLoadFailed by remember(senderAvatarUrl) { mutableStateOf(false) }
+                    if (senderAvatarUrl.isNotBlank() && !avatarLoadFailed) {
                         coil.compose.AsyncImage(
                             model = senderAvatarUrl,
                             contentDescription = "Avatar",
                             contentScale = ContentScale.Crop,
+                            onError = { avatarLoadFailed = true },
+                            onSuccess = { avatarLoadFailed = false },
                             modifier = Modifier.fillMaxSize()
                         )
                     } else {

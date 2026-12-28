@@ -3,9 +3,6 @@ package com.example.mikayala.services
 import android.content.Context
 import android.util.Log
 import com.example.mikayala.data.SupabaseService
-import com.example.mikayala.data.UiPreferencesStore
-import com.example.mikayala.data.firebase.FirebaseService
-import com.example.mikayala.data.model.UserSettingsEntity
 import com.example.mikayala.util.NotificationHelper
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
@@ -138,17 +135,8 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
             prefs.commit()
         }
 
-        private fun isFirebaseBackend(context: Context): Boolean {
-            val prefs = context.applicationContext.getSharedPreferences("mikayala_prefs", Context.MODE_PRIVATE)
-            return UiPreferencesStore.load(prefs, UserSettingsEntity()).backendProvider == "firebase"
-        }
-
         fun getPendingUnregistrationInfo(context: Context): Pair<String, String>? {
-            val uid = if (isFirebaseBackend(context)) {
-                FirebaseService.getInstance(context).getCurrentSessionUid()
-            } else {
-                SupabaseService.getInstance().getCurrentSessionUid()
-            }
+            val uid = SupabaseService.getInstance().getCurrentSessionUid()
             val list = getPendingUnregistrations(context)
             if (!uid.isNullOrBlank()) {
                 val match = list.firstOrNull { it.second == uid }
@@ -189,26 +177,17 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
                 }
             }
             val api = object : SupabasePushApi {
-                override fun getCurrentSessionUid(): String? = if (isFirebaseBackend(appContext)) {
-                    FirebaseService.getInstance(appContext).getCurrentSessionUid()
-                } else {
+                override fun getCurrentSessionUid(): String? =
                     SupabaseService.getInstance().getCurrentSessionUid()
-                }
 
-                override suspend fun upsertDevicePushToken(fcmToken: String): Boolean = if (isFirebaseBackend(appContext)) {
-                    FirebaseService.getInstance(appContext).upsertDevicePushToken(fcmToken)
-                } else {
+                override suspend fun upsertDevicePushToken(fcmToken: String): Boolean =
                     SupabaseService.getInstance().upsertDevicePushToken(
                         fcmToken,
                         installationSecret = DeviceInstallation.secret(appContext)
                     )
-                }
 
-                override suspend fun deleteDevicePushToken(fcmToken: String): Boolean = if (isFirebaseBackend(appContext)) {
-                    FirebaseService.getInstance(appContext).deleteDevicePushToken(fcmToken)
-                } else {
+                override suspend fun deleteDevicePushToken(fcmToken: String): Boolean =
                     SupabaseService.getInstance().deleteDevicePushToken(fcmToken)
-                }
             }
             return FcmTokenSyncEngine.getInstance(storage, fetcher, api)
         }
@@ -286,12 +265,12 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
      * onMessageReceived rend la main). En cas d'échec (session pas encore renouvelée, réseau
      * coupé), l'accusé est confié à WorkManager qui réessaie dès que le réseau revient.
      */
-    private fun sendDeliveryAck(coupleId: String, rawMessageId: String?, useFirebase: Boolean, sessionReady: Boolean) {
+    private fun sendDeliveryAck(coupleId: String, rawMessageId: String?, sessionReady: Boolean) {
         val messageId = rawMessageId?.takeIf { it.isNotBlank() }
         val ok = if (!sessionReady) false else try {
             kotlinx.coroutines.runBlocking {
                 kotlinx.coroutines.withTimeoutOrNull(6_000L) {
-                    DeliveryAckWorker.markDelivered(applicationContext, coupleId, messageId, useFirebase)
+                    DeliveryAckWorker.markDelivered(applicationContext, coupleId, messageId)
                 } ?: false
             }
         } catch (e: Exception) {
@@ -299,7 +278,7 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
             false
         }
         if (!ok) {
-            DeliveryAckWorker.enqueue(applicationContext, coupleId, messageId, useFirebase)
+            DeliveryAckWorker.enqueue(applicationContext, coupleId, messageId)
         }
     }
 
@@ -331,23 +310,17 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
             val coupleId = data["coupleId"] ?: data["couple_id"] ?: ""
             val senderId = data["senderId"] ?: data["sender_id"]
 
-            val useFirebase = isFirebaseBackend(applicationContext)
             // Application fermée : attendre le rechargement de la session avant de lire currentUid
             try {
                 kotlinx.coroutines.runBlocking {
-                    if (useFirebase) {
-                        FirebaseService.getInstance(applicationContext).awaitSessionReady(3_000L)
-                    } else {
-                        SupabaseService.getInstance().awaitSessionReady(5_000L)
-                    }
+                    SupabaseService.getInstance().awaitSessionReady(5_000L)
                 }
             } catch (_: Exception) {}
 
             // Compte de la session rechargée (peut être null si le renouvellement réseau n'a pas
             // abouti à temps, fréquent quand l'application est fermée et le téléphone en veille).
             val sessionUid = try {
-                if (useFirebase) FirebaseService.getInstance(applicationContext).getCurrentSessionUid()
-                else SupabaseService.getInstance().getCurrentSessionUid()
+                SupabaseService.getInstance().getCurrentSessionUid()
             } catch (_: Exception) { null }
             // Repli : compte mémorisé sur le téléphone à la connexion (effacé à la déconnexion).
             // Sans ce repli, la notification était jetée silencieusement appli fermée.
@@ -414,7 +387,7 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
             // Accusé « reçu » (2e coche) : envoyé AVANT les filtres d'affichage, pour qu'un message
             // reçu soit toujours confirmé, même si sa notification est masquée ou désactivée.
             if (type in MESSAGE_TYPES && coupleId.isNotEmpty()) {
-                sendDeliveryAck(coupleId, data["messageId"], useFirebase, sessionReady = !sessionUid.isNullOrBlank())
+                sendDeliveryAck(coupleId, data["messageId"], sessionReady = !sessionUid.isNullOrBlank())
             }
 
             // Catégorie désactivée par l'utilisateur dans Paramètres > Notifications

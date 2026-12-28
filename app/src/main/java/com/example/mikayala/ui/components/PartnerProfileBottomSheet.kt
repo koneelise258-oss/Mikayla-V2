@@ -116,21 +116,14 @@ fun PartnerProfileBottomSheet(
                                 .border(1.5.dp, c.borderStrong, CircleShape),
                             contentAlignment = Alignment.Center
                         ) {
-                            if (userSettings.partnerAvatarUrl.isNotBlank()) {
-                                coil.compose.AsyncImage(
-                                    model = userSettings.partnerAvatarUrl,
-                                    contentDescription = "Photo de votre partenaire",
-                                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = com.example.mikayala.ui.icons.AppleSvgIcons.Person,
-                                    contentDescription = "Photo de votre partenaire",
-                                    tint = c.accent,
-                                    modifier = Modifier.size(44.dp)
-                                )
-                            }
+                            ProfileAvatar(
+                                url = userSettings.partnerAvatarUrl,
+                                contentDescription = "Photo de votre partenaire",
+                                tint = c.accent,
+                                iconSize = 44.dp,
+                                fallbackIcon = com.example.mikayala.ui.icons.AppleSvgIcons.Person,
+                                modifier = Modifier.fillMaxSize()
+                            )
                         }
 
                         Box(

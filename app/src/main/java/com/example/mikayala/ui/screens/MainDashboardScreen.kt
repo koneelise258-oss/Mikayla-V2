@@ -15,6 +15,8 @@ import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.*
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
@@ -35,7 +37,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -46,6 +50,7 @@ import com.example.mikayala.data.model.ConnectionMode
 import com.example.mikayala.data.repository.MikayalaRepository
 import com.example.mikayala.theme.*
 import com.example.mikayala.ui.components.ActiveCallOverlay
+import com.example.mikayala.ui.components.AppleMotion
 import com.example.mikayala.ui.components.GlassNavBarItem
 import com.example.mikayala.ui.components.GlassmorphicFloatingNavBar
 import com.example.mikayala.ui.components.NeumorphicSquircleButton
@@ -272,26 +277,30 @@ fun MainDashboardScreen(
                                             .border(1.dp, c.borderStrong, CircleShape),
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        if (userSettings.partnerAvatarUrl.isNotBlank()) {
-                                            coil.compose.AsyncImage(
-                                                model = userSettings.partnerAvatarUrl,
-                                                contentDescription = "Photo de votre partenaire",
-                                                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                                                modifier = Modifier.fillMaxSize()
-                                            )
-                                        } else {
-                                            Icon(
-                                                imageVector = AppleSvgIcons.Person,
-                                                contentDescription = "Photo de votre partenaire",
-                                                tint = c.accent,
-                                                modifier = Modifier.size(20.dp)
-                                            )
-                                        }
+                                        com.example.mikayala.ui.components.ProfileAvatar(
+                                            url = userSettings.partnerAvatarUrl,
+                                            contentDescription = "Photo de votre partenaire",
+                                            tint = c.accent,
+                                            iconSize = 20.dp,
+                                            fallbackIcon = AppleSvgIcons.Person,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
                                     }
+                                    val liveDotPulse = rememberInfiniteTransition(label = "header_dot_pulse")
+                                    val dotScale by liveDotPulse.animateFloat(
+                                        initialValue = 1f,
+                                        targetValue = if (isOnline || isPartnerTyping || isPartnerRecording) 1.24f else 1f,
+                                        animationSpec = infiniteRepeatable(tween(900, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+                                        label = "header_dot_scale"
+                                    )
                                     Box(
                                         modifier = Modifier
                                             .size(11.dp)
                                             .align(Alignment.BottomEnd)
+                                            .graphicsLayer {
+                                                scaleX = dotScale
+                                                scaleY = dotScale
+                                            }
                                             .clip(CircleShape)
                                             .background(dotColor)
                                             .border(1.5.dp, c.surface, CircleShape)
@@ -343,14 +352,23 @@ fun MainDashboardScreen(
                                         isPartnerTyping || isOnline -> c.secondary
                                         else -> c.textMuted
                                     }
-                                    Text(
-                                        text = statusText,
-                                        fontSize = 12.sp,
-                                        fontWeight = if (isOnline || isPartnerTyping || isPartnerRecording || isOfflineMode) FontWeight.Medium else FontWeight.Normal,
-                                        color = subtitleColor,
-                                        maxLines = 1,
-                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
-                                    )
+                                    AnimatedContent(
+                                        targetState = statusText,
+                                        transitionSpec = {
+                                            (fadeIn(tween(180)) + slideInVertically(tween(180)) { it / 3 }) togetherWith
+                                                (fadeOut(tween(120)) + slideOutVertically(tween(120)) { -it / 3 })
+                                        },
+                                        label = "partner_status_subtitle"
+                                    ) { textVal ->
+                                        Text(
+                                            text = textVal,
+                                            fontSize = 12.sp,
+                                            fontWeight = if (isOnline || isPartnerTyping || isPartnerRecording || isOfflineMode) FontWeight.Medium else FontWeight.Normal,
+                                            color = subtitleColor,
+                                            maxLines = 1,
+                                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
                             }
 
@@ -573,8 +591,11 @@ fun MainDashboardScreen(
                     targetState = selectedTab,
                     transitionSpec = {
                         val dir = if (targetState > initialState) 1 else -1
-                        (slideInHorizontally(tween(190, easing = FastOutSlowInEasing)) { w -> dir * (w / 10) } + fadeIn(tween(170))) togetherWith
-                            (slideOutHorizontally(tween(160, easing = FastOutSlowInEasing)) { w -> -dir * (w / 10) } + fadeOut(tween(130)))
+                        (slideInHorizontally(AppleMotion.snappySpring()) { w -> dir * (w / 10) } +
+                            scaleIn(AppleMotion.snappySpring(), initialScale = 0.985f) +
+                            fadeIn(tween(180))) togetherWith
+                            (slideOutHorizontally(tween(160, easing = FastOutSlowInEasing)) { w -> -dir * (w / 12) } +
+                                fadeOut(tween(125)))
                     },
                     label = "dashboard_tabs_transition"
                 ) { tab ->

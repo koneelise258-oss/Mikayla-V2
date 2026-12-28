@@ -356,16 +356,13 @@ fun ActiveCallOverlay(
                         .border(3.dp, Brush.linearGradient(listOf(Color(0xFF9B6BFF), Color(0xFF2FB463))), CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
-                    if (partnerAvatarUrl.isNotBlank()) {
-                        coil.compose.AsyncImage(
-                            model = partnerAvatarUrl,
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    } else {
-                        Icon(Icons.Rounded.Person, contentDescription = null, tint = Color(0xFFB9A6E8), modifier = Modifier.size(60.dp))
-                    }
+                    ProfileAvatar(
+                        url = partnerAvatarUrl,
+                        contentDescription = "Photo de $partnerName",
+                        tint = Color(0xFFB9A6E8),
+                        iconSize = 60.dp,
+                        modifier = Modifier.fillMaxSize()
+                    )
                 }
                 }
                 Spacer(Modifier.height(8.dp))
@@ -569,11 +566,13 @@ private fun MinimizedCallBubble(
                         modifier = Modifier.size(40.dp).clip(CircleShape).background(Color(0xFF2D2538)),
                         contentAlignment = Alignment.Center
                     ) {
-                        if (partnerAvatarUrl.isNotBlank()) {
-                            coil.compose.AsyncImage(model = partnerAvatarUrl, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                        } else {
-                            Icon(Icons.Rounded.Person, contentDescription = null, tint = Color(0xFFB9A6E8), modifier = Modifier.size(24.dp))
-                        }
+                        ProfileAvatar(
+                            url = partnerAvatarUrl,
+                            contentDescription = "Photo de $partnerName",
+                            tint = Color(0xFFB9A6E8),
+                            iconSize = 24.dp,
+                            modifier = Modifier.fillMaxSize()
+                        )
                     }
                     Spacer(Modifier.width(8.dp))
                     Column(modifier = Modifier.weight(1f).padding(end = 36.dp)) {

@@ -732,14 +732,11 @@ private fun TimeUnitBox(label: String, value: String, modifier: Modifier = Modif
 /** Photo de profil dans Love Time, silhouette si aucune photo. */
 @Composable
 private fun LoveAvatar(url: String, tint: Color) {
-    if (url.isNotBlank()) {
-        coil.compose.AsyncImage(
-            model = url,
-            contentDescription = null,
-            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-            modifier = Modifier.fillMaxSize()
-        )
-    } else {
-        Icon(Icons.Rounded.Person, contentDescription = null, tint = tint, modifier = Modifier.size(30.dp))
-    }
+    com.example.mikayala.ui.components.ProfileAvatar(
+        url = url,
+        contentDescription = "Photo de profil",
+        tint = tint,
+        iconSize = 30.dp,
+        modifier = Modifier.fillMaxSize()
+    )
 }

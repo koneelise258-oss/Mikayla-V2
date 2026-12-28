@@ -35,6 +35,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -94,21 +95,23 @@ fun GlassmorphicFloatingNavBar(
                 val activeTint = if (useEmerald) c.secondary else c.accent
                 val tint by animateColorAsState(
                     targetValue = if (selected) activeTint else c.textMuted,
-                    animationSpec = tween(160),
+                    animationSpec = tween(180),
                     label = "nav_tint"
                 )
                 val pillBg by animateColorAsState(
                     targetValue = if (selected) pillColor else Color.Transparent,
-                    animationSpec = tween(160),
+                    animationSpec = tween(180),
                     label = "nav_pill"
                 )
                 val iconScale by animateFloatAsState(
-                    targetValue = if (selected) 1.07f else 1.0f,
-                    animationSpec = spring(
-                        dampingRatio = Spring.DampingRatioNoBouncy,
-                        stiffness = Spring.StiffnessMediumLow
-                    ),
+                    targetValue = if (selected) 1.09f else 1.0f,
+                    animationSpec = AppleMotion.bouncySpring(),
                     label = "nav_icon_scale"
+                )
+                val pillScaleX by animateFloatAsState(
+                    targetValue = if (selected) 1f else 0.72f,
+                    animationSpec = AppleMotion.snappySpring(),
+                    label = "nav_pill_scale"
                 )
 
                 Column(
@@ -130,6 +133,9 @@ fun GlassmorphicFloatingNavBar(
                             modifier = Modifier
                                 .width(if (isCompact) 44.dp else 54.dp)
                                 .height(if (isCompact) 26.dp else 28.dp)
+                                .graphicsLayer {
+                                    scaleX = if (selected) pillScaleX else 1f
+                                }
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(pillBg),
                             contentAlignment = Alignment.Center
@@ -190,14 +196,14 @@ fun GlassmorphicFloatingNavBar(
             modifier = modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+                .padding(horizontal = 14.dp, vertical = 8.dp),
             contentAlignment = Alignment.Center
         ) {
-            Surface(
-                shape = RoundedCornerShape(28.dp),
-                color = c.surface.copy(alpha = 0.90f),
-                border = BorderStroke(0.5.dp, c.borderStrong.copy(alpha = 0.55f)),
-                shadowElevation = 2.dp
+            AppleGlassSurface(
+                shape = RoundedCornerShape(30.dp),
+                tintColor = c.surface,
+                alpha = if (c.isDark) 0.78f else 0.88f,
+                shadowElevation = 8.dp
             ) {
                 rowContent()
             }

@@ -81,12 +81,15 @@ import com.example.mikayala.data.repository.MikayalaRepository
 import com.example.mikayala.utils.VoiceNoteManager
 import com.example.mikayala.utils.VoiceNoteState
 import com.example.mikayala.theme.*
+import com.example.mikayala.ui.components.AppleGlassSurface
+import com.example.mikayala.ui.components.AppleMotion
 import com.example.mikayala.ui.components.ChatAttachmentAndGamesBottomSheet
 import com.example.mikayala.ui.components.MessageOptionBottomSheet
 import com.example.mikayala.ui.components.EmojiPicker
 import com.example.mikayala.ui.components.MessageStatusIndicator
 import com.example.mikayala.ui.components.VoicePlayerWaveform
 import com.example.mikayala.ui.components.VoiceNoteRecorder
+import com.example.mikayala.ui.components.appleMessagePopEntrance
 import com.example.mikayala.ui.icons.AppleSvgIcons
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -514,7 +517,7 @@ fun ChatScreen(
         }
 
         Column(modifier = Modifier.fillMaxSize()) {
-            // iOS 18 / WhatsApp Filter Chips Row
+            // iOS 18 Frosted Filter Chips Row
             val filterItems = listOf(
                 "all" to "Tous",
                 "unread" to "Non lus",
@@ -533,14 +536,31 @@ fun ChatScreen(
             ) {
                 filterItems.forEach { (key, label) ->
                     val selected = (if (searchMode == "starred") "starred" else activeFilterChip) == key
+                    val chipScale by animateFloatAsState(
+                        targetValue = if (selected) 1.03f else 1f,
+                        animationSpec = AppleMotion.bouncySpring(),
+                        label = "chip_scale_$key"
+                    )
+                    val chipTint by animateColorAsState(
+                        targetValue = if (selected) palette.secondarySoft else palette.surface.copy(alpha = if (palette.isDark) 0.70f else 0.80f),
+                        animationSpec = tween(180),
+                        label = "chip_tint_$key"
+                    )
+                    val chipBorder by animateColorAsState(
+                        targetValue = if (selected) palette.secondary else palette.borderStrong.copy(alpha = 0.65f),
+                        animationSpec = tween(180),
+                        label = "chip_border_$key"
+                    )
                     Surface(
                         shape = RoundedCornerShape(20.dp),
-                        color = if (selected) palette.secondarySoft else palette.surface.copy(alpha = 0.85f),
-                        border = BorderStroke(
-                            0.75.dp,
-                            if (selected) palette.secondary else palette.border
-                        ),
+                        color = chipTint,
+                        border = BorderStroke(0.65.dp, chipBorder),
+                        shadowElevation = if (selected) 2.dp else 0.dp,
                         modifier = Modifier
+                            .graphicsLayer {
+                                scaleX = chipScale
+                                scaleY = chipScale
+                            }
                             .heightIn(min = 34.dp)
                             .clip(RoundedCornerShape(20.dp))
                             .clickable {
@@ -565,11 +585,16 @@ fun ChatScreen(
             }
 
             // Multi-Select Bar Header Banner
-            AnimatedVisibility(visible = selectedMessageIds.isNotEmpty()) {
+            AnimatedVisibility(
+                visible = selectedMessageIds.isNotEmpty(),
+                enter = fadeIn(tween(180)) + expandVertically(AppleMotion.snappySpring()),
+                exit = fadeOut(tween(130)) + shrinkVertically(tween(150))
+            ) {
                 Surface(
+                    shape = RoundedCornerShape(16.dp),
                     color = palette.surfaceElevated,
-                    border = BorderStroke(0.5.dp, palette.accent.copy(alpha = 0.5f)),
-                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(0.5.dp, palette.accent.copy(alpha = 0.55f)),
+                    shadowElevation = 2.dp,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp, vertical = 6.dp)
@@ -635,11 +660,16 @@ fun ChatScreen(
             }
 
             // Search or Starred Filter Banner
-            AnimatedVisibility(visible = searchMode != null) {
+            AnimatedVisibility(
+                visible = searchMode != null,
+                enter = fadeIn(tween(180)) + expandVertically(AppleMotion.snappySpring()),
+                exit = fadeOut(tween(130)) + shrinkVertically(tween(150))
+            ) {
                 Surface(
+                    shape = RoundedCornerShape(16.dp),
                     color = palette.surfaceElevated,
-                    border = BorderStroke(0.5.dp, if (searchMode == "starred") AccentGold.copy(alpha = 0.5f) else palette.secondary.copy(alpha = 0.5f)),
-                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(0.5.dp, if (searchMode == "starred") AccentGold.copy(alpha = 0.55f) else palette.secondary.copy(alpha = 0.55f)),
+                    shadowElevation = 2.dp,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp, vertical = 4.dp)
@@ -777,17 +807,22 @@ fun ChatScreen(
                 }
             }
 
-            // Pinned Banner (Supports multiple pinned messages + accurate scroll jump)
-            AnimatedVisibility(visible = pinnedMessage != null && selectedMessageIds.isEmpty()) {
+            // Pinned Banner
+            AnimatedVisibility(
+                visible = pinnedMessage != null && selectedMessageIds.isEmpty(),
+                enter = fadeIn(tween(180)) + expandVertically(AppleMotion.snappySpring()),
+                exit = fadeOut(tween(130)) + shrinkVertically(tween(150))
+            ) {
                 pinnedMessage?.let { pin ->
                     Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = palette.surfaceElevated.copy(alpha = 0.96f),
+                        shape = RoundedCornerShape(14.dp),
+                        color = palette.surfaceElevated,
                         border = BorderStroke(0.5.dp, palette.accent.copy(alpha = 0.45f)),
+                        shadowElevation = 1.dp,
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 12.dp, vertical = 4.dp)
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(RoundedCornerShape(14.dp))
                             .clickable {
                                 jumpToMessageById(pin.id)
                                 if (pinnedMessages.size > 1) {
@@ -860,9 +895,10 @@ fun ChatScreen(
                         verticalArrangement = Arrangement.Center
                     ) {
                         Surface(
-                            shape = RoundedCornerShape(22.dp),
-                            color = palette.surface.copy(alpha = 0.92f),
+                            shape = RoundedCornerShape(24.dp),
+                            color = palette.surfaceElevated,
                             border = BorderStroke(0.5.dp, palette.border),
+                            shadowElevation = 2.dp,
                             modifier = Modifier.widthIn(max = 320.dp)
                         ) {
                             Column(
@@ -1063,21 +1099,19 @@ fun ChatScreen(
                     }
                 }
 
-                // Floating WhatsApp Scroll-to-Bottom Button + Unread Count Badge
+                // Floating Apple Frosted Scroll-to-Bottom Button + Unread Count Badge
                 androidx.compose.animation.AnimatedVisibility(
                     visible = showScrollToBottom && messages.isNotEmpty(),
-                    enter = fadeIn(tween(150)) + scaleIn(tween(160), initialScale = 0.85f),
-                    exit = fadeOut(tween(130)) + scaleOut(tween(130), targetScale = 0.85f),
+                    enter = fadeIn(tween(160)) + scaleIn(AppleMotion.bouncySpring(), initialScale = 0.78f),
+                    exit = fadeOut(tween(130)) + scaleOut(tween(130), targetScale = 0.82f),
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(end = 14.dp, bottom = 10.dp)
                 ) {
                     Box(contentAlignment = Alignment.TopEnd) {
-                        Surface(
+                        AppleGlassSurface(
                             shape = CircleShape,
-                            color = palette.surfaceElevated,
-                            border = BorderStroke(0.5.dp, palette.borderStrong),
-                            shadowElevation = 4.dp,
+                            shadowElevation = 6.dp,
                             modifier = Modifier
                                 .padding(top = 4.dp, end = 2.dp)
                                 .size(48.dp)
@@ -1088,7 +1122,7 @@ fun ChatScreen(
                                 }
                                 .testTag("chat_scroll_bottom_fab")
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
+                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                 Icon(
                                     imageVector = AppleSvgIcons.Down,
                                     contentDescription = "Aller au dernier message",
@@ -1120,14 +1154,19 @@ fun ChatScreen(
                 }
             }
 
-            // Reply Bar Banner
-            AnimatedVisibility(visible = replyToMessage != null) {
+            // Reply Bar Banner (Spring Reveal)
+            AnimatedVisibility(
+                visible = replyToMessage != null,
+                enter = fadeIn(tween(160)) + slideInVertically(AppleMotion.snappySpring()) { it / 2 } + expandVertically(AppleMotion.snappySpring()),
+                exit = fadeOut(tween(120)) + shrinkVertically(tween(140))
+            ) {
                 replyToMessage?.let { reply ->
                     val partnerReplyName = userSettings.partnerNickname.ifBlank { "votre partenaire" }
                     Surface(
+                        shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp),
                         color = palette.surfaceElevated,
                         border = BorderStroke(0.5.dp, palette.border),
-                        shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
+                        shadowElevation = 1.dp,
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 12.dp)
@@ -1168,12 +1207,17 @@ fun ChatScreen(
                 }
             }
 
-            // Editing Bar Banner
-            AnimatedVisibility(visible = editingMessageId != null) {
+            // Editing Bar Banner (Spring Reveal)
+            AnimatedVisibility(
+                visible = editingMessageId != null,
+                enter = fadeIn(tween(160)) + slideInVertically(AppleMotion.snappySpring()) { it / 2 } + expandVertically(AppleMotion.snappySpring()),
+                exit = fadeOut(tween(120)) + shrinkVertically(tween(140))
+            ) {
                 Surface(
+                    shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp),
                     color = palette.surfaceElevated,
                     border = BorderStroke(0.5.dp, palette.border),
-                    shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
+                    shadowElevation = 1.dp,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp)
@@ -1643,35 +1687,56 @@ private fun PartnerTypingBubble(
 ) {
     val c = MikayalaColors
     val transition = rememberInfiniteTransition(label = "typing_dots")
+    val enterScale = remember { Animatable(0.86f) }
+    LaunchedEffect(Unit) {
+        enterScale.animateTo(1f, AppleMotion.bouncySpring())
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 4.dp, bottom = 2.dp),
+            .padding(top = 4.dp, bottom = 2.dp)
+            .graphicsLayer {
+                val s = enterScale.value
+                scaleX = s
+                scaleY = s
+                transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.06f, 0.9f)
+            },
         horizontalArrangement = Arrangement.Start
     ) {
         Surface(
-            shape = RoundedCornerShape(topStart = 4.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 18.dp),
+            shape = RoundedCornerShape(topStart = 6.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 20.dp),
             color = c.bubbleIncoming,
             border = if (!c.isDark) BorderStroke(0.5.dp, c.border) else null,
             shadowElevation = 1.dp
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
             ) {
                 if (isRecording) {
+                    val pulseScale by transition.animateFloat(
+                        initialValue = 0.92f,
+                        targetValue = 1.18f,
+                        animationSpec = infiniteRepeatable(tween(480, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+                        label = "rec_mic_scale"
+                    )
                     val pulseAlpha by transition.animateFloat(
-                        initialValue = 0.4f,
+                        initialValue = 0.5f,
                         targetValue = 1f,
-                        animationSpec = infiniteRepeatable(tween(500), RepeatMode.Reverse),
+                        animationSpec = infiniteRepeatable(tween(480), RepeatMode.Reverse),
                         label = "rec_dot"
                     )
                     Icon(
                         imageVector = AppleSvgIcons.Mic,
                         contentDescription = null,
                         tint = c.secondary.copy(alpha = pulseAlpha),
-                        modifier = Modifier.size(15.dp)
+                        modifier = Modifier
+                            .size(15.dp)
+                            .graphicsLayer {
+                                scaleX = pulseScale
+                                scaleY = pulseScale
+                            }
                     )
                     Text(
                         text = "$partnerName enregistre un vocal…",
@@ -1685,11 +1750,11 @@ private fun PartnerTypingBubble(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         listOf(0, 140, 280).forEach { delayMs ->
-                            val dotOffset by transition.animateFloat(
+                            val wave by transition.animateFloat(
                                 initialValue = 0f,
-                                targetValue = -4.5f,
+                                targetValue = 1f,
                                 animationSpec = infiniteRepeatable(
-                                    animation = tween(420, delayMillis = delayMs, easing = FastOutSlowInEasing),
+                                    animation = tween(460, delayMillis = delayMs, easing = FastOutSlowInEasing),
                                     repeatMode = RepeatMode.Reverse
                                 ),
                                 label = "dot_$delayMs"
@@ -1697,7 +1762,13 @@ private fun PartnerTypingBubble(
                             Box(
                                 modifier = Modifier
                                     .size(7.dp)
-                                    .graphicsLayer { translationY = dotOffset }
+                                    .graphicsLayer {
+                                        translationY = -4.5f * wave
+                                        val s = 0.85f + 0.30f * wave
+                                        scaleX = s
+                                        scaleY = s
+                                        alpha = 0.50f + 0.50f * wave
+                                    }
                                     .clip(CircleShape)
                                     .background(c.secondary)
                             )
@@ -1725,7 +1796,7 @@ private fun DateHeaderItem(dayText: String) {
     ) {
         Surface(
             shape = RoundedCornerShape(14.dp),
-            color = c.surfaceElevated.copy(alpha = 0.92f),
+            color = c.surfaceElevated.copy(alpha = 0.94f),
             border = BorderStroke(0.5.dp, c.border),
             shadowElevation = 1.dp
         ) {
@@ -1911,19 +1982,30 @@ private fun MessageBubble(
             }
         }
 
-        // Non-layout-shifting floating Quick Reaction Popup (zero LazyColumn jump!)
+        // Frosted Glass Floating Quick Reaction Popup (Spring Pop-in)
         if (showQuickReactionPicker) {
             Popup(
                 alignment = if (isSender) Alignment.TopEnd else Alignment.TopStart,
-                offset = IntOffset(0, with(density) { (-48).dp.roundToPx() }),
+                offset = IntOffset(0, with(density) { (-52).dp.roundToPx() }),
                 onDismissRequest = { showQuickReactionPicker = false },
                 properties = PopupProperties(focusable = true)
             ) {
-                Surface(
-                    shape = RoundedCornerShape(24.dp),
-                    color = palette.modal,
-                    border = BorderStroke(0.5.dp, palette.borderStrong),
-                    shadowElevation = 10.dp
+                val popScale = remember { Animatable(0.80f) }
+                LaunchedEffect(Unit) {
+                    popScale.animateTo(1f, AppleMotion.bouncySpring())
+                }
+                AppleGlassSurface(
+                    shape = RoundedCornerShape(26.dp),
+                    tintColor = palette.modal,
+                    alpha = if (palette.isDark) 0.84f else 0.92f,
+                    shadowElevation = 12.dp,
+                    modifier = Modifier.graphicsLayer {
+                        val s = popScale.value
+                        scaleX = s
+                        scaleY = s
+                        alpha = ((s - 0.80f) / 0.20f).coerceIn(0f, 1f)
+                        transformOrigin = androidx.compose.ui.graphics.TransformOrigin(if (isSender) 0.9f else 0.1f, 1f)
+                    }
                 ) {
                     Row(
                         modifier = Modifier
@@ -1971,9 +2053,14 @@ private fun MessageBubble(
             }
         }
 
-        // Main message container shifted strictly on GPU via graphicsLayer
+        // Main message container shifted strictly on GPU via graphicsLayer + Apple iMessage send/arrive spring
         Column(
             modifier = Modifier
+                .appleMessagePopEntrance(
+                    messageId = message.id,
+                    createdAt = message.createdAt,
+                    isSender = isSender
+                )
                 .graphicsLayer { translationX = swipeAnim.value }
                 .fillMaxWidth()
                 .padding(top = if (isGroupedWithPrev) 0.dp else 5.dp),
@@ -2115,7 +2202,7 @@ private fun MessageBubble(
                                 },
                                 onOutgoingBubble = isOutgoingSolidBubble,
                                 showAvatarBadge = true,
-                                senderAvatarUrl = if (isSender) userSettings.avatarUrl else "",
+                                senderAvatarUrl = if (isSender) userSettings.avatarUrl else userSettings.partnerAvatarUrl,
                                 metaContent = {
                                     BubbleMetaRow(
                                         timeFormatted = timeFormatted,
@@ -2779,17 +2866,18 @@ private fun MessageBubble(
                         Surface(
                             shape = bubbleShape,
                             color = resolvedBubble.background,
-                            border = if (resolvedBubble.outlined) BorderStroke(0.5.dp, palette.borderStrong) else if (!palette.isDark && !isSender) BorderStroke(0.5.dp, palette.border) else null,
+                            border = if (resolvedBubble.outlined) BorderStroke(0.6.dp, palette.borderStrong) else if (!palette.isDark && !isSender) BorderStroke(0.5.dp, palette.border) else null,
                             shadowElevation = 1.dp,
                             modifier = Modifier.widthIn(min = minOf(88.dp, bubbleMaxWidth), max = bubbleMaxWidth)
                         ) {
                             Column(
-                                modifier = Modifier.padding(
-                                    start = 12.dp,
-                                    end = 11.dp,
-                                    top = if (message.replyToContent != null) 8.dp else 8.dp,
-                                    bottom = 6.dp
-                                )
+                                modifier = Modifier
+                                    .padding(
+                                        start = 12.dp,
+                                        end = 11.dp,
+                                        top = 8.dp,
+                                        bottom = 6.dp
+                                    )
                             ) {
                                 if (message.replyToContent != null) {
                                     InlineReplyQuote(
