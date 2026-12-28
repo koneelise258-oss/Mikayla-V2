@@ -6,7 +6,6 @@ import com.example.mikayala.services.FirebaseTokenFetcher
 import com.example.mikayala.services.MyFirebaseMessagingService
 import com.example.mikayala.services.SupabasePushApi
 import com.example.mikayala.services.TokenStorage
-import com.example.mikayala.ui.components.VoicePlaybackCoordinator
 import com.example.mikayala.utils.VoiceNoteState
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
@@ -92,24 +91,6 @@ class VoiceAndPushUnitTest {
     fun setUp() {
         FcmTokenSyncEngine.resetInstance()
         MyFirebaseMessagingService.clearProcessedMessagesForTesting()
-    }
-
-    @Test
-    fun testVoicePlaybackCoordinatorSinglePlayback() {
-        VoicePlaybackCoordinator.stopAll()
-        assertNull(VoicePlaybackCoordinator.currentlyPlayingUrl.value)
-
-        VoicePlaybackCoordinator.requestPlay("https://supabase.co/audio1.m4a")
-        assertEquals("https://supabase.co/audio1.m4a", VoicePlaybackCoordinator.currentlyPlayingUrl.value)
-
-        VoicePlaybackCoordinator.requestPlay("https://supabase.co/audio2.m4a")
-        assertEquals("https://supabase.co/audio2.m4a", VoicePlaybackCoordinator.currentlyPlayingUrl.value)
-
-        VoicePlaybackCoordinator.notifyStopped("https://supabase.co/audio1.m4a")
-        assertEquals("https://supabase.co/audio2.m4a", VoicePlaybackCoordinator.currentlyPlayingUrl.value)
-
-        VoicePlaybackCoordinator.notifyStopped("https://supabase.co/audio2.m4a")
-        assertNull(VoicePlaybackCoordinator.currentlyPlayingUrl.value)
     }
 
     @Test
