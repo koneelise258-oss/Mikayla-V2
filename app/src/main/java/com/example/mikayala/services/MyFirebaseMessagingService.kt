@@ -258,6 +258,12 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
                 else -> Pair(rawSender.ifBlank { "Mon Amour" }, formattedText)
             }
         }
+
+        fun partnerLabel(context: Context, sentName: String?): String =
+            context.getSharedPreferences("mikayala_prefs", Context.MODE_PRIVATE)
+                .getString("partner_custom_nickname", "").orEmpty()
+                .ifBlank { sentName.orEmpty() }
+                .ifBlank { "Mon Amour" }
     }
 
     /**
@@ -355,7 +361,7 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
                     val privacy = com.example.mikayala.util.NotificationPrefs.privacyMode(applicationContext)
                     NotificationHelper.showMissedCallNotification(
                         context = applicationContext,
-                        callerName = resolveCallerName(privacy, data["callerName"] ?: "Mon Amour"),
+                        callerName = resolveCallerName(privacy, partnerLabel(applicationContext, data["callerName"])),
                         isVideo = data["callType"] == "video",
                         callId = callIdForEvent
                     )
@@ -404,7 +410,7 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
 
             when (type) {
                 "call" -> {
-                    val rawCaller = data["callerName"] ?: "Mon Amour"
+                    val rawCaller = partnerLabel(applicationContext, data["callerName"])
                     val isVideo = data["callType"] == "video"
                     val callId = data["callId"] ?: data["call_id"] ?: ""
                     val callerName = resolveCallerName(privacyMode, rawCaller)
@@ -418,11 +424,11 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
                 "call_declined" -> {
                     NotificationHelper.showCallDeclinedNotification(
                         context = applicationContext,
-                        partnerName = resolveCallerName(privacyMode, data["callerName"] ?: "Mon Amour")
+                        partnerName = resolveCallerName(privacyMode, partnerLabel(applicationContext, data["callerName"]))
                     )
                 }
                 "missed_call" -> {
-                    val rawCaller = data["callerName"] ?: "Mon Amour"
+                    val rawCaller = partnerLabel(applicationContext, data["callerName"])
                     val isVideo = data["callType"] == "video"
                     val callId = data["callId"] ?: data["call_id"] ?: ""
                     val callerName = resolveCallerName(privacyMode, rawCaller)
@@ -434,7 +440,7 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
                     )
                 }
                 "chat_message", "audio", "image", "video" -> {
-                    val rawSender = data["senderName"] ?: "Mon Amour"
+                    val rawSender = partnerLabel(applicationContext, data["senderName"])
                     // Aperçu chiffré de bout en bout : déchiffré sur ce téléphone seulement
                     com.example.mikayala.util.E2ECrypto.init(applicationContext)
                     val rawText = (data["messageText"] ?: data["content"] ?: "").let {
@@ -466,7 +472,7 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
 
                 }
                 "vault_add" -> {
-                    val partnerName = data["partnerName"] ?: "Mon Amour"
+                    val partnerName = partnerLabel(applicationContext, data["partnerName"])
                     val itemTitle = data["itemTitle"] ?: "Souvenir secret"
                     NotificationHelper.showVaultItemAddedNotification(
                         context = applicationContext,
@@ -475,7 +481,7 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
                     )
                 }
                 "game" -> {
-                    val partnerName = data["partnerName"] ?: "Mon Amour"
+                    val partnerName = partnerLabel(applicationContext, data["partnerName"])
                     val gameTitle = data["gameTitle"] ?: "Quiz de complicité"
                     NotificationHelper.showGameActivityNotification(
                         context = applicationContext,
@@ -484,7 +490,7 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
                     )
                 }
                 "game_turn" -> {
-                    val partnerName = data["partnerName"] ?: "Mon Amour"
+                    val partnerName = partnerLabel(applicationContext, data["partnerName"])
                     val gameTitle = data["gameTitle"] ?: "Jeu de couple"
                     NotificationHelper.showGameTurnNotification(
                         context = applicationContext,
@@ -512,7 +518,7 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
                     NotificationHelper.showCycleReminderNotification(applicationContext)
                 }
                 "mood_update" -> {
-                    val partnerName = data["partnerName"] ?: "Mon Amour"
+                    val partnerName = partnerLabel(applicationContext, data["partnerName"])
                     val moodEmoji = data["moodEmoji"] ?: "💖"
                     val moodLabel = data["moodLabel"] ?: "Amoureux"
                     NotificationHelper.showMoodUpdateNotification(
@@ -523,7 +529,7 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
                     )
                 }
                 "poll_created" -> {
-                    val partnerName = data["partnerName"] ?: "Mon Amour"
+                    val partnerName = partnerLabel(applicationContext, data["partnerName"])
                     val pollQuestion = data["pollQuestion"] ?: "Sondage de couple"
                     NotificationHelper.showPollCreatedNotification(
                         context = applicationContext,
@@ -532,7 +538,7 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
                     )
                 }
                 "love_bomb" -> {
-                    val partnerName = data["partnerName"] ?: "Mon Amour"
+                    val partnerName = partnerLabel(applicationContext, data["partnerName"])
                     // « Petit mot » de l'espace couple (même canal que « Pense à moi »)
                     val noteText = data["noteText"].orEmpty().trim()
                     if (noteText.isNotEmpty()) {

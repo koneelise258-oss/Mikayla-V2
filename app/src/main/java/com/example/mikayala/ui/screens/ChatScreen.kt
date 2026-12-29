@@ -23,7 +23,10 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.nativeCanvas
+import com.example.mikayala.ui.effects.popWhenShown
 import android.widget.Toast
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
@@ -578,7 +581,7 @@ fun ChatScreen(
     ) {
         // Fond personnalisable + motifs WhatsApp / cœurs / feuilles
         val isBlurSupported = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S && userSettings.wallpaperBlur > 0f
-        if (userSettings.chatTheme == "custom_image" && userSettings.customWallpaperUri.isNotEmpty()) {
+        if (userSettings.customWallpaperUri.isNotBlank()) {
             // Flou et assombrissement réglables (menu ⋮ > Fond d'écran), sur tous les téléphones
             com.example.mikayala.ui.components.ChatWallpaperImage(
                 uri = userSettings.customWallpaperUri,
@@ -600,18 +603,19 @@ fun ChatScreen(
                     .then(blurModifier)
                     .background(wallpaperBrush)
             )
-            if (userSettings.chatWallpaperPattern != "none") {
-                ChatWallpaperPatternOverlay(
-                    pattern = userSettings.chatWallpaperPattern,
-                    primaryColor = palette.accent,
-                    secondaryColor = palette.secondary,
-                    isDark = palette.isDark,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
+        }
+        if (userSettings.chatWallpaperPattern != "none") {
+            ChatWallpaperPatternOverlay(
+                pattern = userSettings.chatWallpaperPattern,
+                primaryColor = palette.accent,
+                secondaryColor = palette.secondary,
+                isDark = palette.isDark,
+                modifier = Modifier.fillMaxSize()
+            )
         }
 
         Column(modifier = Modifier.fillMaxSize()) {
+            com.example.mikayala.ui.components.SessionLostBanner(repository)
             // Pastille discrète P2P si connecté directement sans Internet
             AnimatedVisibility(visible = p2pState is P2PState.Connected) {
                 Box(
@@ -2201,6 +2205,7 @@ private fun ReactionsBadgeRow(
     reactions: List<GroupedReaction>,
     onToggleReaction: (String) -> Unit
 ) {
+    val alreadyThere = remember { reactions.map { it.emoji }.toSet() }
     if (reactions.isEmpty()) return
     val c = MikayalaColors
     Row(
@@ -2211,27 +2216,32 @@ private fun ReactionsBadgeRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         reactions.forEach { r ->
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = if (r.includesMe) c.accentSoft else c.surfaceElevated,
-                border = BorderStroke(0.5.dp, if (r.includesMe) c.accent else c.border),
-                modifier = Modifier
-                    .clip(RoundedCornerShape(12.dp))
-                    .clickable { onToggleReaction(r.emoji) }
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+            key(r.emoji) {
+                var shown by remember { mutableStateOf(r.emoji in alreadyThere) }
+                LaunchedEffect(Unit) { shown = true }
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (r.includesMe) c.accentSoft else c.surfaceElevated,
+                    border = BorderStroke(0.5.dp, if (r.includesMe) c.accent else c.border),
+                    modifier = Modifier
+                        .popWhenShown(r.emoji, shown)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { onToggleReaction(r.emoji) }
                 ) {
-                    Text(text = r.emoji, fontSize = 13.sp)
-                    if (r.count > 1) {
-                        Text(
-                            text = r.count.toString(),
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (r.includesMe) c.accent else c.textSecondary
-                        )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Text(text = r.emoji, fontSize = 13.sp)
+                        if (r.count > 1) {
+                            Text(
+                                text = r.count.toString(),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (r.includesMe) c.accent else c.textSecondary
+                            )
+                        }
                     }
                 }
             }
@@ -2469,6 +2479,8 @@ private fun MessageBubble(
                         onClick = {
                             if (isMultiSelectActive) {
                                 onToggleSelect()
+                            } else if (message.type == "text" && message.status == "failed") {
+                                repository.retryFailedOrRefreshMedia(message)
                             } else {
                                 showQuickReactionPicker = !showQuickReactionPicker
                             }
@@ -2969,9 +2981,7 @@ private fun MessageBubble(
                         repository.sendMessage(content = "Puissance 4 : revanche !", type = "connect4", mediaUrl = com.example.mikayala.util.Connect4.EMPTY)
                     }
                 }
-                if (groupedReactions.isNotEmpty()) {
-                    ReactionsBadgeRow(reactions = groupedReactions, onToggleReaction = onToggleReaction)
-                }
+                ReactionsBadgeRow(reactions = groupedReactions, onToggleReaction = onToggleReaction)
             }
 
             "quiz" -> {
@@ -3048,11 +3058,12 @@ private fun MessageBubble(
                     else -> "Votre partenaire a gagné"
                 }
 
+                com.example.mikayala.ui.games.CelebrateOnFinish(message.id, result == mySymbol)
                 Column(horizontalAlignment = if (isSender) Alignment.End else Alignment.Start) {
                     Surface(
                         shape = RoundedCornerShape(18.dp),
                         color = palette.surfaceElevated,
-                        border = BorderStroke(0.5.dp, palette.borderStrong),
+                        border = BorderStroke(if (myTurn) 1.5.dp else 0.5.dp, if (myTurn) palette.accent else palette.borderStrong),
                         shadowElevation = 1.dp,
                         modifier = Modifier.width(240.dp)
                     ) {
@@ -3092,7 +3103,8 @@ private fun MessageBubble(
                                                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                                     Text(
                                                         text = when (cell) { 'X' -> "❌"; 'O' -> "⭕"; else -> "" },
-                                                        fontSize = 22.sp
+                                                        fontSize = 22.sp,
+                                                        modifier = Modifier.popWhenShown("${message.id}-$idx", cell != '-')
                                                     )
                                                 }
                                             }
@@ -4079,6 +4091,7 @@ fun WheelOfFortuneMessageItem(
     var lastShownSpin by remember { mutableIntStateOf(spinCount) }
     var isSpinning by remember { mutableStateOf(false) }
     var requestPending by remember { mutableStateOf(false) }
+    val haptic = LocalHapticFeedback.current
 
     LaunchedEffect(spinCount, syncedResultIndex) {
         val idx = syncedResultIndex
@@ -4093,6 +4106,8 @@ fun WheelOfFortuneMessageItem(
                 androidx.compose.animation.core.tween(durationMillis = 3200, easing = FastOutSlowInEasing)
             )
             isSpinning = false
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            com.example.mikayala.ui.effects.LoveEffects.burst(com.example.mikayala.ui.effects.LoveEffects.Theme.CELEBRATION, count = 14)
         } else if (spinCount < lastShownSpin) {
             lastShownSpin = spinCount
         }
@@ -4129,8 +4144,18 @@ fun WheelOfFortuneMessageItem(
                 }
                 Spacer(modifier = Modifier.height(10.dp))
 
+                val wheelDensity = androidx.compose.ui.platform.LocalDensity.current
+                val wheelTextPaint = remember(wheelDensity) {
+                    android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                        color = android.graphics.Color.WHITE
+                        textAlign = android.graphics.Paint.Align.CENTER
+                        textSize = with(wheelDensity) { 10.sp.toPx() }
+                        typeface = android.graphics.Typeface.DEFAULT_BOLD
+                    }
+                }
+
                 Box(
-                    modifier = Modifier.size(160.dp),
+                    modifier = Modifier.size(200.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Canvas(
@@ -4139,13 +4164,26 @@ fun WheelOfFortuneMessageItem(
                             .graphicsLayer { rotationZ = rotation.value }
                     ) {
                         val sweepAngle = 360f / items.size
-                        items.forEachIndexed { index, _ ->
+                        items.forEachIndexed { index, label ->
                             drawArc(
                                 color = wheelColors[index % wheelColors.size],
                                 startAngle = index * sweepAngle - 90f,
                                 sweepAngle = sweepAngle,
                                 useCenter = true
                             )
+                            val middle = index * sweepAngle - 90f + sweepAngle / 2f
+                            val radius = size.minDimension / 2f
+                            rotate(index * sweepAngle - 90f) {
+                                drawLine(Color.White.copy(alpha = 0.6f), center, Offset(center.x + radius, center.y), strokeWidth = 1.dp.toPx())
+                            }
+                            rotate(middle) {
+                                drawContext.canvas.nativeCanvas.drawText(
+                                    if (label.length > 11) label.take(10).trimEnd { it.isHighSurrogate() } + "…" else label,
+                                    center.x + radius * 0.63f,
+                                    center.y + wheelTextPaint.textSize / 3f,
+                                    wheelTextPaint
+                                )
+                            }
                         }
                     }
 

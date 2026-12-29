@@ -524,19 +524,28 @@ fun WallpaperScreen(
                 onClick = {
                     saving = true
                     scope.launch {
-                        val finalUri = if (customUri.isNotBlank() && (pendingPickedUri != null || photoScale != 1f || photoOffsetX != 0f || photoOffsetY != 0f)) {
-                            saveCroppedWallpaper(
-                                context = context,
-                                source = pendingPickedUri ?: Uri.parse(customUri.substringBefore('?')),
-                                scale = photoScale,
-                                offsetX = photoOffsetX,
-                                offsetY = photoOffsetY
-                            ) ?: customUri
-                        } else customUri
-
+                        val mustSave = customUri.isNotBlank() &&
+                            (pendingPickedUri != null || photoScale != 1f || photoOffsetX != 0f || photoOffsetY != 0f)
+                        val finalUri = if (mustSave) saveCroppedWallpaper(
+                            context = context,
+                            source = pendingPickedUri ?: Uri.parse(customUri.substringBefore('?')),
+                            scale = photoScale,
+                            offsetX = photoOffsetX,
+                            offsetY = photoOffsetY
+                        ) else customUri
+                        if (finalUri == null) {
+                            saving = false
+                            Toast.makeText(context, "Photo illisible : choisissez-en une autre.", Toast.LENGTH_LONG).show()
+                            return@launch
+                        }
+                        val finalTheme = when {
+                            finalUri.isNotBlank() -> "custom_image"
+                            selectedTheme == "custom_image" -> "twilight"
+                            else -> selectedTheme
+                        }
                         repository.updateUiSettings {
                             it.copy(
-                                chatTheme = selectedTheme,
+                                chatTheme = finalTheme,
                                 chatWallpaperPattern = selectedPattern,
                                 bubbleStyle = selectedBubbleStyle,
                                 customWallpaperUri = finalUri,

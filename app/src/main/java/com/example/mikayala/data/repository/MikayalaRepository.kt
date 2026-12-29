@@ -132,6 +132,9 @@ class MikayalaRepository(private val context: Context) {
     private val _userSettings = MutableStateFlow(UserSettingsEntity())
     val userSettings: StateFlow<UserSettingsEntity> = _userSettings.asStateFlow()
 
+    private val _sessionLost = MutableStateFlow(false)
+    val sessionLost: StateFlow<Boolean> = _sessionLost.asStateFlow()
+
     private val _callLogs = MutableStateFlow<List<CallLogEntity>>(emptyList())
     val allCallLogs: StateFlow<List<CallLogEntity>> = _callLogs.asStateFlow()
     private val _currentCallStatus = MutableStateFlow("")
@@ -282,6 +285,8 @@ class MikayalaRepository(private val context: Context) {
             _userSettings.value = _userSettings.value.copy(
                 userId = storedUserId,
                 displayName = storedDisplayName.ifEmpty { "Moi" },
+                partnerNickname = if (storedCoupleStatus == "paired") storedPartnerName else "",
+                customStatus = prefs.getString("my_status", "").orEmpty(),
                 avatarUrl = cachedMyAvatar,
                 partnerAvatarUrl = cachedPartnerAvatar,
                 pinCode = storedPinCode,
@@ -394,14 +399,14 @@ class MikayalaRepository(private val context: Context) {
 
         com.example.mikayala.util.P2PSocketManager.onP2PStatusUpdated = { msgId, status ->
             _messages.update { cur -> cur.map {
-                if (it.id == msgId) it.copy(status = status) else it
+                if (it.id == msgId && (STATUS_RANK[status] ?: 0) >= (STATUS_RANK[it.status] ?: 0)) it.copy(status = status) else it
             } }
             saveLocalMessagesCache()
         }
 
         com.example.mikayala.util.P2PSocketManager.onP2PAllReadReceived = {
             _messages.update { cur -> cur.map { msg ->
-                if (isMessageFromMe(msg) && msg.status != "read") msg.copy(status = "read") else msg
+                if (isMessageFromMe(msg) && (msg.status == "sent" || msg.status == "delivered")) msg.copy(status = "read") else msg
             } }
             saveLocalMessagesCache()
         }
@@ -411,11 +416,22 @@ class MikayalaRepository(private val context: Context) {
             val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
             if (cm != null && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N) {
                 cm.registerDefaultNetworkCallback(object : android.net.ConnectivityManager.NetworkCallback() {
+                    @Volatile private var wasValidated = false
                     override fun onAvailable(network: android.net.Network) {
                         Log.d("MikayalaRepository", "[NETWORK] Internet revenu -> synchronisation complète")
                         retryNotBefore.clear()
                         requestFullSync()
                     }
+                    override fun onCapabilitiesChanged(network: android.net.Network, caps: android.net.NetworkCapabilities) {
+                        val ok = caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                        if (ok && !wasValidated) {
+                            retryNotBefore.clear()
+                            retryAttempts.clear()
+                            requestFullSync()
+                        }
+                        wasValidated = ok
+                    }
+                    override fun onLost(network: android.net.Network) { wasValidated = false }
                 })
             }
         } catch (e: Exception) {
@@ -765,6 +781,35 @@ class MikayalaRepository(private val context: Context) {
         return Pair(true, null)
     }
 
+    /** Reconnecte CE téléphone à SON compte sans effacer le couple ni les messages en attente. */
+    suspend fun reconnectWithRecoveryCode(code: String): Pair<Boolean, String?> {
+        var n = code.uppercase().filter { it in 'A'..'Z' || it in '0'..'9' }
+        if (!n.startsWith("MIKA")) n = "MIKA$n"
+        if (n.length != 16) return Pair(false, "Code incomplet : MIKA-XXXX-XXXX-XXXX.")
+        val previousUid = prefs.getString("user_id", "").orEmpty()
+        val (email, pass) = supabaseService.recoveryCredentials(n)
+        val result = supabaseService.signInWithEmail(email, pass)
+        if (!result.first) {
+            return Pair(false, if (result.second?.contains("incorrect") == true) "Code inconnu." else result.second)
+        }
+        val uid = supabaseService.getCurrentSessionUid().orEmpty()
+        if (uid.isBlank() || (previousUid.isNotBlank() && uid != previousUid)) {
+            supabaseService.signOut("")
+            prefs.edit().putString("user_id", previousUid).apply()
+            return Pair(false, "Ce code est celui d'un autre téléphone. Entrez le code créé sur celui-ci.")
+        }
+        prefs.edit().putString("user_id", uid).putString("user_email", email)
+            .putBoolean("recovery_code_created", true).apply()
+        _userSettings.value = _userSettings.value.copy(userId = uid)
+        _sessionLost.value = false
+        syncPendingPushToken()
+        retryNotBefore.clear()
+        retryAttempts.clear()
+        connectRealtime()
+        requestFullSync()
+        return Pair(true, null)
+    }
+
     suspend fun signUp(email: String, pass: String, displayName: String): Pair<Boolean, String?> {
         val result = supabaseService.signUpWithEmail(email, pass, displayName)
         if (result.first) {
@@ -941,6 +986,7 @@ class MikayalaRepository(private val context: Context) {
             remove("couple_id")
             remove("couple_status")
             remove("partner_name")
+            remove("partner_custom_nickname")
             remove("user1_id")
             remove("user2_id")
             remove("partner_1_id")
@@ -1016,7 +1062,10 @@ class MikayalaRepository(private val context: Context) {
             if (cm != null) {
                 val activeNetwork = cm.activeNetwork ?: return false
                 val capabilities = cm.getNetworkCapabilities(activeNetwork) ?: return false
-                capabilities.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                capabilities.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.M ||
+                        capabilities.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED) ||
+                        !isP2PConnected()) // hors P2P on essaie toujours : certains réseaux ne sont jamais « validés »
             } else {
                 false
             }
@@ -1222,6 +1271,12 @@ class MikayalaRepository(private val context: Context) {
                 repositoryScope.launch {
                     uploadPreparedMedia(message.copy(status = "pending"))
                 }
+                return
+            }
+            if (message.storagePath.isNullOrBlank() && message.mediaUrl.isNullOrBlank()) {
+                // Message texte : on le remet en attente et on relance l'envoi
+                _messages.update { cur -> cur.map { if (it.id == message.id) it.copy(status = "pending") else it } }
+                requestFullSync()
                 return
             }
         }
@@ -1430,7 +1485,8 @@ class MikayalaRepository(private val context: Context) {
             val deletedForList = (if (deletedForArray != null) {
                 (0 until deletedForArray.length()).map { deletedForArray.getString(it) }
             } else emptyList<String>()).let { list ->
-                if (synchronized(hiddenIds) { id in hiddenIds } && myUserId.isNotEmpty()) (list + myUserId).distinct() else list
+                val clearedAt = prefs.getLong("chat_cleared_at_ms", 0L)
+                if ((synchronized(hiddenIds) { id in hiddenIds } || createdAt <= clearedAt) && myUserId.isNotEmpty()) (list + myUserId).distinct() else list
             }
             val reactions = when {
                 obj.has("reactions") && !obj.isNull("reactions") -> {
@@ -1543,7 +1599,7 @@ class MikayalaRepository(private val context: Context) {
 
         // Statut honnête : pending jusqu'à confirmation serveur ou accusé P2P
         val canDirectP2P = hasP2P && type in setOf("text", "sticker") && mediaUrl.isNullOrBlank()
-        val initialStatus = if (!hasNetwork && !canDirectP2P) "pending" else "sent"
+        val initialStatus = if (!hasNetwork && canDirectP2P) "sent" else "pending"
 
         val pendingMsg = MessageEntity(
             id = messageUuid,
@@ -1590,6 +1646,7 @@ class MikayalaRepository(private val context: Context) {
                     // Avant : le message restait affiché « envoyé » (statut initial "sent") alors qu'il
                     // n'était pas sur le serveur, et la synchronisation ne le renvoyait jamais → perdu.
                     Log.e("MikayalaRepository", "[MIKAYALA_MESSAGE] INSERT FAILED for ID $messageUuid -> pending, renvoi automatique")
+                    if (canDirectP2P) markP2PUnsynced(messageUuid)
                     _messages.update { cur -> cur.map {
                         if (it.id == messageUuid && it.status == "sent") it.copy(status = "pending") else it
                     } }
@@ -1612,6 +1669,7 @@ class MikayalaRepository(private val context: Context) {
 
         repositoryScope.launch {
             var dedicatedFile: File? = null
+            var inFlightId: String? = null
             try {
                 val file = File(filePath)
                 if (!file.exists() || file.length() == 0L) {
@@ -1644,6 +1702,7 @@ class MikayalaRepository(private val context: Context) {
                     status = "pending"
                 )
                 beginOutgoing(pendingMsg)
+                inFlightId = messageId
                 saveLocalMessagesCache()
 
                 // 3. Envoi via Supabase si réseau disponible
@@ -1700,6 +1759,7 @@ class MikayalaRepository(private val context: Context) {
             } catch (e: Exception) {
                 Log.e("MikayalaRepository", "[MIKAYALA_AUDIO] Exception in sendVoiceNote: ${e.message}", e)
             } finally {
+                inFlightId?.let { endOutgoing(it) }
                 // Nettoyage sécurisé : ne supprimer que le fichier cache temporaire initial, jamais la copie dédiée locale
                 try {
                     val temp = File(filePath)
@@ -1749,38 +1809,9 @@ class MikayalaRepository(private val context: Context) {
                     status = "pending"
                 )
                 beginOutgoing(pendingMsg)
-                Log.d("MikayalaRepository", "[MIKAYALA_MEDIA] messageId=$messageId type=image storagePath=$storagePath UPLOAD START")
-
-                val uploadedPath = supabaseService.uploadMessageMedia(coupleId, storagePath, webpBytes, "image/webp")
-                val uploadSuccess = uploadedPath != null
-                if (!uploadSuccess) {
-                    Log.e("MikayalaRepository", "[MIKAYALA_MEDIA] messageId=$messageId type=image storagePath=$storagePath uploadResult=false - marking as failed")
-                    _messages.update { cur -> cur.map {
-                        if (it.id == messageId) it.copy(status = "failed") else it
-                    } }
-                    return@launch
-                }
-
-                val signedUrl = supabaseService.getSignedMessageMediaUrl(storagePath)
-                if (signedUrl != null) {
-                    mediaUrlCache[storagePath] = signedUrl
-                }
-                val updatedPending = pendingMsg.copy(mediaUrl = signedUrl, storagePath = storagePath)
-
-                val insertSuccess = supabaseService.postMessageEntity(updatedPending, storagePath = storagePath)
-                Log.d("MikayalaRepository", "[MIKAYALA_MEDIA] messageId=$messageId type=image storagePath=$storagePath uploadResult=true signedUrl=${signedUrl != null} insertResult=$insertSuccess")
-
-                if (insertSuccess) {
-                    _messages.update { cur -> cur.map {
-                        if (it.id == messageId) it.copy(status = "sent", mediaUrl = signedUrl ?: localCopy, storagePath = storagePath) else it
-                    } }
-                    if (signedUrl != null) deleteOutgoingCopy(localCopy)
-                    notifyPartnerAfterInsert("image", contentText, messageId)
-                } else {
-                    _messages.update { cur -> cur.map {
-                        if (it.id == messageId) it.copy(status = "failed", mediaUrl = localCopy ?: signedUrl, storagePath = storagePath) else it
-                    } }
-                }
+                saveLocalMessagesCache()
+                uploadPreparedMedia(pendingMsg)
+                saveLocalMessagesCache()
             } catch (e: Exception) {
                 Log.e("MikayalaRepository", "[MIKAYALA_MEDIA] Failed to send edited image media: ${e.message}", e)
             }
@@ -1826,52 +1857,14 @@ class MikayalaRepository(private val context: Context) {
                 status = "pending"
             )
             beginOutgoing(pendingMsg)
-            try {
-                // Pas de miniature envoyée sur le serveur pour une vidéo à vue unique
-                if (!isViewOnce) {
-                    uploadVideoThumbnailIfPossible(coupleId, messageId, videoFile.absolutePath)
-                }
-
-                val bytes = videoFile.readBytes()
-                Log.d("MikayalaRepository", "[MIKAYALA_MEDIA] messageId=$messageId type=video storagePath=$storagePath UPLOAD START")
-
-                val uploadedPath = supabaseService.uploadMessageMedia(coupleId, storagePath, bytes, "video/mp4")
-                if (uploadedPath == null) {
-                    Log.e("MikayalaRepository", "[MIKAYALA_MEDIA] messageId=$messageId type=video storagePath=$storagePath uploadResult=false - marking as failed")
-                    _messages.update { cur -> cur.map {
-                        if (it.id == messageId) it.copy(status = "failed") else it
-                    } }
-                    return@launch
-                }
-
-                val signedUrl = supabaseService.getSignedMessageMediaUrl(storagePath)
-                if (signedUrl != null) {
-                    mediaUrlCache[storagePath] = signedUrl
-                }
-                val updatedPending = pendingMsg.copy(mediaUrl = signedUrl, storagePath = storagePath)
-
-                val insertSuccess = supabaseService.postMessageEntity(updatedPending, storagePath = storagePath)
-                Log.d("MikayalaRepository", "[MIKAYALA_MEDIA] messageId=$messageId type=video storagePath=$storagePath uploadResult=true signedUrl=${signedUrl != null} insertResult=$insertSuccess")
-
-                if (insertSuccess) {
-                    _messages.update { cur -> cur.map {
-                        if (it.id == messageId) it.copy(status = "sent", mediaUrl = signedUrl ?: videoFile.absolutePath, storagePath = storagePath) else it
-                    } }
-                    notifyPartnerAfterInsert("video", contentText, messageId)
-                    if (signedUrl != null) try { videoFile.delete() } catch (_: Exception) {}
-                } else {
-                    _messages.update { cur -> cur.map {
-                        if (it.id == messageId) it.copy(status = "failed", mediaUrl = videoFile.absolutePath, storagePath = storagePath) else it
-                    } }
-                }
-            } catch (e: Exception) {
-                Log.e("MikayalaRepository", "[MIKAYALA_MEDIA] Failed to send edited video media: ${e.message}", e)
-                _messages.update { cur -> cur.map {
-                    if (it.id == messageId) it.copy(status = "failed") else it
-                } }
-            } finally {
-                endOutgoing(messageId)
+            saveLocalMessagesCache()
+            uploadPreparedMedia(pendingMsg)
+            // La copie locale n'est supprimée qu'une fois la vidéo vraiment envoyée
+            val sentMsg = _messages.value.firstOrNull { it.id == messageId }
+            if (sentMsg?.status in setOf("sent", "delivered", "read") && sentMsg?.mediaUrl?.startsWith("http") == true) {
+                try { videoFile.delete() } catch (_: Exception) {}
             }
+            saveLocalMessagesCache()
         }
     }
 
@@ -2874,6 +2867,12 @@ class MikayalaRepository(private val context: Context) {
     fun updateConnectionMode(mode: com.example.mikayala.data.model.ConnectionMode) {
         prefs.edit().putString("connection_mode", mode.name).apply()
         _userSettings.value = _userSettings.value.copy(connectionMode = mode)
+        if (mode == com.example.mikayala.data.model.ConnectionMode.ONLINE) {
+            com.example.mikayala.util.P2PSocketManager.stopAllConnections()
+            retryNotBefore.clear()
+            retryAttempts.clear()
+            requestFullSync()
+        }
     }
 
     fun setPairingSetupCompleted(completed: Boolean) {
@@ -2929,45 +2928,108 @@ class MikayalaRepository(private val context: Context) {
         }
     }
 
-    fun updatePartnerProfile(nickname: String, status: String, avatarUrl: String = "") {
-        _userSettings.value = _userSettings.value.copy(
-            partnerNickname = nickname,
-            partnerStatus = status,
-            partnerAvatarUrl = avatarUrl
-        )
-        _coupleSpace.value = _coupleSpace.value.copy(
-            partner2Name = nickname,
-            partner2Status = status,
-            partner2Avatar = avatarUrl
-        )
-        prefs.edit().putString("partner_name", nickname).putString("partner_custom_nickname", nickname).apply()
+    fun updateMyName(name: String) {
+        val s = _userSettings.value
+        updateProfile(name.trim().take(50), s.customStatus, s.avatarUrl, s.moodEmoji)
+    }
 
-        val myUserId = getCurrentUserId()
-        val pairingCode = _coupleSpace.value.pairingCode
-        if (myUserId.isNotEmpty() && pairingCode.isNotEmpty()) {
-            repositoryScope.launch {
-                val spaceJson = supabaseService.getCoupleSpace(pairingCode)
-                if (spaceJson != null) {
-                    val p1Id = spaceJson.optString("user1_id", "")
-                    val p2Id = spaceJson.optString("user2_id", "")
-                    val partnerUserId = if (myUserId == p1Id) p2Id else p1Id
-                    val coupleId = spaceJson.optString("id", "")
+    private fun nicknameKey(partnerId: String) = "partner_custom_nickname_$partnerId"
+    private fun nicknameDirtyKey(partnerId: String) = "partner_nickname_dirty_$partnerId"
+    private fun partnerPseudoKey(partnerId: String) = "partner_pseudo_$partnerId"
 
-                    if (partnerUserId.isNotEmpty()) {
-                        prefs.edit().putString("partner_custom_nickname_$partnerUserId", nickname).apply()
-                    }
+    private fun cleanNickname(raw: String): String {
+        val t = raw.trim().take(50)
+        return (if (t.isNotEmpty() && t.last().isHighSurrogate()) t.dropLast(1) else t).trim()
+    }
 
-                    if (partnerUserId.isNotEmpty() && coupleId.isNotEmpty()) {
-                        try {
-                            supabaseService.upsertPartnerNickname(coupleId, myUserId, partnerUserId, nickname)
-                        } catch (e: Exception) {
-                            Log.w("MikayalaRepository", "upsertPartnerNickname background sync skipped: ${e.message}")
-                        }
-                        syncProfiles()
-                    }
-                }
+    /** Surnom privé choisi sur ce compte ; vide si aucun. */
+    fun getPrivatePartnerNickname(): String {
+        val partnerId = resolveCoupleMembers().second
+        return if (partnerId.isBlank()) "" else prefs.getString(nicknameKey(partnerId), "").orEmpty()
+    }
+
+    /** Pseudo choisi par le partenaire lui-même. */
+    fun getPartnerPseudo(): String {
+        val partnerId = resolveCoupleMembers().second
+        return if (partnerId.isBlank()) "" else prefs.getString(partnerPseudoKey(partnerId), "").orEmpty()
+    }
+
+    /** Enregistré tout de suite sur le téléphone, puis envoyé (et réessayé) à la synchronisation. */
+    fun setPartnerNickname(raw: String): Boolean {
+        val partnerId = resolveCoupleMembers().second
+        if (partnerId.isBlank()) return false
+        val pseudo = getPartnerPseudo()
+        val nickname = cleanNickname(raw).takeIf { it != pseudo }.orEmpty()
+        prefs.edit()
+            .putString(nicknameKey(partnerId), nickname)
+            .putBoolean(nicknameDirtyKey(partnerId), true)
+            .apply()
+        showPartnerName(nickname, pseudo)
+        repositoryScope.launch {
+            try { syncProfiles() } catch (e: Exception) { Log.w("MikayalaRepository", "surnom : ${e.message}") }
+        }
+        return true
+    }
+
+    /** Affiche le surnom, sinon le pseudo, partout dans l'appli. */
+    private fun showPartnerName(nickname: String, pseudo: String) {
+        val name = nickname.ifBlank { pseudo }.ifBlank { "Mon Partenaire" }
+        val changed = prefs.getString("partner_name", "") != name
+        prefs.edit().apply {
+            putString("partner_name", name)
+            if (nickname.isBlank()) remove("partner_custom_nickname") else putString("partner_custom_nickname", nickname)
+            apply()
+        }
+        _userSettings.update { it.copy(partnerNickname = name) }
+        _coupleSpace.update { it.copy(partner2Name = name) }
+        if (changed) com.example.mikayala.util.LoveTimeNotifier.refresh(context)
+    }
+
+    /** Nouveau jumelage : le pseudo du partenaire n'est PAS un surnom. */
+    private fun startWithPartnerPseudo(partnerId: String, pseudo: String) {
+        prefs.edit().apply {
+            remove("partner_custom_nickname")
+            if (partnerId.isNotBlank() && !prefs.contains(nicknameDirtyKey(partnerId))) {
+                remove(nicknameKey(partnerId))
+                putBoolean(nicknameDirtyKey(partnerId), false)
+            }
+            apply()
+        }
+        _userSettings.update { it.copy(partnerNickname = pseudo) }
+    }
+
+    /** Envoie le surnom modifié, ou récupère celui du serveur. Retourne le surnom à afficher. */
+    private suspend fun syncPartnerNickname(coupleId: String, myUserId: String, partnerId: String, pseudo: String): String {
+        val key = nicknameKey(partnerId)
+        val dirtyKey = nicknameDirtyKey(partnerId)
+        if (!prefs.contains(dirtyKey)) {
+            // Première fois avec cette version : reprend l'ancien surnom, sauf si c'est une simple copie du pseudo
+            val old = cleanNickname(
+                prefs.getString("partner_custom_nickname", "").orEmpty().ifBlank { prefs.getString(key, "").orEmpty() }
+            )
+            val isCopy = old == pseudo || old == "Partenaire" || old == "Mon Partenaire"
+            prefs.edit()
+                .putString(key, if (isCopy) "" else old)
+                .putBoolean(dirtyKey, old.isNotBlank())
+                .apply()
+        }
+        if (!prefs.getBoolean(dirtyKey, false)) {
+            val remote = supabaseService.fetchPartnerNickname(myUserId, partnerId)
+            // Ne pas écraser une modification faite pendant la requête
+            if (remote != null && !prefs.getBoolean(dirtyKey, false)) {
+                val isCopy = remote.isNotBlank() && remote == pseudo
+                prefs.edit()
+                    .putString(key, if (isCopy) "" else remote)
+                    .putBoolean(dirtyKey, isCopy)
+                    .apply()
             }
         }
+        if (prefs.getBoolean(dirtyKey, false)) {
+            val local = prefs.getString(key, "").orEmpty()
+            val saved = supabaseService.savePartnerNickname(coupleId, myUserId, partnerId, local)
+            if (saved && prefs.getString(key, "").orEmpty() == local) prefs.edit().putBoolean(dirtyKey, false).apply()
+        }
+        return prefs.getString(key, "").orEmpty()
     }
 
     fun updateWallpaper(theme: String, customUri: String = "") {
@@ -3208,7 +3270,11 @@ class MikayalaRepository(private val context: Context) {
     }
 
     fun clearChatHistory() {
-        _messages.value = emptyList()
+        val notSent = setOf("pending", "sending", "queued_offline", "failed")
+        val lastMs = _messages.value.filter { it.status !in notSent }.maxOfOrNull { it.createdAt } ?: return
+        prefs.edit().putLong("chat_cleared_at_ms", lastMs).apply()
+        _messages.update { cur -> cur.filter { it.status in notSent } }
+        saveLocalMessagesCache()
     }
 
     // --- Love Time & Customization Actions ---
@@ -3223,7 +3289,7 @@ class MikayalaRepository(private val context: Context) {
         )
         pushCoupleItem(
             "love_time", "love_time",
-            org.json.JSONObject().put("anniversaryDate", anniversaryDate).put("loveQuote", loveQuote).toString()
+            org.json.JSONObject().put("anniversaryDate", safeAnniversary).put("loveQuote", loveQuote).toString()
         )
     }
 
@@ -3434,10 +3500,10 @@ class MikayalaRepository(private val context: Context) {
                     }
                     "love_time" -> if (!deleted) {
                         val o = org.json.JSONObject(payload)
-                        _coupleSpace.value = _coupleSpace.value.copy(
-                            anniversaryDate = o.optLong("anniversaryDate", _coupleSpace.value.anniversaryDate),
-                            loveQuote = o.optString("loveQuote", _coupleSpace.value.loveQuote)
-                        )
+                        val date = o.optLong("anniversaryDate", 0L).takeIf { it > 0L } ?: _coupleSpace.value.anniversaryDate
+                        val quote = o.optString("loveQuote", "").ifBlank { _coupleSpace.value.loveQuote }
+                        _coupleSpace.update { it.copy(anniversaryDate = date, loveQuote = quote) }
+                        cacheLoveTime(date, quote)
                     }
                 }
             } catch (e: Exception) {
@@ -3798,7 +3864,7 @@ class MikayalaRepository(private val context: Context) {
                 u1Id = u1Id,
                 u2Id = u2Id
             )
-            updatePartnerProfile(p1, "En ligne ❤️", "💖")
+            startWithPartnerPseudo(if (u1Id == actualUid) u2Id else u1Id, p1)
             syncProfiles()
             true
         } else {
@@ -3836,7 +3902,7 @@ class MikayalaRepository(private val context: Context) {
                     u1Id = u1Id,
                     u2Id = u2Id
                 )
-                updatePartnerProfile(finalP2Name, "En ligne ❤️", "💖")
+                startWithPartnerPseudo(if (u1Id == getCurrentUserId()) u2Id else u1Id, finalP2Name)
                 syncProfiles()
                 return finalP2Name
             }
@@ -3908,7 +3974,7 @@ class MikayalaRepository(private val context: Context) {
         val myProfileJson = supabaseService.getProfile(myUserId)
         if (myProfileJson != null) {
             val dispName = myProfileJson.optString("display_name", "")
-            val bio = myProfileJson.optString("bio", "")
+            val bio = myProfileJson.optString("bio", "").takeIf { it != "null" }.orEmpty()
             val avatarPath = myProfileJson.optString("avatar_path", "").takeIf { it != "null" }.orEmpty()
             myProfileVersion = myProfileJson.optInt("avatar_version", 0)
             // Ma clé publique de chiffrement : publiée une fois (ou si elle a changé)
@@ -3923,11 +3989,12 @@ class MikayalaRepository(private val context: Context) {
             _userSettings.value = _userSettings.value.copy(
                 userId = myUserId,
                 displayName = dispName.ifEmpty { "Moi" },
+                customStatus = bio,
                 bio = bio,
                 avatarUrl = finalAvatarUrl
             )
-            _coupleSpace.update { it.copy(partner1Avatar = finalAvatarUrl) }
-            prefs.edit().putString("display_name", dispName).apply()
+            _coupleSpace.update { it.copy(partner1Name = dispName.ifEmpty { "Moi" }, partner1Avatar = finalAvatarUrl) }
+            prefs.edit().putString("display_name", dispName).putString("my_status", bio).apply()
         }
 
         // 2. Sync partner's profile
@@ -3947,7 +4014,7 @@ class MikayalaRepository(private val context: Context) {
                     val partnerProfileJson = supabaseService.getProfile(partnerUserId)
                     if (partnerProfileJson != null) {
                         val partnerDispName = partnerProfileJson.optString("display_name", "")
-                        val partnerBioText = partnerProfileJson.optString("bio", "")
+                        val partnerBioText = partnerProfileJson.optString("bio", "").takeIf { it != "null" }.orEmpty()
                         val partnerAvatarPath = partnerProfileJson.optString("avatar_path", "").takeIf { it != "null" }.orEmpty()
                         // Clé publique du partenaire : active le chiffrement de bout en bout
                         com.example.mikayala.util.E2ECrypto.setPartnerKey(
@@ -3960,14 +4027,6 @@ class MikayalaRepository(private val context: Context) {
                             _userSettings.value.partnerAvatarUrl
                         )
 
-                        // Load private nickname if any
-                        val localNickname = prefs.getString("partner_custom_nickname_$partnerUserId", "")?.ifEmpty {
-                            prefs.getString("partner_custom_nickname", "")
-                        } ?: ""
-                        val remoteNickname = try { supabaseService.getPartnerNickname(myUserId, partnerUserId) ?: "" } catch (e: Exception) { "" }
-                        val customNickname = localNickname.ifEmpty { remoteNickname }
-                        val finalDisplayName = customNickname.ifEmpty { partnerDispName }.ifEmpty { "Mon Partenaire" }
-
                         val partnerLastSeen = supabaseService.getPartnerLastSeen(partnerUserId)
                         // Aucune activité connue (ou masquée par le partenaire) : « Hors ligne », jamais « En ligne »
                         val presenceStatus = if (!partnerLastSeen.isNullOrBlank()) {
@@ -3977,8 +4036,11 @@ class MikayalaRepository(private val context: Context) {
                         }
                         Log.d("MikayalaRepository", "[MIKAYALA_PRESENCE] Partner presence status: $presenceStatus")
 
+                        val pseudo = partnerDispName.takeIf { it != "null" }.orEmpty()
+                        prefs.edit().putString(partnerPseudoKey(partnerUserId), pseudo).apply()
+                        val nickname = syncPartnerNickname(coupleId, myUserId, partnerUserId, pseudo)
+
                         _userSettings.value = _userSettings.value.copy(
-                            partnerNickname = finalDisplayName,
                             partnerBio = partnerBioText,
                             partnerAvatarUrl = partnerFinalAvatarUrl,
                             partnerStatus = presenceStatus
@@ -3986,11 +4048,10 @@ class MikayalaRepository(private val context: Context) {
 
                         _coupleSpace.value = _coupleSpace.value.copy(
                             id = coupleId,
-                            partner2Name = finalDisplayName,
                             partner2Avatar = partnerFinalAvatarUrl,
                             partner2Status = presenceStatus
                         )
-                        prefs.edit().putString("partner_name", finalDisplayName).apply()
+                        showPartnerName(nickname, pseudo)
                         if (coupleId.isNotEmpty()) {
                             prefs.edit().putString("couple_id", coupleId).apply()
                         }
@@ -4343,7 +4404,11 @@ class MikayalaRepository(private val context: Context) {
     fun requestFullSync() {
         fullSyncRequested = true
         repositoryScope.launch {
-            try { syncWithSupabase() } catch (e: Exception) { Log.w("MikayalaRepository", "requestFullSync: ${e.message}") }
+            try {
+                syncMutex.withLock { if (fullSyncRequested) syncWithSupabaseLocked() }
+            } catch (e: Exception) {
+                Log.w("MikayalaRepository", "requestFullSync: ${e.message}")
+            }
         }
     }
 
@@ -4361,7 +4426,11 @@ class MikayalaRepository(private val context: Context) {
         val couple = _coupleSpace.value
         if (!couple.isPaired || couple.id.isBlank()) return
         // Session pas encore rechargée : ne jamais interroger Supabase sans identité (résultats vides trompeurs).
-        if (!supabaseService.hasActiveSession()) return
+        if (!supabaseService.hasActiveSession()) {
+            _sessionLost.value = supabaseService.isSessionDefinitelyLost()
+            return
+        }
+        _sessionLost.value = false
         val coupleId = couple.id
         val pairingCode = couple.pairingCode
         if (syncedCoupleId != coupleId) {
@@ -4767,7 +4836,10 @@ class MikayalaRepository(private val context: Context) {
         if (activeCall != null && activeCall.optString("id") == lastOutgoingCallId) return null
         if (activeCall != null) {
             val status = activeCall.optString("status")
-            val callerName = activeCall.optString("caller_name", if (couple.partner2Name.isNotBlank()) couple.partner2Name else "Partenaire")
+            val callerName = com.example.mikayala.services.MyFirebaseMessagingService.partnerLabel(
+                context,
+                activeCall.optString("caller_name", "").takeIf { it != "null" }
+            )
             val callType = activeCall.optString("call_type", "voice")
             val isVideo = callType == "video"
 
@@ -4848,6 +4920,8 @@ class MikayalaRepository(private val context: Context) {
             remove("user_id")
             remove("user_email")
             remove("display_name")
+            remove("my_status")
+            remove("chat_cleared_at_ms")
             apply()
         }
         // Déconnexion : le compte est effacé, les préférences de l'appareil sont conservées

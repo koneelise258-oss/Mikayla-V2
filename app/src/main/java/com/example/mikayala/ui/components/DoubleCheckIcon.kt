@@ -5,8 +5,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccessTime
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -35,6 +37,11 @@ fun MessageStatusIndicator(
         else -> Color(0xFF0284C7)
     }
 
+    val checkTint by androidx.compose.animation.animateColorAsState(
+        if (status == "read") readTint else neutralTint,
+        androidx.compose.animation.core.tween(350), label = "read_tint"
+    )
+
     Box(
         modifier = modifier.size(16.dp),
         contentAlignment = Alignment.Center
@@ -51,12 +58,13 @@ fun MessageStatusIndicator(
             "sent" -> {
                 SingleCheck(color = neutralTint)
             }
-            "delivered" -> {
-                DoubleCheck(color = neutralTint)
-            }
-            "read" -> {
-                DoubleCheck(color = readTint)
-            }
+            "delivered", "read" -> DoubleCheck(color = checkTint)
+            "failed" -> Icon(
+                imageVector = Icons.Rounded.ErrorOutline,
+                contentDescription = "Échec d'envoi",
+                tint = if (onOutgoingBubble || onMediaOverlay) Color(0xFFFFB4AB) else c.danger,
+                modifier = Modifier.size(13.dp)
+            )
             else -> {
                 SingleCheck(color = neutralTint)
             }

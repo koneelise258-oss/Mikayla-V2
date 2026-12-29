@@ -1,3 +1,4 @@
+// ATTENTION : version obsolète. La version corrigée est déjà en ligne (v2). Ne pas redéployer ce fichier.
 // Supabase Edge Function : account-recovery
 // Crée un « code de récupération » pour le compte (anonyme) de l'utilisateur connecté.
 // Le compte reçoit un identifiant + mot de passe dérivés du code : après une réinstallation

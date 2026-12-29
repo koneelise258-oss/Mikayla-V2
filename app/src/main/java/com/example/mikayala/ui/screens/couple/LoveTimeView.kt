@@ -483,7 +483,7 @@ fun LoveTimeView(
                     OutlinedTextField(
                         value = tempPartner2,
                         onValueChange = { tempPartner2 = it },
-                        label = { Text("Nom / Surnom de Mikayla") },
+                        label = { Text("Surnom de votre partenaire") },
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = AccentRose,
                             unfocusedBorderColor = BorderSubtleWhite,
@@ -580,6 +580,9 @@ fun LoveTimeView(
                                     partner2Name = tempPartner2.ifBlank { "Partenaire 2" },
                                     loveQuote = tempQuote.ifBlank { "Pour toujours et à jamais." }
                                 )
+                                val newMyName = tempPartner1.trim()
+                                if (newMyName.isNotEmpty() && newMyName != coupleSpace.partner1Name) repository.updateMyName(newMyName)
+                                if (tempPartner2.trim() != coupleSpace.partner2Name) repository.setPartnerNickname(tempPartner2)
                                 showEditSettingsDialog = false
                                 Toast.makeText(context, "Love Time mis à jour", Toast.LENGTH_SHORT).show()
                             },

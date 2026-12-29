@@ -25,6 +25,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.withResumed
 import com.example.mikayala.data.repository.MikayalaRepository
 import com.example.mikayala.theme.*
 
@@ -35,6 +37,8 @@ fun SecurityLockScreen(
     onDecoyTriggered: () -> Unit
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val bioAvailable = remember { com.example.mikayala.util.BiometricHelper.isBiometricAvailable(context) }
     val settings by repository.userSettings.collectAsState()
     val coupleSpace by repository.activeCoupleSpace.collectAsState()
 
@@ -58,7 +62,7 @@ fun SecurityLockScreen(
                 onUnlockSuccess()
             },
             onError = { errMsg ->
-                if (!errMsg.contains("code PIN", ignoreCase = true) && !errMsg.contains("annulée", ignoreCase = true)) {
+                if (errMsg != "Utilisation du code PIN") {
                     Toast.makeText(context, errMsg, Toast.LENGTH_SHORT).show()
                 }
             }
@@ -67,8 +71,8 @@ fun SecurityLockScreen(
 
     // Auto-trigger biometric prompt on screen launch
     LaunchedEffect(Unit) {
-        if (settings.biometricEnabled && coupleSpace.isPaired && settings.hasLocalPassword && settings.pinCode.isNotEmpty()) {
-            triggerBiometricAuth()
+        if (bioAvailable && settings.biometricEnabled && coupleSpace.isPaired && settings.hasLocalPassword && settings.pinCode.isNotEmpty()) {
+            lifecycleOwner.lifecycle.withResumed { triggerBiometricAuth() }
         }
     }
 
@@ -150,24 +154,28 @@ fun SecurityLockScreen(
         }
 
         // Biometric Fingerprint Button with Concentric Glow
-        Box(
-            modifier = Modifier
-                .size(90.dp)
-                .clip(CircleShape)
-                .background(
-                    com.example.mikayala.theme.MikayalaColors.accentSoft
+        if (bioAvailable && settings.biometricEnabled) {
+            Box(
+                modifier = Modifier
+                    .size(90.dp)
+                    .clip(CircleShape)
+                    .background(
+                        com.example.mikayala.theme.MikayalaColors.accentSoft
+                    )
+                    .clickable {
+                        triggerBiometricAuth()
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Fingerprint,
+                    contentDescription = "Empreinte Digitale",
+                    tint = AccentRose,
+                    modifier = Modifier.size(52.dp)
                 )
-                .clickable {
-                    triggerBiometricAuth()
-                },
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Fingerprint,
-                contentDescription = "Empreinte Digitale",
-                tint = AccentRose,
-                modifier = Modifier.size(52.dp)
-            )
+            }
+        } else {
+            Spacer(modifier = Modifier.size(90.dp))
         }
 
         // 4-Dot PIN Status
@@ -215,19 +223,23 @@ fun SecurityLockScreen(
                     for (item in row) {
                         when (item) {
                             "FINGER" -> {
-                                Box(
-                                    modifier = Modifier
-                                        .size(64.dp)
-                                        .clip(CircleShape)
-                                        .clickable { triggerBiometricAuth() },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Fingerprint,
-                                        contentDescription = "Biométrie",
-                                        tint = AccentViolet,
-                                        modifier = Modifier.size(28.dp)
-                                    )
+                                if (bioAvailable && settings.biometricEnabled) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(64.dp)
+                                            .clip(CircleShape)
+                                            .clickable { triggerBiometricAuth() },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Fingerprint,
+                                            contentDescription = "Biométrie",
+                                            tint = AccentViolet,
+                                            modifier = Modifier.size(28.dp)
+                                        )
+                                    }
+                                } else {
+                                    Spacer(modifier = Modifier.size(64.dp))
                                 }
                             }
                             "BACK" -> {

@@ -2,7 +2,7 @@
 <resources>
 
     <!-- Android 12+ : écran de démarrage système = même fond + icône de l'application -->
-    <style name="Theme.Mikayala" parent="android:Theme.Material.Light.NoActionBar">
+    <style name="Theme.Mikayala" parent="Theme.AppCompat.Light.NoActionBar">
         <item name="android:windowBackground">@color/mikayala_splash_background</item>
         <item name="android:statusBarColor">@color/mikayala_splash_background</item>
         <item name="android:navigationBarColor">@color/mikayala_splash_background</item>

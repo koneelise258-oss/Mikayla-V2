@@ -211,6 +211,11 @@ class SupabaseService(
             false
         }
     }
+
+    /** Vrai seulement si la session est définitivement fermée (pas une simple coupure réseau). */
+    fun isSessionDefinitelyLost(): Boolean = try {
+        supabase.auth.sessionStatus.value is SessionStatus.NotAuthenticated
+    } catch (_: Exception) { false }
     
     fun setCredentials(url: String, key: String) {
         Log.d("SupabaseService", "DEBUG: setCredentials rawUrl: $url")
@@ -528,6 +533,10 @@ class SupabaseService(
             Log.e("SupabaseMessage", "[MESSAGE INSERT FAILED] Supabase not configured or coupleId empty: ${msg.coupleId}")
             return@withContext false
         }
+        if (userAccessTokenOrNull() == null) {
+            Log.w("SupabaseMessage", "Session absente : message gardé en attente")
+            return@withContext false
+        }
 
         val session = supabase.auth.currentSessionOrNull()
         val authUid = session?.user?.id ?: getCurrentSessionUid() ?: msg.senderId
@@ -560,19 +569,30 @@ class SupabaseService(
                 // Toujours « sent » côté serveur : l'état local « pending »/« failed » ne doit jamais
                 // être publié (sinon mark_messages_delivered, qui cherche status = 'sent', ne le voit pas).
                 put("status", "sent")
-
-                val path = storagePath ?: msg.storagePath ?: if (!msg.mediaUrl.isNullOrEmpty() && !msg.mediaUrl.startsWith("http")) msg.mediaUrl else null
-                if (!path.isNullOrEmpty()) {
-                    put("storage_path", path)
+                if (msg.createdAt > 0L) {
+                    val iso = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
+                    iso.timeZone = TimeZone.getTimeZone("UTC")
+                    put("created_at", iso.format(Date(msg.createdAt)))
                 }
-                val finalMediaUrl = if (!msg.mediaUrl.isNullOrEmpty() && msg.mediaUrl.startsWith("http")) {
-                    msg.mediaUrl
-                } else if (!path.isNullOrEmpty()) {
-                    getSignedMessageMediaUrl(path)
-                } else null
 
-                if (!finalMediaUrl.isNullOrEmpty()) {
-                    put("media_url", finalMediaUrl)
+                val inlineData = extended && storagePath.isNullOrBlank() && msg.storagePath.isNullOrBlank() &&
+                    !msg.mediaUrl.isNullOrBlank() && !msg.mediaUrl.startsWith("http")
+                if (inlineData) {
+                    put("media_url", msg.mediaUrl)
+                } else {
+                    val path = storagePath ?: msg.storagePath ?: if (!msg.mediaUrl.isNullOrEmpty() && !msg.mediaUrl.startsWith("http")) msg.mediaUrl else null
+                    if (!path.isNullOrEmpty()) {
+                        put("storage_path", path)
+                    }
+                    val finalMediaUrl = if (!msg.mediaUrl.isNullOrEmpty() && msg.mediaUrl.startsWith("http")) {
+                        msg.mediaUrl
+                    } else if (!path.isNullOrEmpty()) {
+                        getSignedMessageMediaUrl(path)
+                    } else null
+
+                    if (!finalMediaUrl.isNullOrEmpty()) {
+                        put("media_url", finalMediaUrl)
+                    }
                 }
 
                 if (msg.duration > 0) put("audio_duration", msg.duration)
@@ -1346,6 +1366,7 @@ class SupabaseService(
 
     suspend fun fetchActiveCall(coupleId: String, pairingCode: String = ""): JSONObject? = withContext(Dispatchers.IO) {
         if (!isConfigured() || coupleId.isEmpty()) return@withContext null
+        if (getCurrentSessionUid().isNullOrEmpty()) return@withContext null
         try {
             // Seulement les appels REÇUS (pas les miens) et récents : avant, un vieil appel resté
             // « ringing » ou mon propre appel sortant pouvaient s'afficher comme appel entrant.
@@ -1691,6 +1712,7 @@ class SupabaseService(
 
     suspend fun executeRpc(rpcName: String, params: JSONObject): Boolean = withContext(Dispatchers.IO) {
         if (!isConfigured()) return@withContext false
+        if (getCurrentSessionUid().isNullOrEmpty()) return@withContext false
         try {
             val url = URL("$supabaseUrl/rest/v1/rpc/$rpcName")
             val conn = url.openConnection() as HttpURLConnection
@@ -1714,7 +1736,7 @@ class SupabaseService(
                 return@withContext true
             } else {
                 val errorMsg = conn.errorStream?.bufferedReader()?.use { it.readText() } ?: "No error stream"
-                Log.e("SupabaseService", "[RPC FAILED] $rpcName code $code: $errorMsg (params: $params)")
+                Log.e("SupabaseService", "[RPC FAILED] $rpcName code $code: $errorMsg")
                 return@withContext false
             }
         } catch (e: Exception) {
@@ -1852,6 +1874,7 @@ class SupabaseService(
 
     private suspend fun markIds(rpc: String, ids: List<String>): Boolean? = withContext(Dispatchers.IO) {
         if (!isConfigured()) return@withContext false
+        if (getCurrentSessionUid().isNullOrEmpty()) return@withContext false
         val valid = ids.filter { isValidUuid(it) }.distinct()
         if (valid.isEmpty()) return@withContext false
         if (perMessageReceiptsAvailable == false) return@withContext null
@@ -2166,43 +2189,36 @@ class SupabaseService(
         }
     }
 
-    suspend fun upsertPartnerNickname(coupleId: String, ownerId: String, partnerId: String, nickname: String): Boolean = withContext(Dispatchers.IO) {
-        if (!isConfigured() || ownerId.isEmpty() || partnerId.isEmpty()) return@withContext false
-        try {
-            val existing = executeGet("/rest/v1/partner_nicknames?owner_user_id=eq.$ownerId&partner_user_id=eq.$partnerId")
-            val body = JSONObject().apply {
-                put("couple_id", coupleId)
-                put("owner_user_id", ownerId)
-                put("partner_user_id", partnerId)
-                put("nickname", nickname)
-            }
-            if (existing != null && existing != "[]") {
-                val res = executePatch("/rest/v1/partner_nicknames?owner_user_id=eq.$ownerId&partner_user_id=eq.$partnerId", body.toString())
-                res != null
-            } else {
-                val res = executePost("/rest/v1/partner_nicknames", body.toString())
-                res != null
-            }
-        } catch (e: Exception) {
-            Log.e("SupabaseService", "upsertPartnerNickname error: ${e.message}")
-            false
+    /** Surnom vide = suppression. true seulement si le serveur a confirmé. */
+    suspend fun savePartnerNickname(coupleId: String, ownerId: String, partnerId: String, nickname: String): Boolean = withContext(Dispatchers.IO) {
+        if (!isConfigured() || coupleId.isBlank() || ownerId.isBlank() || partnerId.isBlank()) return@withContext false
+        if (userAccessTokenOrNull() == null) return@withContext false
+        if (nickname.isBlank()) {
+            return@withContext executeDelete("/rest/v1/partner_nicknames?owner_user_id=eq.$ownerId&partner_user_id=eq.$partnerId")
         }
+        val body = JSONObject().apply {
+            put("couple_id", coupleId)
+            put("owner_user_id", ownerId)
+            put("partner_user_id", partnerId)
+            put("nickname", nickname)
+        }
+        executePost(
+            "/rest/v1/partner_nicknames?on_conflict=owner_user_id,partner_user_id,couple_id",
+            body.toString(),
+            prefer = "resolution=merge-duplicates,return=representation"
+        ) != null
     }
 
-    suspend fun getPartnerNickname(ownerId: String, partnerId: String): String? = withContext(Dispatchers.IO) {
-        if (!isConfigured() || ownerId.isEmpty() || partnerId.isEmpty()) return@withContext null
+    /** null = serveur injoignable ; "" = aucun surnom. */
+    suspend fun fetchPartnerNickname(ownerId: String, partnerId: String): String? = withContext(Dispatchers.IO) {
+        if (!isConfigured() || ownerId.isBlank() || partnerId.isBlank()) return@withContext null
+        if (userAccessTokenOrNull() == null) return@withContext null
+        val res = executeGet("/rest/v1/partner_nicknames?owner_user_id=eq.$ownerId&partner_user_id=eq.$partnerId&order=updated_at.desc&limit=1")
+            ?: return@withContext null
         try {
-            val res = executeGet("/rest/v1/partner_nicknames?owner_user_id=eq.$ownerId&partner_user_id=eq.$partnerId")
-            if (res != null && res != "[]") {
-                val array = JSONArray(res)
-                if (array.length() > 0) {
-                    return@withContext array.getJSONObject(0).optString("nickname", "")
-                }
-            }
-        } catch (e: Exception) {
-            Log.e("SupabaseService", "getPartnerNickname error: ${e.message}")
-        }
-        return@withContext null
+            val rows = JSONArray(res)
+            if (rows.length() == 0) "" else rows.getJSONObject(0).optString("nickname", "")
+        } catch (_: Exception) { null }
     }
 
     // --- NATIVE ANDROID FCM PUSH TOKEN & DISPATCH ---

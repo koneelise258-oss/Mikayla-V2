@@ -1,0 +1,1025 @@
+﻿Tu travailles sur l'application Android Kotlin/Compose « Mikayla-V2 ». Corrige UNIQUEMENT les points ci-dessous.
+
+RÈGLES
+- Ne casse rien, ne supprime aucune fonctionnalité, ne change pas l'applicationId. Le design ne change que pour la partie B (points 10 à 13).
+- Si une correction est déjà présente, garde-la et passe à la suivante.
+- Fais d'abord la partie A (points 1 à 9 quater) et compile. Fais ensuite la partie B et compile de nouveau.
+- Ne touche qu'à l'application Android, à aucun site web.
+- Ne touche pas à Supabase : le serveur est DÉJÀ corrigé.
+- N'efface jamais messages_cache.json ni les préférences.
+- Adapte les imports si besoin, puis compile et lance les tests unitaires. Donne la liste des fichiers modifiés.
+- Chemin de base : app/src/main/java/com/example/mikayala/
+
+############ PARTIE A : CORRECTIONS ############
+
+=== 1. data/SupabaseService.kt : ne plus envoyer sans identité ===
+Cause : session fermée => getAuthToken() renvoie la clé anon => HTTP 401 en boucle.
+
+a) Ajoute après hasActiveSession() :
+
+/** Vrai seulement si la session est définitivement fermée (pas une simple coupure réseau). */
+fun isSessionDefinitelyLost(): Boolean = try {
+    supabase.auth.sessionStatus.value is SessionStatus.NotAuthenticated
+} catch (_: Exception) { false }
+
+b) Dans postMessageEntity(), juste après le contrôle isConfigured()/coupleId :
+
+if (userAccessTokenOrNull() == null) {
+    Log.w("SupabaseMessage", "Session absente : message gardé en attente")
+    return@withContext false
+}
+
+c) Dans le JSONObject « body » de postMessageEntity(), garde l'heure d'écriture :
+
+if (msg.createdAt > 0L) {
+    val iso = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
+    iso.timeZone = TimeZone.getTimeZone("UTC")
+    put("created_at", iso.format(Date(msg.createdAt)))
+}
+
+d) Juste après le contrôle isConfigured() de chaque fonction :
+- fetchActiveCall() : if (getCurrentSessionUid().isNullOrEmpty()) return@withContext null
+- markIds() et executeRpc() : if (getCurrentSessionUid().isNullOrEmpty()) return@withContext false
+
+e) Dans executeRpc(), retire « (params: $params) » du log d'erreur (données sensibles).
+
+f) Jeux, sondages, roue, contact : leurs choix étaient envoyés dans storage_path (réservé aux fichiers), donc le partenaire ne les voyait pas. Dans le JSONObject de postMessageEntity() :
+
+val inlineData = extended && storagePath.isNullOrBlank() && msg.storagePath.isNullOrBlank() &&
+    !msg.mediaUrl.isNullOrBlank() && !msg.mediaUrl.startsWith("http")
+if (inlineData) {
+    put("media_url", msg.mediaUrl)
+} else {
+    // ... garde ici, sans le modifier, tout le code existant de path / storage_path / finalMediaUrl / media_url
+}
+
+=== 2. data/repository/MikayalaRepository.kt : session perdue et reconnexion ===
+a) Ajoute près des autres StateFlow :
+
+private val _sessionLost = MutableStateFlow(false)
+val sessionLost: StateFlow<Boolean> = _sessionLost.asStateFlow()
+
+b) Dans syncWithSupabaseLocked(), remplace
+if (!supabaseService.hasActiveSession()) return
+par :
+
+if (!supabaseService.hasActiveSession()) {
+    _sessionLost.value = supabaseService.isSessionDefinitelyLost()
+    return
+}
+_sessionLost.value = false
+
+c) Ajoute après restoreWithRecoveryCode() :
+
+/** Reconnecte CE téléphone à SON compte sans effacer le couple ni les messages en attente. */
+suspend fun reconnectWithRecoveryCode(code: String): Pair<Boolean, String?> {
+    var n = code.uppercase().filter { it in 'A'..'Z' || it in '0'..'9' }
+    if (!n.startsWith("MIKA")) n = "MIKA$n"
+    if (n.length != 16) return Pair(false, "Code incomplet : MIKA-XXXX-XXXX-XXXX.")
+    val previousUid = prefs.getString("user_id", "").orEmpty()
+    val (email, pass) = supabaseService.recoveryCredentials(n)
+    val result = supabaseService.signInWithEmail(email, pass)
+    if (!result.first) {
+        return Pair(false, if (result.second?.contains("incorrect") == true) "Code inconnu." else result.second)
+    }
+    val uid = supabaseService.getCurrentSessionUid().orEmpty()
+    if (uid.isBlank() || (previousUid.isNotBlank() && uid != previousUid)) {
+        supabaseService.signOut("")
+        prefs.edit().putString("user_id", previousUid).apply()
+        return Pair(false, "Ce code est celui d'un autre téléphone. Entrez le code créé sur celui-ci.")
+    }
+    prefs.edit().putString("user_id", uid).putString("user_email", email)
+        .putBoolean("recovery_code_created", true).apply()
+    _userSettings.value = _userSettings.value.copy(userId = uid)
+    _sessionLost.value = false
+    syncPendingPushToken()
+    retryNotBefore.clear()
+    retryAttempts.clear()
+    connectRealtime()
+    requestFullSync()
+    return Pair(true, null)
+}
+
+=== 3. Nouveau fichier ui/components/SessionLostBanner.kt ===
+
+package com.example.mikayala.ui.components
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.mikayala.data.repository.MikayalaRepository
+import com.example.mikayala.theme.MikayalaColors
+import kotlinx.coroutines.launch
+
+@Composable
+fun SessionLostBanner(repository: MikayalaRepository) {
+    val lost by repository.sessionLost.collectAsStateWithLifecycle()
+    if (!lost) return
+    val c = MikayalaColors
+    val scope = rememberCoroutineScope()
+    var open by remember { mutableStateOf(false) }
+    var code by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    var loading by remember { mutableStateOf(false) }
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = c.surfaceElevated,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)
+    ) {
+        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "Session fermée : vos messages sont gardés et partiront après reconnexion.",
+                color = c.textPrimary, fontSize = 13.sp, modifier = Modifier.weight(1f)
+            )
+            TextButton(onClick = { open = true }) { Text("Reconnecter", color = c.accent) }
+        }
+    }
+    if (open) AlertDialog(
+        onDismissRequest = { if (!loading) open = false },
+        title = { Text("Code de récupération") },
+        text = {
+            Column {
+                Text("Entrez le code créé sur CE téléphone.")
+                OutlinedTextField(
+                    value = code,
+                    onValueChange = { code = it.uppercase(); error = null },
+                    placeholder = { Text("MIKA-XXXX-XXXX-XXXX") },
+                    singleLine = true
+                )
+                error?.let { Text(it, color = c.danger, fontSize = 12.sp) }
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = !loading, onClick = {
+                loading = true
+                scope.launch {
+                    val (ok, message) = repository.reconnectWithRecoveryCode(code)
+                    loading = false
+                    if (ok) open = false else error = message ?: "Connexion impossible."
+                }
+            }) { Text(if (loading) "Connexion…" else "Reconnecter") }
+        },
+        dismissButton = { TextButton(enabled = !loading, onClick = { open = false }) { Text("Annuler") } }
+    )
+}
+
+Dans ui/screens/ChatScreen.kt, juste AVANT le commentaire « Pastille discrète P2P » :
+com.example.mikayala.ui.components.SessionLostBanner(repository)
+
+=== 4. MikayalaRepository.kt : retour du P2P vers Internet ===
+a) Remplace updateConnectionMode() :
+
+fun updateConnectionMode(mode: com.example.mikayala.data.model.ConnectionMode) {
+    prefs.edit().putString("connection_mode", mode.name).apply()
+    _userSettings.value = _userSettings.value.copy(connectionMode = mode)
+    if (mode == com.example.mikayala.data.model.ConnectionMode.ONLINE) {
+        com.example.mikayala.util.P2PSocketManager.stopAllConnections()
+        retryNotBefore.clear()
+        retryAttempts.clear()
+        requestFullSync()
+    }
+}
+
+b) Dans isNetworkAvailable(), un Wi-Fi direct sans Internet ne compte plus :
+
+capabilities.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+    (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.M ||
+        capabilities.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED) ||
+        !isP2PConnected()) // hors P2P on essaie toujours : certains réseaux ne sont jamais « validés »
+
+c) Dans le NetworkCallback existant, garde onAvailable et ajoute :
+
+@Volatile private var wasValidated = false
+override fun onCapabilitiesChanged(network: android.net.Network, caps: android.net.NetworkCapabilities) {
+    val ok = caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    if (ok && !wasValidated) {
+        retryNotBefore.clear()
+        retryAttempts.clear()
+        requestFullSync()
+    }
+    wasValidated = ok
+}
+override fun onLost(network: android.net.Network) { wasValidated = false }
+
+d) Remplace requestFullSync() : avant, la demande était ignorée si une synchro tournait déjà.
+
+fun requestFullSync() {
+    fullSyncRequested = true
+    repositoryScope.launch {
+        try {
+            syncMutex.withLock { if (fullSyncRequested) syncWithSupabaseLocked() }
+        } catch (e: Exception) {
+            Log.w("MikayalaRepository", "requestFullSync: ${e.message}")
+        }
+    }
+}
+
+e) Dans onP2PAllReadReceived, un message jamais parti ne doit pas devenir « lu » (il était perdu) :
+
+if (isMessageFromMe(msg) && (msg.status == "sent" || msg.status == "delivered")) msg.copy(status = "read") else msg
+
+f) Dans onP2PStatusUpdated, un accusé ne doit jamais reculer (« lu » redevenait « reçu ») :
+
+if (it.id == msgId && (STATUS_RANK[status] ?: 0) >= (STATUS_RANK[it.status] ?: 0)) it.copy(status = status) else it
+
+=== 5. MikayalaRepository.kt : messages perdus ou bloqués ===
+a) sendMessage() : « sent » était affiché avant la confirmation. Si l'appli se fermait, le message était perdu.
+
+val initialStatus = if (!hasNetwork && canDirectP2P) "sent" else "pending"
+
+Dans la branche d'échec (INSERT FAILED), avant _messages.update :
+if (canDirectP2P) markP2PUnsynced(messageUuid)
+
+b) sendVoiceNote() : déclare « var inFlightId: String? = null » à côté de dedicatedFile. Juste après beginOutgoing(pendingMsg), ajoute « inFlightId = messageId ». Au début du finally, ajoute :
+inFlightId?.let { endOutgoing(it) }
+(Avant, un vocal en échec restait bloqué 5 minutes.)
+
+c) sendEditedImageMedia() : après beginOutgoing(pendingMsg), remplace tout le reste du bloc try (envoi, lien signé, insertion) par :
+saveLocalMessagesCache()
+uploadPreparedMedia(pendingMsg)
+saveLocalMessagesCache()
+(Cette fonction gère déjà Internet, P2P, échec et endOutgoing.)
+
+d) retryFailedOrRefreshMedia() : dans le premier if (statut failed ou pending), juste APRÈS le bloc « if (localPath != null && ...) { ... return } », ajoute :
+
+if (message.storagePath.isNullOrBlank() && message.mediaUrl.isNullOrBlank()) {
+    // Message texte : on le remet en attente et on relance l'envoi
+    _messages.update { cur -> cur.map { if (it.id == message.id) it.copy(status = "pending") else it } }
+    requestFullSync()
+    return
+}
+
+e) sendEditedVideoMedia() : une vidéo modifiée partait en échec sans Internet, même en P2P. Après beginOutgoing(pendingMsg), remplace tout le bloc try / catch / finally par :
+saveLocalMessagesCache()
+uploadPreparedMedia(pendingMsg)
+// La copie locale n'est supprimée qu'une fois la vidéo vraiment envoyée
+val sentMsg = _messages.value.firstOrNull { it.id == messageId }
+if (sentMsg?.status in setOf("sent", "delivered", "read") && sentMsg?.mediaUrl?.startsWith("http") == true) {
+    try { videoFile.delete() } catch (_: Exception) {}
+}
+saveLocalMessagesCache()
+
+=== 6. Fond d'écran de la discussion ===
+a) ui/screens/WallpaperScreen.kt, bouton « Appliquer » : remplace le contenu de scope.launch :
+
+scope.launch {
+    val mustSave = customUri.isNotBlank() &&
+        (pendingPickedUri != null || photoScale != 1f || photoOffsetX != 0f || photoOffsetY != 0f)
+    val finalUri = if (mustSave) saveCroppedWallpaper(
+        context = context,
+        source = pendingPickedUri ?: Uri.parse(customUri.substringBefore('?')),
+        scale = photoScale,
+        offsetX = photoOffsetX,
+        offsetY = photoOffsetY
+    ) else customUri
+    if (finalUri == null) {
+        saving = false
+        Toast.makeText(context, "Photo illisible : choisissez-en une autre.", Toast.LENGTH_LONG).show()
+        return@launch
+    }
+    val finalTheme = when {
+        finalUri.isNotBlank() -> "custom_image"
+        selectedTheme == "custom_image" -> "twilight"
+        else -> selectedTheme
+    }
+    repository.updateUiSettings {
+        it.copy(
+            chatTheme = finalTheme,
+            chatWallpaperPattern = selectedPattern,
+            bubbleStyle = selectedBubbleStyle,
+            customWallpaperUri = finalUri,
+            wallpaperBlur = blur,
+            wallpaperDim = dim,
+            wallpaperOpacity = opacity
+        )
+    }
+    saving = false
+    onClose()
+}
+
+b) ui/screens/ChatScreen.kt : remplace la condition
+userSettings.chatTheme == "custom_image" && userSettings.customWallpaperUri.isNotEmpty()
+par :
+userSettings.customWallpaperUri.isNotBlank()
+Sors ensuite le bloc « if (userSettings.chatWallpaperPattern != "none") » du else, pour que le motif s'affiche aussi sur la photo, comme dans l'aperçu.
+
+=== 7. supabase/functions/account-recovery/index.ts ===
+Ne redéploie PAS cette fonction : la copie du dépôt est ancienne et ramènerait le bug. Ajoute seulement en première ligne :
+// ATTENTION : version obsolète. La version corrigée est déjà en ligne (v2). Ne pas redéployer ce fichier.
+
+=== 8. NOM DU PARTENAIRE ===
+Causes trouvées :
+- Au jumelage, le pseudo du partenaire est enregistré comme un surnom choisi : s'il change ensuite son nom, on ne le voit jamais.
+- Modifié sans réseau, le surnom revient à l'ancienne valeur à la synchronisation.
+- Impossible de retirer un surnom ; plus de 50 caractères = refus du serveur, alors que l'écran dit « enregistré ».
+- Le nom modifié dans Love Time n'est jamais gardé.
+- Au démarrage ou hors ligne, on lit « Votre partenaire » au lieu du nom.
+
+a) data/SupabaseService.kt : remplace upsertPartnerNickname() et getPartnerNickname() par :
+
+/** Surnom vide = suppression. true seulement si le serveur a confirmé. */
+suspend fun savePartnerNickname(coupleId: String, ownerId: String, partnerId: String, nickname: String): Boolean = withContext(Dispatchers.IO) {
+    if (!isConfigured() || coupleId.isBlank() || ownerId.isBlank() || partnerId.isBlank()) return@withContext false
+    if (userAccessTokenOrNull() == null) return@withContext false
+    if (nickname.isBlank()) {
+        return@withContext executeDelete("/rest/v1/partner_nicknames?owner_user_id=eq.$ownerId&partner_user_id=eq.$partnerId")
+    }
+    val body = JSONObject().apply {
+        put("couple_id", coupleId)
+        put("owner_user_id", ownerId)
+        put("partner_user_id", partnerId)
+        put("nickname", nickname)
+    }
+    executePost(
+        "/rest/v1/partner_nicknames?on_conflict=owner_user_id,partner_user_id,couple_id",
+        body.toString(),
+        prefer = "resolution=merge-duplicates,return=representation"
+    ) != null
+}
+
+/** null = serveur injoignable ; "" = aucun surnom. */
+suspend fun fetchPartnerNickname(ownerId: String, partnerId: String): String? = withContext(Dispatchers.IO) {
+    if (!isConfigured() || ownerId.isBlank() || partnerId.isBlank()) return@withContext null
+    if (userAccessTokenOrNull() == null) return@withContext null
+    val res = executeGet("/rest/v1/partner_nicknames?owner_user_id=eq.$ownerId&partner_user_id=eq.$partnerId&order=updated_at.desc&limit=1")
+        ?: return@withContext null
+    try {
+        val rows = JSONArray(res)
+        if (rows.length() == 0) "" else rows.getJSONObject(0).optString("nickname", "")
+    } catch (_: Exception) { null }
+}
+
+b) data/repository/MikayalaRepository.kt : remplace updatePartnerProfile() par :
+
+private fun nicknameKey(partnerId: String) = "partner_custom_nickname_$partnerId"
+private fun nicknameDirtyKey(partnerId: String) = "partner_nickname_dirty_$partnerId"
+private fun partnerPseudoKey(partnerId: String) = "partner_pseudo_$partnerId"
+
+private fun cleanNickname(raw: String): String {
+    val t = raw.trim().take(50)
+    return (if (t.isNotEmpty() && t.last().isHighSurrogate()) t.dropLast(1) else t).trim()
+}
+
+/** Surnom privé choisi sur ce compte ; vide si aucun. */
+fun getPrivatePartnerNickname(): String {
+    val partnerId = resolveCoupleMembers().second
+    return if (partnerId.isBlank()) "" else prefs.getString(nicknameKey(partnerId), "").orEmpty()
+}
+
+/** Pseudo choisi par le partenaire lui-même. */
+fun getPartnerPseudo(): String {
+    val partnerId = resolveCoupleMembers().second
+    return if (partnerId.isBlank()) "" else prefs.getString(partnerPseudoKey(partnerId), "").orEmpty()
+}
+
+/** Enregistré tout de suite sur le téléphone, puis envoyé (et réessayé) à la synchronisation. */
+fun setPartnerNickname(raw: String): Boolean {
+    val partnerId = resolveCoupleMembers().second
+    if (partnerId.isBlank()) return false
+    val pseudo = getPartnerPseudo()
+    val nickname = cleanNickname(raw).takeIf { it != pseudo }.orEmpty()
+    prefs.edit()
+        .putString(nicknameKey(partnerId), nickname)
+        .putBoolean(nicknameDirtyKey(partnerId), true)
+        .apply()
+    showPartnerName(nickname, pseudo)
+    repositoryScope.launch {
+        try { syncProfiles() } catch (e: Exception) { Log.w("MikayalaRepository", "surnom : ${e.message}") }
+    }
+    return true
+}
+
+/** Affiche le surnom, sinon le pseudo, partout dans l'appli. */
+private fun showPartnerName(nickname: String, pseudo: String) {
+    val name = nickname.ifBlank { pseudo }.ifBlank { "Mon Partenaire" }
+    val changed = prefs.getString("partner_name", "") != name
+    prefs.edit().apply {
+        putString("partner_name", name)
+        if (nickname.isBlank()) remove("partner_custom_nickname") else putString("partner_custom_nickname", nickname)
+        apply()
+    }
+    _userSettings.update { it.copy(partnerNickname = name) }
+    _coupleSpace.update { it.copy(partner2Name = name) }
+    if (changed) com.example.mikayala.util.LoveTimeNotifier.refresh(context)
+}
+
+/** Nouveau jumelage : le pseudo du partenaire n'est PAS un surnom. */
+private fun startWithPartnerPseudo(partnerId: String, pseudo: String) {
+    prefs.edit().apply {
+        remove("partner_custom_nickname")
+        if (partnerId.isNotBlank() && !prefs.contains(nicknameDirtyKey(partnerId))) {
+            remove(nicknameKey(partnerId))
+            putBoolean(nicknameDirtyKey(partnerId), false)
+        }
+        apply()
+    }
+    _userSettings.update { it.copy(partnerNickname = pseudo) }
+}
+
+/** Envoie le surnom modifié, ou récupère celui du serveur. Retourne le surnom à afficher. */
+private suspend fun syncPartnerNickname(coupleId: String, myUserId: String, partnerId: String, pseudo: String): String {
+    val key = nicknameKey(partnerId)
+    val dirtyKey = nicknameDirtyKey(partnerId)
+    if (!prefs.contains(dirtyKey)) {
+        // Première fois avec cette version : reprend l'ancien surnom, sauf si c'est une simple copie du pseudo
+        val old = cleanNickname(
+            prefs.getString("partner_custom_nickname", "").orEmpty().ifBlank { prefs.getString(key, "").orEmpty() }
+        )
+        val isCopy = old == pseudo || old == "Partenaire" || old == "Mon Partenaire"
+        prefs.edit()
+            .putString(key, if (isCopy) "" else old)
+            .putBoolean(dirtyKey, old.isNotBlank())
+            .apply()
+    }
+    if (!prefs.getBoolean(dirtyKey, false)) {
+        val remote = supabaseService.fetchPartnerNickname(myUserId, partnerId)
+        // Ne pas écraser une modification faite pendant la requête
+        if (remote != null && !prefs.getBoolean(dirtyKey, false)) {
+            val isCopy = remote.isNotBlank() && remote == pseudo
+            prefs.edit()
+                .putString(key, if (isCopy) "" else remote)
+                .putBoolean(dirtyKey, isCopy)
+                .apply()
+        }
+    }
+    if (prefs.getBoolean(dirtyKey, false)) {
+        val local = prefs.getString(key, "").orEmpty()
+        val saved = supabaseService.savePartnerNickname(coupleId, myUserId, partnerId, local)
+        if (saved && prefs.getString(key, "").orEmpty() == local) prefs.edit().putBoolean(dirtyKey, false).apply()
+    }
+    return prefs.getString(key, "").orEmpty()
+}
+
+c) Même fichier, remplace les deux appels faits au jumelage :
+- dans joinCoupleSpaceInSupabase() : updatePartnerProfile(p1, "En ligne ❤️", "💖")
+  devient : startWithPartnerPseudo(if (u1Id == actualUid) u2Id else u1Id, p1)
+- dans checkPartnerConnectedInSupabase() : updatePartnerProfile(finalP2Name, "En ligne ❤️", "💖")
+  devient : startWithPartnerPseudo(if (u1Id == getCurrentUserId()) u2Id else u1Id, finalP2Name)
+
+d) Dans syncProfiles(), partie partenaire :
+- supprime les lignes localNickname, remoteNickname, customNickname et finalDisplayName ;
+- juste APRÈS le calcul de presenceStatus, ajoute :
+
+val pseudo = partnerDispName.takeIf { it != "null" }.orEmpty()
+prefs.edit().putString(partnerPseudoKey(partnerUserId), pseudo).apply()
+val nickname = syncPartnerNickname(coupleId, myUserId, partnerUserId, pseudo)
+
+- dans les deux copy() qui suivent, retire partnerNickname = finalDisplayName et partner2Name = finalDisplayName ;
+- remplace prefs.edit().putString("partner_name", finalDisplayName).apply() par : showPartnerName(nickname, pseudo)
+
+e) Au démarrage (bloc init, _userSettings.value.copy(userId = storedUserId, ...)), ajoute :
+partnerNickname = if (storedCoupleStatus == "paired") storedPartnerName else "",
+customStatus = prefs.getString("my_status", "").orEmpty(),
+
+f) ui/screens/SettingsScreen.kt, fenêtre « Profils et surnoms » :
+- val initialNick = remember { repository.getPrivatePartnerNickname() }
+- var partnerNick by remember { mutableStateOf(initialNick) }
+- champ surnom : onValueChange = { partnerNick = it.take(50) }, singleLine = true
+- sous le champ, un petit texte : "Laisse vide pour afficher son pseudo : ${repository.getPartnerPseudo().ifBlank { "son nom" }}"
+- champ « Mon Nom / Pseudo » : onValueChange = { myName = it.take(50) }, singleLine = true
+- champ statut : onValueChange = { myStatus = it.take(160) }
+- le bouton enregistre les DEUX onglets (avant, l'autre onglet était perdu) :
+
+onClick = {
+    val name = myName.trim()
+    if (name.isEmpty()) {
+        Toast.makeText(context, "Écris ton nom avant d'enregistrer.", Toast.LENGTH_SHORT).show()
+    } else {
+        if (name != settings.displayName || myStatus != settings.customStatus || myMood != settings.moodEmoji) {
+            repository.updateProfile(name, myStatus, settings.avatarUrl, myMood)
+        }
+        val nickOk = partnerNick.trim() == initialNick || repository.setPartnerNickname(partnerNick)
+        Toast.makeText(
+            context,
+            if (nickOk) "Modifications enregistrées" else "Surnom impossible : aucun partenaire relié",
+            Toast.LENGTH_SHORT
+        ).show()
+        showProfileModal = false
+    }
+}
+
+g) ui/screens/couple/LoveTimeView.kt, bouton « Sauvegarder » : juste après updateLoveTimeSettings(...), ajoute :
+
+val newMyName = tempPartner1.trim()
+if (newMyName.isNotEmpty() && newMyName != coupleSpace.partner1Name) repository.updateMyName(newMyName)
+if (tempPartner2.trim() != coupleSpace.partner2Name) repository.setPartnerNickname(tempPartner2)
+
+Dans cet écran, remplace le libellé « Nom / Surnom de Mikayla » par « Surnom de votre partenaire ».
+Ajoute dans MikayalaRepository.kt :
+
+fun updateMyName(name: String) {
+    val s = _userSettings.value
+    updateProfile(name.trim().take(50), s.customStatus, s.avatarUrl, s.moodEmoji)
+}
+
+h) Notifications et appels : affiche TON surnom privé. Dans le companion object de services/MyFirebaseMessagingService.kt :
+
+fun partnerLabel(context: Context, sentName: String?): String =
+    context.getSharedPreferences("mikayala_prefs", Context.MODE_PRIVATE)
+        .getString("partner_custom_nickname", "").orEmpty()
+        .ifBlank { sentName.orEmpty() }
+        .ifBlank { "Mon Amour" }
+
+Remplace dans ce fichier chaque data["callerName"] ?: "Mon Amour", data["senderName"] ?: "Mon Amour" et data["partnerName"] ?: "Mon Amour" par partnerLabel(applicationContext, data["callerName"]) (ou senderName / partnerName). Garde resolveCallerName() et resolveMessageDisplay() autour : le camouflage doit continuer à cacher le nom.
+Dans la détection d'appel entrant de MikayalaRepository.kt (val callerName = activeCall.optString("caller_name", ...)), remplace la valeur par :
+com.example.mikayala.services.MyFirebaseMessagingService.partnerLabel(context, activeCall.optString("caller_name", "").takeIf { it != "null" })
+
+i) Changement de compte : dans clearCoupleCache(), ajoute remove("partner_custom_nickname"). Dans signOut(), à côté de remove("display_name"), ajoute remove("my_status") et remove("chat_cleared_at_ms").
+
+=== 9. AUTRES PETITS BUGS ===
+a) Mon statut disparaissait au redémarrage, puis changer son nom l'effaçait sur le serveur. Dans syncProfiles(), partie « mon profil » :
+val bio = myProfileJson.optString("bio", "").takeIf { it != "null" }.orEmpty()
+Ajoute customStatus = bio dans _userSettings.value.copy(...), partner1Name = dispName.ifEmpty { "Moi" } dans _coupleSpace.update, et .putString("my_status", bio) à côté de "display_name".
+Partie partenaire, évite l'affichage du mot « null » :
+val partnerBioText = partnerProfileJson.optString("bio", "").takeIf { it != "null" }.orEmpty()
+
+b) Date du couple reçue du partenaire : elle était perdue au redémarrage, et une date vide pouvait écraser la bonne. Dans applyCoupleItems, cas "love_time" :
+
+"love_time" -> if (!deleted) {
+    val o = org.json.JSONObject(payload)
+    val date = o.optLong("anniversaryDate", 0L).takeIf { it > 0L } ?: _coupleSpace.value.anniversaryDate
+    val quote = o.optString("loveQuote", "").ifBlank { _coupleSpace.value.loveQuote }
+    _coupleSpace.update { it.copy(anniversaryDate = date, loveQuote = quote) }
+    cacheLoveTime(date, quote)
+}
+
+Dans updateLoveTimeSettings(), envoie safeAnniversary au lieu de anniversaryDate dans le JSONObject.
+
+c) « Effacer toutes les discussions » : les messages revenaient en moins d'une minute. Remplace clearChatHistory() :
+
+fun clearChatHistory() {
+    val notSent = setOf("pending", "sending", "queued_offline", "failed")
+    val lastMs = _messages.value.filter { it.status !in notSent }.maxOfOrNull { it.createdAt } ?: return
+    prefs.edit().putLong("chat_cleared_at_ms", lastMs).apply()
+    _messages.update { cur -> cur.filter { it.status in notSent } }
+    saveLocalMessagesCache()
+}
+
+Puis dans parseMessageJson(), à la fin de deletedForList :
+val clearedAt = prefs.getLong("chat_cleared_at_ms", 0L)
+if ((synchronized(hiddenIds) { id in hiddenIds } || createdAt <= clearedAt) && myUserId.isNotEmpty()) (list + myUserId).distinct() else list
+Cela n'efface rien chez le partenaire ni sur le serveur. Vérifie que l'aperçu du dernier message sur l'accueil ignore aussi les messages dont deletedFor contient mon identifiant.
+
+d) Un texte en échec affichait une coche « envoyé » : corrigé au point 10.
+
+=== 9 bis. EMPREINTE SUR INFINIX HOT 8 LITE ET ANDROID 8.1 OU MOINS ===
+Cause : avant Android 9, androidx.biometric affiche sa propre fenêtre (FingerprintDialogFragment), qui est un AlertDialog AppCompat. Le thème de l'appli est android:Theme.Material..., donc Android lève « You need to use a Theme.AppCompat theme » et l'empreinte ne peut pas marcher. Android 9 et plus utilise la fenêtre du système.
+
+a) gradle/libs.versions.toml :
+[versions] appcompat = "1.7.0"
+[libraries] androidx-appcompat = { module = "androidx.appcompat:appcompat", version.ref = "appcompat" }
+app/build.gradle.kts, à côté de libs.androidx.biometric : implementation(libs.androidx.appcompat)
+
+b) res/values/themes.xml ET res/values-v31/themes.xml : change seulement le parent, garde tous les <item> :
+<style name="Theme.Mikayala" parent="Theme.AppCompat.Light.NoActionBar">
+MainActivity reste une FragmentActivity.
+
+c) util/BiometricHelper.kt, dans authenticate() :
+- remplace les cas du when de canAuthenticate pour essayer quand le téléphone répond « inconnu » :
+BiometricManager.BIOMETRIC_SUCCESS,
+BiometricManager.BIOMETRIC_STATUS_UNKNOWN -> Unit
+(les autres cas restent)
+- dans onAuthenticationError, ajoute avant else :
+BiometricPrompt.ERROR_LOCKOUT -> onError("Trop d'essais : attendez 30 secondes ou utilisez le code PIN")
+BiometricPrompt.ERROR_LOCKOUT_PERMANENT -> onError("Empreinte bloquée : déverrouillez d'abord le téléphone avec son code")
+BiometricPrompt.ERROR_TIMEOUT -> Unit
+Attention : SecurityLockScreen cache les messages contenant « code PIN ». Remplace son test par : if (errMsg != "Utilisation du code PIN") Toast...
+
+d) ui/screens/SecurityLockScreen.kt :
+val bioAvailable = remember { com.example.mikayala.util.BiometricHelper.isBiometricAvailable(context) }
+val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+Lance l'empreinte seulement quand l'écran est vraiment actif (sinon Android ignore la demande) :
+LaunchedEffect(Unit) {
+    if (bioAvailable && settings.biometricEnabled && coupleSpace.isPaired && settings.hasLocalPassword && settings.pinCode.isNotEmpty()) {
+        lifecycleOwner.lifecycle.withResumed { triggerBiometricAuth() }
+    }
+}
+import androidx.lifecycle.withResumed
+Affiche les deux icônes d'empreinte seulement si bioAvailable && settings.biometricEnabled ; sinon garde des espaces vides de même taille pour ne pas déplacer le clavier.
+Fais la même attente withResumed dans ui/components/VaultPinGate.kt pour le coffre.
+Le code PIN doit toujours rester utilisable. Ne remplace jamais le PIN par l'empreinte.
+
+=== 9 ter. EMPREINTE DIRECTE SUR ANDROID 6, 7, 8.0 ET 8.1 ===
+En plus du point 9 bis (à garder en entier). Sur ces versions, on lit le capteur directement avec l'API du téléphone et une fenêtre simple du système : cela ne dépend plus du thème ni de la bibliothèque. Android 9 et plus continue avec androidx.biometric. Garde minSdk = 23 et les permissions USE_FINGERPRINT et USE_BIOMETRIC du manifeste.
+
+a) Nouveau fichier util/LegacyFingerprint.kt :
+
+package com.example.mikayala.util
+
+import android.annotation.SuppressLint
+import android.app.AlertDialog
+import android.content.Context
+import android.hardware.fingerprint.FingerprintManager
+import android.os.Build
+import android.os.CancellationSignal
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+
+/** Lecteur d'empreinte pour Android 6.0 à 8.1 (API 23 à 27). */
+@Suppress("DEPRECATION")
+@SuppressLint("MissingPermission")
+object LegacyFingerprint {
+
+    enum class State { READY, NONE_ENROLLED, UNAVAILABLE }
+
+    private const val ERROR_TIMEOUT = 3
+    private const val ERROR_CANCELED = 5
+    private const val ERROR_LOCKOUT = 7
+    private const val ERROR_LOCKOUT_PERMANENT = 9
+
+    private var current: Session? = null
+
+    fun isNeeded(): Boolean = Build.VERSION.SDK_INT < Build.VERSION_CODES.P
+
+    private fun manager(context: Context): FingerprintManager? = try {
+        context.applicationContext.getSystemService(Context.FINGERPRINT_SERVICE) as? FingerprintManager
+    } catch (e: Throwable) {
+        Log.w("LegacyFingerprint", "Service indisponible : ${e.message}")
+        null
+    }
+
+    fun state(context: Context): State = try {
+        val m = manager(context)
+        when {
+            m == null || !m.isHardwareDetected -> State.UNAVAILABLE
+            !m.hasEnrolledFingerprints() -> State.NONE_ENROLLED
+            else -> State.READY
+        }
+    } catch (e: Throwable) {
+        Log.w("LegacyFingerprint", "Capteur illisible : ${e.message}")
+        State.UNAVAILABLE
+    }
+
+    /** À appeler sur le fil principal, écran actif. */
+    fun authenticate(activity: FragmentActivity, onSuccess: () -> Unit, onError: (String) -> Unit) {
+        when (state(activity)) {
+            State.UNAVAILABLE -> { onError("Biométrie non disponible sur ce téléphone"); return }
+            State.NONE_ENROLLED -> {
+                onError("Aucune empreinte enregistrée : ajoutez-en une dans les paramètres du téléphone")
+                return
+            }
+            State.READY -> Unit
+        }
+        val fingerprintManager = manager(activity)
+        if (fingerprintManager == null || activity.isFinishing) {
+            onError("Impossible de lancer la biométrie")
+            return
+        }
+        current?.close()
+        current = Session(activity, fingerprintManager, onSuccess, onError).also { it.start() }
+    }
+
+    private class Session(
+        private val activity: FragmentActivity,
+        private val manager: FingerprintManager,
+        private val onSuccess: () -> Unit,
+        private val onError: (String) -> Unit
+    ) {
+        private val handler = Handler(Looper.getMainLooper())
+        private var signal: CancellationSignal? = null
+        private var dialog: AlertDialog? = null
+        private var closed = false
+        private var retried = false
+
+        // L'appli passe en arrière-plan : on libère le capteur
+        private val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE) close()
+        }
+
+        fun start() {
+            try {
+                dialog = AlertDialog.Builder(activity)
+                    .setTitle("Espace Sécurisé Mikayla 🔒")
+                    .setMessage("Posez votre doigt sur le capteur d'empreinte.")
+                    .setNegativeButton("Utiliser le code PIN") { _, _ -> finish { onError("Utilisation du code PIN") } }
+                    .setOnCancelListener { close() }
+                    .create()
+                    .also {
+                        it.setCanceledOnTouchOutside(false)
+                        it.show()
+                    }
+                activity.lifecycle.addObserver(observer)
+                listen()
+            } catch (e: Throwable) {
+                Log.e("LegacyFingerprint", "Lancement impossible : ${e.message}", e)
+                finish { onError("Impossible de lancer la biométrie") }
+            }
+        }
+
+        private fun listen() {
+            if (closed) return
+            val cancel = CancellationSignal()
+            signal = cancel
+            manager.authenticate(null, cancel, 0, object : FingerprintManager.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: FingerprintManager.AuthenticationResult?) {
+                    finish { onSuccess() }
+                }
+
+                override fun onAuthenticationFailed() {
+                    if (!closed) dialog?.setMessage("Empreinte non reconnue. Réessayez.")
+                }
+
+                override fun onAuthenticationHelp(helpCode: Int, helpString: CharSequence?) {
+                    if (!closed && !helpString.isNullOrBlank()) dialog?.setMessage(helpString)
+                }
+
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
+                    if (closed) return
+                    when (errorCode) {
+                        // Capteur encore occupé (écran du téléphone tout juste déverrouillé) : un second essai
+                        ERROR_CANCELED -> if (!retried) {
+                            retried = true
+                            handler.postDelayed({
+                                try { listen() } catch (_: Throwable) {
+                                    finish { onError("Impossible de lancer la biométrie") }
+                                }
+                            }, 400L)
+                        } else close()
+                        ERROR_TIMEOUT -> close()
+                        ERROR_LOCKOUT -> finish { onError("Trop d'essais : attendez 30 secondes ou utilisez le code PIN") }
+                        ERROR_LOCKOUT_PERMANENT -> finish { onError("Empreinte bloquée : déverrouillez d'abord le téléphone avec son code") }
+                        else -> finish { onError(errString?.toString().orEmpty().ifBlank { "Erreur d'authentification" }) }
+                    }
+                }
+            }, handler)
+        }
+
+        private fun finish(then: () -> Unit) {
+            if (closed) return
+            close()
+            then()
+        }
+
+        fun close() {
+            if (closed) return
+            closed = true
+            handler.removeCallbacksAndMessages(null)
+            activity.lifecycle.removeObserver(observer)
+            try { signal?.cancel() } catch (_: Throwable) {}
+            try { dialog?.dismiss() } catch (_: Throwable) {}
+            if (current === this) current = null
+        }
+    }
+}
+
+b) util/BiometricHelper.kt :
+- tout au début de isBiometricAvailable() :
+if (LegacyFingerprint.isNeeded()) return LegacyFingerprint.state(context) != LegacyFingerprint.State.UNAVAILABLE
+- dans authenticate(), juste après le contrôle « activity == null » :
+if (LegacyFingerprint.isNeeded()) {
+    LegacyFingerprint.authenticate(activity, onSuccess, onError)
+    return
+}
+Ne change rien d'autre : l'écran de verrouillage et le coffre passent déjà par BiometricHelper, ils en profitent tous les deux.
+
+=== 9 quater. EMPREINTE : TOUTES LES VERSIONS D'ANDROID ===
+Objectif : l'empreinte marche sur toutes les versions que l'appli accepte (minSdk 23), sous-versions comprises :
+- Android 6.0, 6.0.1, 7.0, 7.1, 7.1.x, 8.0, 8.1 (API 23 à 27) : LegacyFingerprint (point 9 ter) ;
+- Android 9, 10, 11, 12, 12L, 13, 14, 15, 16 et suivants (API 28 et plus) : androidx.biometric, fenêtre du système ;
+- Android 9 et 10 où le système annonce à tort « pas de biométrie » : repli sur LegacyFingerprint si le capteur répond.
+Ne mets AUCUNE limite haute de version dans le code (pas de « SDK_INT <= 35 »).
+
+Dans util/BiometricHelper.kt, ajoute :
+
+private fun systemStatus(context: Context): Int = try {
+    BiometricManager.from(context).canAuthenticate(AUTHENTICATORS)
+} catch (e: Throwable) {
+    Log.w("BiometricHelper", "État biométrique illisible : ${e.message}")
+    BiometricManager.BIOMETRIC_STATUS_UNKNOWN
+}
+
+/** true = lecture directe du capteur ; false = fenêtre du système. */
+private fun useDirectSensor(context: Context): Boolean {
+    if (LegacyFingerprint.isNeeded()) return true
+    if (android.os.Build.VERSION.SDK_INT > android.os.Build.VERSION_CODES.Q) return false
+    val status = systemStatus(context)
+    val systemWorks = status == BiometricManager.BIOMETRIC_SUCCESS ||
+        status == BiometricManager.BIOMETRIC_STATUS_UNKNOWN ||
+        status == BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED
+    return !systemWorks && LegacyFingerprint.state(context) == LegacyFingerprint.State.READY
+}
+
+Remplace isBiometricAvailable() en entier (avant, le statut « inconnu », fréquent sur Android 9, cachait l'empreinte) :
+
+fun isBiometricAvailable(context: Context): Boolean {
+    if (useDirectSensor(context)) return LegacyFingerprint.state(context) != LegacyFingerprint.State.UNAVAILABLE
+    return when (systemStatus(context)) {
+        BiometricManager.BIOMETRIC_SUCCESS,
+        BiometricManager.BIOMETRIC_STATUS_UNKNOWN,
+        BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED -> true
+        else -> false
+    }
+}
+
+Dans authenticate(), la condition ajoutée au point 9 ter devient : if (useDirectSensor(activity)) { ... }
+et le when existant utilise systemStatus(activity) au lieu de BiometricManager.from(activity).canAuthenticate(AUTHENTICATORS).
+
+############ PARTIE B : VISUEL ET ANIMATIONS ############
+Garde les couleurs violet/vert, les textes et la disposition actuels. Aucune nouvelle dépendance. Pas d'animation en boucle permanente : l'appli doit rester fluide sur Android 8. Les animations se jouent seulement quand quelque chose change sous nos yeux, jamais en remontant la conversation.
+
+=== 10. ui/components/DoubleCheckIcon.kt : statut des messages ===
+Dans MessageStatusIndicator, ajoute avant le Box :
+val checkTint by androidx.compose.animation.animateColorAsState(
+    if (status == "read") readTint else neutralTint,
+    androidx.compose.animation.core.tween(350), label = "read_tint"
+)
+Remplace les cas "delivered" et "read" par un seul, et ajoute l'échec :
+"delivered", "read" -> DoubleCheck(color = checkTint)
+"failed" -> Icon(
+    imageVector = Icons.Rounded.ErrorOutline,
+    contentDescription = "Échec d'envoi",
+    tint = if (onOutgoingBubble || onMediaOverlay) Color(0xFFFFB4AB) else c.danger,
+    modifier = Modifier.size(13.dp)
+)
+Ajoute les imports getValue et ErrorOutline. Quand un message texte est en échec, un appui dessus appelle repository.retryFailedOrRefreshMedia(message), sauf en mode sélection.
+
+=== 11. Nouveau fichier ui/effects/GameMotion.kt ===
+
+package com.example.mikayala.ui.effects
+
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.interaction.InteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+
+/** Petit rebond quand [shown] devient vrai sous nos yeux ; rien si c'était déjà affiché. */
+@Composable
+fun Modifier.popWhenShown(key: Any, shown: Boolean): Modifier {
+    val anim = remember(key) { Animatable(1f) }
+    var was by remember(key) { mutableStateOf(shown) }
+    LaunchedEffect(key, shown) {
+        if (shown && !was) {
+            anim.snapTo(0.4f)
+            was = true
+            anim.animateTo(1f, spring(dampingRatio = 0.5f, stiffness = 380f))
+        } else was = shown
+    }
+    val waiting = shown && !was
+    return this.graphicsLayer {
+        val s = if (waiting) 0.4f else anim.value
+        scaleX = s
+        scaleY = s
+    }
+}
+
+/** Le bouton s'enfonce légèrement sous le doigt. */
+@Composable
+fun Modifier.pressScale(source: InteractionSource): Modifier {
+    val pressed by source.collectIsPressedAsState()
+    val scale by animateFloatAsState(if (pressed) 0.95f else 1f, spring(dampingRatio = 0.6f, stiffness = 600f), label = "press")
+    return this.graphicsLayer { scaleX = scale; scaleY = scale }
+}
+
+=== 12. ui/games/CoupleChatGames.kt ===
+a) GameCard : ajoute le paramètre myTurn: Boolean = false (avant content) et une bordure plus visible quand c'est à moi :
+val borderWidth by androidx.compose.animation.core.animateDpAsState(if (myTurn) 2.dp else 1.dp, label = "turn")
+border = BorderStroke(borderWidth, accent.copy(alpha = if (myTurn) 0.95f else 0.55f))
+Passe myTurn = myTurn pour Puissance 4, myTurn = !finished && mine < 0 pour pierre-feuille-ciseaux et « Qui de nous deux ? ».
+
+b) ChoiceChip : retour au toucher.
+val source = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+modifier = modifier
+    .pressScale(source)
+    .clip(RoundedCornerShape(14.dp))
+    .clickable(
+        interactionSource = source,
+        indication = androidx.compose.foundation.LocalIndication.current,
+        enabled = enabled
+    ) {
+        haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+        onClick()
+    }
+
+c) Pierre-feuille-ciseaux : l'état « finished » doit entourer aussi l'emoji pour voir la révélation. Avant GameCard : val reveal = Modifier.popWhenShown(message.id, finished). Applique modifier = reveal aux deux grands emojis et au texte du résultat. Remplace la célébration par : CelebrateOnFinish(message.id, finished && ChatGames.rpsOutcome(s, p) * (if (isSender) 1 else -1) >= 0) (pas de fête quand on perd).
+Pour « Qui de nous deux ? » : même principe sur le texte du résultat, avec finished.
+
+d) Puissance 4 : le pion tombe avec un petit rebond et l'alignement gagnant est entouré. Avant GameCard :
+
+var previous by remember(message.id) { mutableStateOf(board) }
+var dropIndex by remember(message.id) { mutableStateOf(-1) }
+val drop = remember(message.id) { androidx.compose.animation.core.Animatable(1f) }
+fun newPiece(): Int = board.indices.firstOrNull { previous[it] == '-' && board[it] != '-' } ?: -1
+LaunchedEffect(board) {
+    if (previous != board) {
+        val i = newPiece()
+        drop.snapTo(if (i >= 0) 0f else 1f)
+        dropIndex = i
+        previous = board
+        if (i >= 0) drop.animateTo(1f, androidx.compose.animation.core.spring(dampingRatio = 0.55f, stiffness = 220f))
+    }
+}
+val movingIndex = if (previous != board) newPiece() else dropIndex
+val isWaitingDrop = previous != board
+val winCells = remember(board) { connect4WinningCells(board) }
+
+Dans le Canvas, remplace drawCircle(...) par :
+
+val index = row * Connect4.COLS + col
+val center = Offset(col * cw + cw / 2, row * ch + ch / 2)
+if (index == movingIndex && sym != '-') {
+    drawCircle(Color.White.copy(alpha = 0.12f), radius = r, center = center)
+    val v = if (isWaitingDrop) 0f else drop.value
+    val p = 1f - kotlin.math.abs(1f - v) // le dépassement du ressort devient un rebond vers le haut
+    drawCircle(color, radius = r, center = Offset(center.x, -r + (center.y + r) * p))
+} else {
+    drawCircle(color, radius = r, center = center)
+}
+if (index in winCells) {
+    drawCircle(Color.White, radius = r, center = center, style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.5.dp.toPx()))
+}
+
+Et en bas du fichier :
+
+private fun connect4WinningCells(board: String): Set<Int> {
+    for (row in 0 until Connect4.ROWS) for (col in 0 until Connect4.COLS) {
+        val sym = board[row * Connect4.COLS + col]
+        if (sym == '-') continue
+        for ((dr, dc) in listOf(0 to 1, 1 to 0, 1 to 1, 1 to -1)) {
+            val cells = (0..3).map { (row + dr * it) to (col + dc * it) }
+            if (cells.all { (r, c) -> r in 0 until Connect4.ROWS && c in 0 until Connect4.COLS && board[r * Connect4.COLS + c] == sym }) {
+                return cells.map { (r, c) -> r * Connect4.COLS + c }.toSet()
+            }
+        }
+    }
+    return emptySet()
+}
+
+=== 13. ui/screens/ChatScreen.kt : morpion, roue, réactions ===
+a) Morpion : ajoute avant la Column : com.example.mikayala.ui.games.CelebrateOnFinish(message.id, result == mySymbol)
+Le Text de chaque case reçoit : modifier = Modifier.popWhenShown("${message.id}-$idx", cell != '-')
+La carte passe à BorderStroke(if (myTurn) 1.5.dp else 0.5.dp, if (myTurn) palette.accent else palette.borderStrong).
+
+b) Roue de la Fortune : on ne voyait pas les choix sur la roue.
+- taille du Box : 160.dp devient 200.dp ;
+- dans le Canvas, après le drawArc de chaque case, ajoute un trait blanc et le nom (remplace index, _ par index, label) :
+
+val middle = index * sweepAngle - 90f + sweepAngle / 2f
+val radius = size.minDimension / 2f
+rotate(index * sweepAngle - 90f) {
+    drawLine(Color.White.copy(alpha = 0.6f), center, Offset(center.x + radius, center.y), strokeWidth = 1.dp.toPx())
+}
+rotate(middle) {
+    drawContext.canvas.nativeCanvas.drawText(
+        if (label.length > 11) label.take(10).trimEnd { it.isHighSurrogate() } + "…" else label,
+        center.x + radius * 0.63f,
+        center.y + wheelTextPaint.textSize / 3f,
+        wheelTextPaint
+    )
+}
+
+- avant le Box, prépare la peinture une seule fois :
+val wheelDensity = androidx.compose.ui.platform.LocalDensity.current
+val wheelTextPaint = remember(wheelDensity) {
+    android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.WHITE
+        textAlign = android.graphics.Paint.Align.CENTER
+        textSize = with(wheelDensity) { 10.sp.toPx() }
+        typeface = android.graphics.Typeface.DEFAULT_BOLD
+    }
+}
+- imports : androidx.compose.ui.graphics.nativeCanvas et androidx.compose.ui.graphics.drawscope.rotate ;
+- quand la roue s'arrête (juste après isSpinning = false dans le LaunchedEffect) : vibration légère avec LocalHapticFeedback, puis
+com.example.mikayala.ui.effects.LoveEffects.burst(com.example.mikayala.ui.effects.LoveEffects.Theme.CELEBRATION, count = 14)
+
+c) ReactionsBadgeRow : une réaction qui vient d'être ajoutée rebondit. Tout au début, AVANT « if (reactions.isEmpty()) return » :
+val alreadyThere = remember { reactions.map { it.emoji }.toSet() }
+Entoure chaque élément de la boucle avec key(r.emoji) { ... } et calcule dedans :
+var shown by remember { mutableStateOf(r.emoji in alreadyThere) }
+LaunchedEffect(Unit) { shown = true }
+puis ajoute .popWhenShown(r.emoji, shown) au début du modifier du Surface. ReactionsBadgeRow doit être appelée même quand la liste est vide (retire « if (groupedReactions.isNotEmpty()) » autour de son appel dans les jeux).
+
+=== TESTS À FAIRE ===
+1. Créer un code de récupération, puis envoyer un message : il part.
+2. P2P, puis couper et remettre Internet, puis « En ligne » : les messages en attente partent sans doublon.
+3. Texte, photo et vocal hors ligne : ils partent au retour d'Internet.
+4. Importer une photo de fond, appliquer, fermer et rouvrir l'appli : elle est toujours là.
+5. Choisir ensuite un thème : la photo disparaît.
+6. Session fermée : le bandeau apparaît, et le bon code renvoie les messages en attente.
+7. Mettre un surnom hors ligne, fermer l'appli, revenir en ligne : le surnom reste.
+8. Vider le surnom : le pseudo du partenaire revient. Le partenaire change son pseudo : il apparaît en une minute environ.
+9. Changer les deux onglets de « Profils et surnoms » puis enregistrer : les deux sont gardés après redémarrage, le statut aussi.
+10. Notification de message et appel entrant : le surnom privé s'affiche ; en mode camouflage, aucun nom.
+11. « Effacer toutes les discussions » : les messages ne reviennent pas après deux minutes.
+12. Puissance 4, morpion, pierre-feuille-ciseaux, roue : animation chez les deux joueurs, et rien ne se rejoue en faisant défiler.
+13. Infinix Hot 8 Lite (Android 8.1), avec une empreinte déjà enregistrée dans les réglages du téléphone et un code PIN dans Mikayla : la fenêtre d'empreinte s'ouvre, le bon doigt déverrouille, un mauvais doigt permet de réessayer, « Utiliser le code PIN » marche. Tester aussi le coffre.
+14. Vérifier sur un téléphone Android 9 ou plus que l'empreinte marche toujours, et que les calendriers (choix de date) s'ouvrent normalement.
+15. Sondage, « Tu préfères », quiz et roue personnalisée : le partenaire voit exactement les mêmes choix.
+16. Pierre-feuille-ciseaux : les deux choisissent en même temps, les deux choix sont gardés.
+17. Android 6, 7 et 8 : l'empreinte ouvre l'appli et le coffre. Tester aussi : mauvais doigt puis bon doigt, bouton « Utiliser le code PIN », bouton Retour puis nouvel appui sur l'icône, quitter l'appli pendant la fenêtre puis revenir, et 5 mauvais essais (message d'attente, le code PIN marche toujours).
+18. Empreinte sur toutes les versions : tester au moins un appareil ou émulateur par groupe (Android 6 ou 7, 8.1, 9, 10, 11 ou 12, 13 et plus). Déverrouiller l'appli puis le coffre sur chacun.

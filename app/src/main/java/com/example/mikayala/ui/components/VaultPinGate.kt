@@ -16,6 +16,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.withResumed
 import com.example.mikayala.theme.MikayalaColors
 import com.example.mikayala.util.BiometricHelper
 import com.example.mikayala.util.VaultLock
@@ -24,6 +26,7 @@ import com.example.mikayala.util.VaultLock
 @Composable
 fun VaultUnlockScreen(onUnlocked: () -> Unit) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val palette = MikayalaColors
     var pin by remember { mutableStateOf("") }
     var error by remember { mutableStateOf(false) }
@@ -32,10 +35,10 @@ fun VaultUnlockScreen(onUnlocked: () -> Unit) {
 
     fun tryBiometric() {
         BiometricHelper.authenticate(context, onSuccess = onUnlocked, onError = { msg ->
-            if (!msg.contains("code PIN", ignoreCase = true)) Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            if (msg != "Utilisation du code PIN") Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
         })
     }
-    LaunchedEffect(Unit) { if (bioPossible) tryBiometric() }
+    LaunchedEffect(Unit) { if (bioPossible) lifecycleOwner.lifecycle.withResumed { tryBiometric() } }
 
     Column(
         modifier = Modifier.fillMaxSize().padding(28.dp),

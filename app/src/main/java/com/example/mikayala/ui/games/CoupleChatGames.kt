@@ -51,6 +51,8 @@ import androidx.compose.ui.unit.sp
 import com.example.mikayala.data.model.MessageEntity
 import com.example.mikayala.theme.MikayalaColors
 import com.example.mikayala.ui.effects.LoveEffects
+import com.example.mikayala.ui.effects.popWhenShown
+import com.example.mikayala.ui.effects.pressScale
 import com.example.mikayala.util.ChatGames
 import com.example.mikayala.util.Connect4
 
@@ -59,12 +61,13 @@ val GameViolet = Color(0xFF8B5CF6)
 val GameGreen = Color(0xFF10B981)
 
 @Composable
-fun GameCard(title: String, accent: Color, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+fun GameCard(title: String, accent: Color, modifier: Modifier = Modifier, myTurn: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
     val c = MikayalaColors
+    val borderWidth by androidx.compose.animation.core.animateDpAsState(if (myTurn) 2.dp else 1.dp, label = "turn")
     Surface(
         shape = RoundedCornerShape(20.dp),
         color = c.surfaceElevated,
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.55f)),
+        border = BorderStroke(borderWidth, accent.copy(alpha = if (myTurn) 0.95f else 0.55f)),
         modifier = modifier.widthIn(min = 240.dp, max = 310.dp)
     ) {
         Column(
@@ -93,11 +96,23 @@ fun CelebrateOnFinish(messageId: String, finished: Boolean) {
 @Composable
 private fun ChoiceChip(label: String, color: Color, enabled: Boolean = true, selected: Boolean = false, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val c = MikayalaColors
+    val source = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = if (selected) color else color.copy(alpha = 0.14f),
         border = BorderStroke(1.dp, color.copy(alpha = if (enabled) 0.7f else 0.25f)),
-        modifier = modifier.clip(RoundedCornerShape(14.dp)).clickable(enabled = enabled, onClick = onClick)
+        modifier = modifier
+            .pressScale(source)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(
+                interactionSource = source,
+                indication = androidx.compose.foundation.LocalIndication.current,
+                enabled = enabled
+            ) {
+                haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                onClick()
+            }
     ) {
         Text(
             label,
@@ -223,8 +238,9 @@ fun RockPaperScissorsGame(message: MessageEntity, isSender: Boolean, onSave: (St
     val mine = if (isSender) s else p
     val theirs = if (isSender) p else s
     val finished = s >= 0 && p >= 0
-    CelebrateOnFinish(message.id, finished)
-    GameCard("🪨📄✂️ Pierre, feuille, ciseaux", GameViolet) {
+    CelebrateOnFinish(message.id, finished && ChatGames.rpsOutcome(s, p) * (if (isSender) 1 else -1) >= 0)
+    val reveal = Modifier.popWhenShown(message.id, finished)
+    GameCard("🪨📄✂️ Pierre, feuille, ciseaux", GameViolet, myTurn = !finished && mine < 0) {
         if (!finished) {
             Text(
                 if (mine < 0) "Choisis en secret !" else "Tu as choisi ${RPS[mine].first}. ${if (theirs < 0) "En attente de l'autre…" else ""}",
@@ -241,14 +257,15 @@ fun RockPaperScissorsGame(message: MessageEntity, isSender: Boolean, onSave: (St
         } else {
             val outcome = ChatGames.rpsOutcome(s, p) * (if (isSender) 1 else -1)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                Text(RPS[mine].first, fontSize = 40.sp)
+                Text(RPS[mine].first, fontSize = 40.sp, modifier = reveal)
                 Text("vs", fontSize = 14.sp, color = c.textSecondary)
-                Text(RPS[theirs].first, fontSize = 40.sp)
+                Text(RPS[theirs].first, fontSize = 40.sp, modifier = reveal)
             }
             Spacer(Modifier.height(6.dp))
             Text(
                 when (outcome) { 1 -> "Tu as gagné ! 🏆"; -1 -> "Ton amour a gagné 💜"; else -> "Égalité 🤝" },
-                fontSize = 15.sp, fontWeight = FontWeight.Bold, color = if (outcome >= 0) GameViolet else GameGreen
+                fontSize = 15.sp, fontWeight = FontWeight.Bold, color = if (outcome >= 0) GameViolet else GameGreen,
+                modifier = reveal
             )
             Spacer(Modifier.height(8.dp))
             ChoiceChip("Revanche 🔁", GameGreen, onClick = onRematch)
@@ -266,7 +283,8 @@ fun WhoOfUsGame(message: MessageEntity, isSender: Boolean, onSave: (String) -> U
     val finished = s >= 0 && p >= 0
     val agree = ChatGames.whoOfUsAgree(s, p)
     CelebrateOnFinish(message.id, finished && agree)
-    GameCard("👀 Qui de nous deux ?", GameGreen) {
+    val reveal = Modifier.popWhenShown(message.id, finished)
+    GameCard("👀 Qui de nous deux ?", GameGreen, myTurn = !finished && mine < 0) {
         Text(message.content, fontSize = 15.sp, color = c.textPrimary, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
         Spacer(Modifier.height(10.dp))
         if (!finished) {
@@ -293,7 +311,8 @@ fun WhoOfUsGame(message: MessageEntity, isSender: Boolean, onSave: (String) -> U
             Spacer(Modifier.height(6.dp))
             Text(
                 if (agree) "Vous êtes d'accord ! 💜💚" else "Vous n'êtes pas d'accord… à débattre 😏",
-                fontSize = 14.sp, fontWeight = FontWeight.Bold, color = if (agree) GameViolet else c.textSecondary
+                fontSize = 14.sp, fontWeight = FontWeight.Bold, color = if (agree) GameViolet else c.textSecondary,
+                modifier = reveal
             )
             Spacer(Modifier.height(8.dp))
             ChoiceChip("Question suivante ➡️", GameGreen, onClick = onNext)
@@ -311,7 +330,23 @@ fun Connect4Game(message: MessageEntity, isSender: Boolean, onSave: (String) -> 
     val winner = Connect4.winner(board)
     val myTurn = winner == null && Connect4.nextSymbol(board) == mySymbol
     CelebrateOnFinish(message.id, winner == mySymbol)
-    GameCard("🔴 Puissance 4", GameViolet) {
+    var previous by remember(message.id) { mutableStateOf(board) }
+    var dropIndex by remember(message.id) { mutableStateOf(-1) }
+    val drop = remember(message.id) { androidx.compose.animation.core.Animatable(1f) }
+    fun newPiece(): Int = board.indices.firstOrNull { previous[it] == '-' && board[it] != '-' } ?: -1
+    LaunchedEffect(board) {
+        if (previous != board) {
+            val i = newPiece()
+            drop.snapTo(if (i >= 0) 0f else 1f)
+            dropIndex = i
+            previous = board
+            if (i >= 0) drop.animateTo(1f, androidx.compose.animation.core.spring(dampingRatio = 0.55f, stiffness = 220f))
+        }
+    }
+    val movingIndex = if (previous != board) newPiece() else dropIndex
+    val isWaitingDrop = previous != board
+    val winCells = remember(board) { connect4WinningCells(board) }
+    GameCard("🔴 Puissance 4", GameViolet, myTurn = myTurn) {
         Text(
             when (winner) {
                 null -> if (myTurn) "À toi de jouer ! Touche une colonne" else "Au tour de ton amour…"
@@ -347,7 +382,19 @@ fun Connect4Game(message: MessageEntity, isSender: Boolean, onSave: (String) -> 
                         'J' -> GameGreen
                         else -> Color.White.copy(alpha = 0.12f)
                     }
-                    drawCircle(color, radius = r, center = Offset(col * cw + cw / 2, row * ch + ch / 2))
+                    val index = row * Connect4.COLS + col
+                    val center = Offset(col * cw + cw / 2, row * ch + ch / 2)
+                    if (index == movingIndex && sym != '-') {
+                        drawCircle(Color.White.copy(alpha = 0.12f), radius = r, center = center)
+                        val v = if (isWaitingDrop) 0f else drop.value
+                        val p = 1f - kotlin.math.abs(1f - v) // le dépassement du ressort devient un rebond vers le haut
+                        drawCircle(color, radius = r, center = Offset(center.x, -r + (center.y + r) * p))
+                    } else {
+                        drawCircle(color, radius = r, center = center)
+                    }
+                    if (index in winCells) {
+                        drawCircle(Color.White, radius = r, center = center, style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.5.dp.toPx()))
+                    }
                 }
             }
         }
@@ -370,3 +417,17 @@ fun Connect4Game(message: MessageEntity, isSender: Boolean, onSave: (String) -> 
 
 /** Petit liseré violet/vert réutilisable pour les cartes de jeux existantes. */
 fun Modifier.gameBorder(): Modifier = this.border(1.dp, Brush.linearGradient(listOf(GameViolet, GameGreen)), RoundedCornerShape(20.dp))
+
+private fun connect4WinningCells(board: String): Set<Int> {
+    for (row in 0 until Connect4.ROWS) for (col in 0 until Connect4.COLS) {
+        val sym = board[row * Connect4.COLS + col]
+        if (sym == '-') continue
+        for ((dr, dc) in listOf(0 to 1, 1 to 0, 1 to 1, 1 to -1)) {
+            val cells = (0..3).map { (row + dr * it) to (col + dc * it) }
+            if (cells.all { (r, c) -> r in 0 until Connect4.ROWS && c in 0 until Connect4.COLS && board[r * Connect4.COLS + c] == sym }) {
+                return cells.map { (r, c) -> r * Connect4.COLS + c }.toSet()
+            }
+        }
+    }
+    return emptySet()
+}

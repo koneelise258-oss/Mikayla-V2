@@ -162,7 +162,8 @@ fun SettingsScreen(
         var myName by remember { mutableStateOf(settings.displayName) }
         var myStatus by remember { mutableStateOf(settings.customStatus) }
         var myMood by remember { mutableStateOf(settings.moodEmoji) }
-        var partnerNick by remember { mutableStateOf(settings.partnerNickname) }
+        val initialNick = remember { repository.getPrivatePartnerNickname() }
+        var partnerNick by remember { mutableStateOf(initialNick) }
         var activeTab by remember { mutableIntStateOf(0) } // 0 = Mon Profil, 1 = Mon Partenaire
 
         Dialog(onDismissRequest = { showProfileModal = false }) {
@@ -292,7 +293,8 @@ fun SettingsScreen(
                         Spacer(modifier = Modifier.height(12.dp))
                         OutlinedTextField(
                             value = myName,
-                            onValueChange = { myName = it },
+                            onValueChange = { myName = it.take(50) },
+                            singleLine = true,
                             label = { Text("Mon Nom / Pseudo") },
                             colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = AccentRose, cursorColor = AccentRose),
                             shape = RoundedCornerShape(12.dp),
@@ -301,7 +303,7 @@ fun SettingsScreen(
                         Spacer(modifier = Modifier.height(8.dp))
                         OutlinedTextField(
                             value = myStatus,
-                            onValueChange = { myStatus = it },
+                            onValueChange = { myStatus = it.take(160) },
                             label = { Text("Mon Statut / Bio d'amour") },
                             colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = AccentRose, cursorColor = AccentRose),
                             shape = RoundedCornerShape(12.dp),
@@ -333,11 +335,19 @@ fun SettingsScreen(
                         Spacer(modifier = Modifier.height(12.dp))
                         OutlinedTextField(
                             value = partnerNick,
-                            onValueChange = { partnerNick = it },
+                            onValueChange = { partnerNick = it.take(50) },
+                            singleLine = true,
                             label = { Text("Surnom privé (visible seulement par toi)") },
                             placeholder = { Text("ex: Ma Reine ❤️, Mon Cœur...") },
                             colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = AccentViolet, cursorColor = AccentViolet),
                             shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Laisse vide pour afficher son pseudo : ${repository.getPartnerPseudo().ifBlank { "son nom" }}",
+                            fontSize = 11.sp,
+                            color = TextSecondary,
                             modifier = Modifier.fillMaxWidth()
                         )
                         Spacer(modifier = Modifier.height(8.dp))
@@ -367,14 +377,21 @@ fun SettingsScreen(
 
                     Button(
                         onClick = {
-                            if (activeTab == 0) {
-                                repository.updateProfile(myName, myStatus, settings.avatarUrl, myMood)
-                                Toast.makeText(context, "Mon profil a été mis à jour !", Toast.LENGTH_SHORT).show()
+                            val name = myName.trim()
+                            if (name.isEmpty()) {
+                                Toast.makeText(context, "Écris ton nom avant d'enregistrer.", Toast.LENGTH_SHORT).show()
                             } else {
-                                repository.updatePartnerProfile(partnerNick, settings.partnerStatus, settings.partnerAvatarUrl)
-                                Toast.makeText(context, "Surnom enregistré", Toast.LENGTH_SHORT).show()
+                                if (name != settings.displayName || myStatus != settings.customStatus || myMood != settings.moodEmoji) {
+                                    repository.updateProfile(name, myStatus, settings.avatarUrl, myMood)
+                                }
+                                val nickOk = partnerNick.trim() == initialNick || repository.setPartnerNickname(partnerNick)
+                                Toast.makeText(
+                                    context,
+                                    if (nickOk) "Modifications enregistrées" else "Surnom impossible : aucun partenaire relié",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                                showProfileModal = false
                             }
-                            showProfileModal = false
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = if (activeTab == 0) AccentRose else AccentViolet),
                         shape = RoundedCornerShape(14.dp),
