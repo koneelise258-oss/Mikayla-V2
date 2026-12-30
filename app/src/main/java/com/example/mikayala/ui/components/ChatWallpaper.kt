@@ -64,8 +64,9 @@ fun ChatWallpaperImage(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val base by produceState<Bitmap?>(initialValue = null, uri) {
-        value = withContext(Dispatchers.IO) { decodeSampled(context, uri, 1080) }
+    val deviceProfile = remember(context) { com.example.mikayala.util.DeviceProfile.current(context) }
+    val base by produceState<Bitmap?>(initialValue = null, uri, deviceProfile.wallpaperMaxPx) {
+        value = withContext(Dispatchers.IO) { decodeSampled(context, uri, deviceProfile.wallpaperMaxPx) }
     }
     val blurStep = blur.roundToInt().coerceIn(0, 25)
     val shown by produceState<ImageBitmap?>(initialValue = null, base, blurStep) {
@@ -81,7 +82,11 @@ fun ChatWallpaperImage(
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 alpha = alpha.coerceIn(0f, 1f),
-                filterQuality = FilterQuality.High,
+                filterQuality = if (deviceProfile.tier == com.example.mikayala.util.DeviceProfile.Tier.LOW_END) {
+                    FilterQuality.Medium
+                } else {
+                    FilterQuality.High
+                },
                 modifier = Modifier.fillMaxSize()
             )
         }

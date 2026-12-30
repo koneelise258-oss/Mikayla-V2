@@ -34,6 +34,9 @@ object AppleEmoji {
 
     /** À appeler dans MikayalaApplication.onCreate. Sans images, tout reste en Noto. */
     fun init(context: Context) {
+        runCatching {
+            cache.resize(com.example.mikayala.util.DeviceProfile.current(context).appleEmojiCacheSize)
+        }
         val map = try {
             context.assets.open("$DIR/index.txt").bufferedReader().useLines { lines ->
                 lines.map { it.trim() }.filter { it.isNotEmpty() }

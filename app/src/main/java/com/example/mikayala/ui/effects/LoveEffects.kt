@@ -119,11 +119,16 @@ fun LoveEffectsLayer(modifier: Modifier = Modifier) {
 
     fun pickColor(): Color = if (Random.nextBoolean()) LoveEffects.violets.random() else LoveEffects.greens.random()
 
+    val deviceProfile = remember(context) { com.example.mikayala.util.DeviceProfile.current(context) }
+
     fun spawnBurst(b: LoveEffects.Burst) {
         if (dims[0] == 0f || dims[1] == 0f || !allowed()) return
         val ox = b.x ?: (dims[0] / 2f)
         val oy = b.y ?: (dims[1] * 0.78f)
-        repeat(b.count.coerceIn(4, 30)) {
+        val room = (deviceProfile.loveEffectMaxParticles - particles.size).coerceAtLeast(0)
+        if (room == 0) return
+        val desired = (b.count * deviceProfile.loveEffectBurstMultiplier).toInt().coerceIn(4, 38)
+        repeat(minOf(desired, room)) {
             val angle = (-PI / 2 + (Random.nextDouble() - 0.5) * PI * 1.1).toFloat()
             val speed = 260f + Random.nextFloat() * 420f
             particles.add(
@@ -144,7 +149,10 @@ fun LoveEffectsLayer(modifier: Modifier = Modifier) {
 
     fun spawnAmbient() {
         if (dims[0] == 0f || dims[1] == 0f || !allowed()) return
-        val n = 3 + Random.nextInt(3)
+        val room = (deviceProfile.loveEffectMaxParticles - particles.size).coerceAtLeast(0)
+        if (room == 0) return
+        val base = deviceProfile.loveEffectAmbientCount.coerceAtLeast(1)
+        val n = minOf(base + Random.nextInt(2), room)
         repeat(n) {
             particles.add(
                 Particle(

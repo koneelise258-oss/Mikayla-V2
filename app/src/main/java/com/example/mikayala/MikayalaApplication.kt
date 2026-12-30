@@ -12,25 +12,40 @@ import coil.memory.MemoryCache
 import com.example.mikayala.services.MyFirebaseMessagingService
 
 class MikayalaApplication : Application(), ImageLoaderFactory {
-    override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)
-        .memoryCache { MemoryCache.Builder(this).maxSizePercent(0.20).build() }
-        .diskCache {
-            DiskCache.Builder()
-                .directory(cacheDir.resolve("images"))
-                .maxSizeBytes(250L * 1024 * 1024)
-                .build()
-        }
-        .components {
-            if (Build.VERSION.SDK_INT >= 28) add(ImageDecoderDecoder.Factory(enforceMinimumFrameDelay = true))
-            else add(GifDecoder.Factory(enforceMinimumFrameDelay = true))
-        }
-        .respectCacheHeaders(false)
-        .crossfade(true)
-        .build()
+    override fun newImageLoader(): ImageLoader {
+        val profile = com.example.mikayala.util.DeviceProfile.current(this)
+        return ImageLoader.Builder(this)
+            .memoryCache {
+                MemoryCache.Builder(this)
+                    .maxSizePercent(profile.coilMemoryPercent)
+                    .build()
+            }
+            .diskCache {
+                DiskCache.Builder()
+                    .directory(cacheDir.resolve("images"))
+                    .maxSizeBytes(profile.coilDiskCacheBytes)
+                    .build()
+            }
+            .allowHardware(profile.allowHardwareBitmaps)
+            .components {
+                if (Build.VERSION.SDK_INT >= 28) {
+                    add(ImageDecoderDecoder.Factory(enforceMinimumFrameDelay = true))
+                } else {
+                    // Android 7–8 : WebP animé (stickers WhatsApp) décodé en pur Java, puis GIF classique
+                    add(com.example.mikayala.util.AnimatedWebPDecoder.Factory())
+                    add(GifDecoder.Factory(enforceMinimumFrameDelay = true))
+                }
+            }
+            .respectCacheHeaders(false)
+            .crossfade(profile.allowImageCrossfade)
+            .build()
+    }
 
     override fun onCreate() {
         Log.d("MikayalaStartup", "Application.onCreate started")
         super.onCreate()
+        val profile = com.example.mikayala.util.DeviceProfile.init(applicationContext)
+        Log.d("MikayalaStartup", "DeviceProfile=${profile.tier} (${profile.labelFr}), SDK=${Build.VERSION.SDK_INT}")
         try {
             com.example.mikayala.util.AppIconManager.repairIfRemoved(this)
         } catch (_: Exception) {

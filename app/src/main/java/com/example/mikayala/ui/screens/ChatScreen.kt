@@ -652,7 +652,8 @@ fun ChatScreen(
             .onSizeChanged { chatContainerHeightPx = it.height }
     ) {
         // Fond personnalisable + motifs WhatsApp / cœurs / feuilles
-        val isBlurSupported = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S && userSettings.wallpaperBlur > 0f
+        val deviceProfile = remember(context) { com.example.mikayala.util.DeviceProfile.current(context) }
+        val isBlurSupported = deviceProfile.supportsRealtimeBlur && userSettings.wallpaperBlur > 0f
         if (userSettings.customWallpaperUri.isNotBlank()) {
             // Flou et assombrissement réglables (menu ⋮ > Fond d'écran), sur tous les téléphones
             com.example.mikayala.ui.components.ChatWallpaperImage(
@@ -1322,12 +1323,16 @@ fun ChatScreen(
 
                             Box(
                                 modifier = Modifier.fillMaxWidth().animateItem(
-                                    fadeInSpec = androidx.compose.animation.core.tween(220),
-                                    placementSpec = androidx.compose.animation.core.spring(
-                                        dampingRatio = 0.85f,
-                                        stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow
-                                    ),
-                                    fadeOutSpec = androidx.compose.animation.core.tween(160)
+                                    fadeInSpec = androidx.compose.animation.core.tween(if (deviceProfile.tier == com.example.mikayala.util.DeviceProfile.Tier.LOW_END) 110 else 220),
+                                    placementSpec = if (deviceProfile.supportsRichMotion) {
+                                        androidx.compose.animation.core.spring(
+                                            dampingRatio = 0.85f,
+                                            stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow
+                                        )
+                                    } else {
+                                        androidx.compose.animation.core.tween(140)
+                                    },
+                                    fadeOutSpec = androidx.compose.animation.core.tween(if (deviceProfile.tier == com.example.mikayala.util.DeviceProfile.Tier.LOW_END) 90 else 160)
                                 )
                             ) {
                                 when (row) {
@@ -1648,6 +1653,7 @@ fun ChatScreen(
                                 replyToId = replyToMessage?.id,
                                 replyToContent = replyToMessage?.let(::messagePreviewText)
                             )
+                            com.example.mikayala.util.DeviceProfile.performConfirmHaptic(hostView)
                             if (com.example.mikayala.ui.effects.LoveEffects.isLoveMessage(contentToSend)) {
                                 com.example.mikayala.ui.effects.LoveEffects.burst(com.example.mikayala.ui.effects.LoveEffects.Theme.LOVE)
                             }

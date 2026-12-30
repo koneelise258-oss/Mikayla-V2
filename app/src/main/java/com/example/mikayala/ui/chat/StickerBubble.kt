@@ -73,9 +73,11 @@ fun StickerMessageItem(
     val builtIn = remember(stickerId) { StickerCatalog.findById(stickerId) }
     val isPhotoSticker = stickerId == "photo" || !message.mediaUrl.isNullOrBlank() || !message.storagePath.isNullOrBlank()
 
-    // Petit rebond à la première apparition seulement
-    val scale = remember(message.id) {
-        if (seenAnimatedStickers.add(message.id)) Animatable(0.72f) else Animatable(1f)
+    val isLowEnd = remember(context) { com.example.mikayala.util.DeviceProfile.isLowEnd(context) }
+
+    // Petit rebond à la première apparition seulement (léger / instantané sur Android Go)
+    val scale = remember(message.id, isLowEnd) {
+        if (!isLowEnd && seenAnimatedStickers.add(message.id)) Animatable(0.72f) else Animatable(1f)
     }
     LaunchedEffect(message.id) {
         if (scale.value < 1f) {

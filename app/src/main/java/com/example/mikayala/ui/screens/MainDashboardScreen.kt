@@ -238,6 +238,7 @@ fun MainDashboardScreen(
     val c = MikayalaColors
     val tabStateHolder = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     val partnerDisplayName = userSettings.partnerNickname.ifBlank { "Votre partenaire" }
+    val deviceProfile = remember(context) { com.example.mikayala.util.DeviceProfile.current(context) }
 
     Box(modifier = Modifier.fillMaxSize()) {
         Scaffold(
@@ -304,7 +305,11 @@ fun MainDashboardScreen(
                                             modifier = Modifier.fillMaxSize().clip(CircleShape)
                                         )
                                     }
-                                    val dotActive = isOnline || isPartnerTyping || isPartnerRecording
+                                    val dotActive = if (deviceProfile.tier == com.example.mikayala.util.DeviceProfile.Tier.LOW_END) {
+                                        isPartnerTyping || isPartnerRecording
+                                    } else {
+                                        isOnline || isPartnerTyping || isPartnerRecording
+                                    }
                                     val dotScale = if (dotActive) {
                                         val liveDotPulse = rememberInfiniteTransition(label = "header_dot_pulse")
                                         val s by liveDotPulse.animateFloat(
@@ -612,12 +617,26 @@ fun MainDashboardScreen(
                 AnimatedContent(
                     targetState = selectedTab,
                     transitionSpec = {
-                        val dir = if (targetState > initialState) 1 else -1
-                        (slideInHorizontally(AppleMotion.snappySpring()) { w -> dir * (w / 10) } +
-                            scaleIn(AppleMotion.snappySpring(), initialScale = 0.985f) +
-                            fadeIn(tween(180))) togetherWith
-                            (slideOutHorizontally(tween(160, easing = FastOutSlowInEasing)) { w -> -dir * (w / 12) } +
-                                fadeOut(tween(125)))
+                        when (deviceProfile.tier) {
+                            com.example.mikayala.util.DeviceProfile.Tier.LOW_END -> {
+                                fadeIn(tween(110)) togetherWith fadeOut(tween(90))
+                            }
+                            com.example.mikayala.util.DeviceProfile.Tier.BALANCED -> {
+                                val dir = if (targetState > initialState) 1 else -1
+                                (slideInHorizontally(tween(170, easing = FastOutSlowInEasing)) { w -> dir * (w / 14) } +
+                                    fadeIn(tween(150))) togetherWith
+                                    (slideOutHorizontally(tween(140, easing = FastOutSlowInEasing)) { w -> -dir * (w / 16) } +
+                                        fadeOut(tween(110)))
+                            }
+                            com.example.mikayala.util.DeviceProfile.Tier.HIGH -> {
+                                val dir = if (targetState > initialState) 1 else -1
+                                (slideInHorizontally(AppleMotion.snappySpring()) { w -> dir * (w / 10) } +
+                                    scaleIn(AppleMotion.snappySpring(), initialScale = 0.985f) +
+                                    fadeIn(tween(180))) togetherWith
+                                    (slideOutHorizontally(tween(160, easing = FastOutSlowInEasing)) { w -> -dir * (w / 12) } +
+                                        fadeOut(tween(125)))
+                            }
+                        }
                     },
                     label = "dashboard_tabs_transition"
                 ) { tab ->

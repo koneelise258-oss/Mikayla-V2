@@ -65,7 +65,10 @@
 -keep class androidx.emoji2.** { *; }
 -keep class androidx.camera.** { *; }
 -keep class androidx.media3.** { *; }
+# Coil & décodeur WebP animé (Android 7–8)
 -keep class coil.** { *; }
+-keep class com.github.penfeizhou.animation.** { *; }
+-dontwarn com.github.penfeizhou.animation.**
 
 # WebRTC est appelé depuis du code natif
 -keep class org.webrtc.** { *; }

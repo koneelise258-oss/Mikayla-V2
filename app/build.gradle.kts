@@ -103,6 +103,8 @@ dependencies {
   implementation(libs.androidx.compose.material.icons.extended)
   implementation(libs.coil.compose)
   implementation(libs.coil.gif)
+  // Décodeur WebP animé pur Java pour animer les stickers WhatsApp sur Android 7 et 8 (API < 28)
+  implementation(libs.awebp)
   implementation(libs.androidx.exifinterface)
   // Media3 ExoPlayer for robust video playback
   implementation(libs.androidx.media3.exoplayer)

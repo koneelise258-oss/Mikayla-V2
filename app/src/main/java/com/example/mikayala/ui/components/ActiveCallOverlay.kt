@@ -369,14 +369,20 @@ fun ActiveCallOverlay(
         val maxWpx = with(density) { maxWidth.toPx() }
         val maxHpx = with(density) { maxHeight.toPx() }
         val egl = currentCall?.eglBase
+        val deviceProfile = remember(context) { com.example.mikayala.util.DeviceProfile.current(context) }
         val showRemoteVideo = remoteVideo != null && egl != null
         if (!showRemoteVideo) {
             if (partnerAvatarUrl.isNotBlank()) {
+                val bgModifier = if (deviceProfile.supportsRealtimeBlur) {
+                    Modifier.fillMaxSize().blur(40.dp).alpha(0.55f)
+                } else {
+                    Modifier.fillMaxSize().alpha(0.28f)
+                }
                 coil.compose.AsyncImage(
                     model = partnerAvatarUrl,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize().blur(40.dp).alpha(0.55f)
+                    modifier = bgModifier
                 )
             }
             Box(
@@ -412,7 +418,12 @@ fun ActiveCallOverlay(
                 Box(contentAlignment = Alignment.Center, modifier = Modifier.size(190.dp)) {
                     if (ringing) {
                         val transition = rememberInfiniteTransition(label = "ondes")
-                        listOf(0, 700, 1400).forEach { startDelay ->
+                        val waveDelays = when (deviceProfile.callRingWaveCount) {
+                            1 -> listOf(0)
+                            2 -> listOf(0, 1050)
+                            else -> listOf(0, 700, 1400)
+                        }
+                        waveDelays.forEach { startDelay ->
                             val progress by transition.animateFloat(
                                 initialValue = 0f,
                                 targetValue = 1f,
@@ -427,7 +438,7 @@ fun ActiveCallOverlay(
                                     .size(124.dp)
                                     .scale(1f + progress * 0.55f)
                                     .alpha((1f - progress) * 0.6f)
-                                    .border(2.dp, if (startDelay == 700) Color(0xFF2FB463) else Color(0xFFB9A6E8), CircleShape)
+                                    .border(2.dp, if (startDelay == 700 || startDelay == 1050) Color(0xFF2FB463) else Color(0xFFB9A6E8), CircleShape)
                             )
                         }
                     }

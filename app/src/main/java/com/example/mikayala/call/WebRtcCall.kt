@@ -246,13 +246,48 @@ class WebRtcCall(
             val helper = SurfaceTextureHelper.create("mik_capture", eglBase.eglBaseContext)
             val source = f.createVideoSource(false)
             cap.initialize(helper, appContext, source.capturerObserver)
-            cap.startCapture(640, 480, 24)
+            val profile = com.example.mikayala.util.DeviceProfile.current(appContext)
+            val attempts = listOf(
+                Triple(profile.videoCallWidth, profile.videoCallHeight, profile.videoCallFps),
+                Triple(480, 360, 15),
+                Triple(320, 240, 15)
+            ).distinct()
+            var startedCapture = false
+            for ((w, h, fps) in attempts) {
+                try {
+                    cap.startCapture(w, h, fps)
+                    Log.i(TAG, "Capture vidéo démarrée en ${w}x${h} @ ${fps}fps (${profile.tier})")
+                    startedCapture = true
+                    break
+                } catch (e: Exception) {
+                    Log.w(TAG, "Capture ${w}x${h}@${fps} refusée : ${e.message}")
+                }
+            }
+            if (!startedCapture) {
+                try { helper.dispose() } catch (_: Exception) {}
+                try { source.dispose() } catch (_: Exception) {}
+                try { cap.dispose() } catch (_: Exception) {}
+                _cameraOn.value = false
+                return false
+            }
             val track = f.createVideoTrack("mik_video", source)
             val existingSender = peer?.senders?.firstOrNull { it.track()?.kind() == "video" }
-            if (existingSender != null) {
+            val sender = if (existingSender != null) {
                 existingSender.setTrack(track, true)
+                existingSender
             } else {
                 peer?.addTrack(track, listOf("mik"))
+            }
+            // Limite de débit adaptée au téléphone pour garder l'appel fluide sans chauffer
+            runCatching {
+                sender?.let { s ->
+                    val params = s.parameters
+                    params.encodings.forEach { enc ->
+                        enc.maxBitrateBps = profile.videoMaxBitrateBps
+                        enc.maxFramerate = profile.videoCallFps
+                    }
+                    s.parameters = params
+                }
             }
             capturer = cap; textureHelper = helper; videoSource = source
             _localVideo.value = track

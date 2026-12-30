@@ -379,10 +379,25 @@ object StickerCatalog {
             var added = 0
             var dup = 0
             var bad = 0
+            val maxStickerBytes = 1_500_000
             uris.forEachIndexed { i, uri ->
                 ensureActive()
-                val bytes = runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
-                val isWebp = bytes != null && bytes.size in 13..1_500_000 &&
+                val bytes = runCatching {
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        val out = java.io.ByteArrayOutputStream()
+                        val buf = ByteArray(8192)
+                        var total = 0
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            total += n
+                            if (total > maxStickerBytes) return@use null
+                            out.write(buf, 0, n)
+                        }
+                        out.toByteArray()
+                    }
+                }.getOrNull()
+                val isWebp = bytes != null && bytes.size in 13..maxStickerBytes &&
                     String(bytes, 0, 4, Charsets.US_ASCII) == "RIFF" && String(bytes, 8, 4, Charsets.US_ASCII) == "WEBP"
                 if (!isWebp) {
                     bad++
