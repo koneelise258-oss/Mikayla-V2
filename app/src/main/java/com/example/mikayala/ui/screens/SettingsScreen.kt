@@ -18,10 +18,12 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -84,32 +86,38 @@ fun SettingsScreen(
     var showOnboardingScreen by remember { mutableStateOf(false) }
     var showSupabaseDialog by remember { mutableStateOf(false) }
 
-    val isAnyModalOrSubScreenOpen = showProfileModal || showAppIconModal ||
+    var section by rememberSaveable { mutableStateOf<String?>(null) }
+    var showSignOutDialog by remember { mutableStateOf(false) }
+    val mainListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
+    val sectionListState = rememberLazyListState()
+    LaunchedEffect(section) {
+        if (section != null) sectionListState.scrollToItem(0)
+    }
+
+    val isAnyModalOpen = showProfileModal || showAppIconModal ||
             showPinDialog || showDecoyPinDialog || showPairingDialog ||
             showDissolveDialog || showClearChatDialog ||
-            showAnniversaryDialog || showOnboardingScreen || showSupabaseDialog
+            showAnniversaryDialog || showSupabaseDialog || showSignOutDialog
 
-    BackHandler(enabled = isAnyModalOrSubScreenOpen) {
-        showProfileModal = false
-        showAppIconModal = false
-        showPinDialog = false
-        showDecoyPinDialog = false
-        showPairingDialog = false
-        showDissolveDialog = false
-        showClearChatDialog = false
-        showAnniversaryDialog = false
-        showOnboardingScreen = false
-        showSupabaseDialog = false
+    // Un seul BackHandler avec priorité stricte : sous-écran plein écran > boîte de dialogue > sous-section
+    BackHandler(enabled = showOnboardingScreen || isAnyModalOpen || section != null) {
+        when {
+            showOnboardingScreen -> showOnboardingScreen = false
+            showProfileModal -> showProfileModal = false
+            showAppIconModal -> showAppIconModal = false
+            showPinDialog -> showPinDialog = false
+            showDecoyPinDialog -> showDecoyPinDialog = false
+            showPairingDialog -> showPairingDialog = false
+            showDissolveDialog -> showDissolveDialog = false
+            showClearChatDialog -> showClearChatDialog = false
+            showAnniversaryDialog -> showAnniversaryDialog = false
+            showSupabaseDialog -> showSupabaseDialog = false
+            showSignOutDialog -> showSignOutDialog = false
+            section != null -> section = null
+        }
     }
 
-    if (showOnboardingScreen) {
-        OnboardingScreen(
-            repository = repository,
-            onCompleteOnboarding = { showOnboardingScreen = false },
-            onBackToApp = { showOnboardingScreen = false }
-        )
-        return
-    }
+    Box(modifier = Modifier.fillMaxSize()) {
 
 
 
@@ -785,8 +793,6 @@ fun SettingsScreen(
         )
     }
 
-    var section by remember { mutableStateOf<String?>(null) }
-    var showSignOutDialog by remember { mutableStateOf(false) }
     // Préférences de notification : source de vérité = NotificationPrefs (persistant, local à l'appareil)
     var notifMode by remember { mutableStateOf(com.example.mikayala.util.NotificationPrefs.privacyMode(context)) }
     var notifSound by remember { mutableStateOf(com.example.mikayala.util.NotificationPrefs.sound(context)) }
@@ -794,10 +800,10 @@ fun SettingsScreen(
     var notifCycle by remember { mutableStateOf(com.example.mikayala.util.NotificationPrefs.isEnabled(context, com.example.mikayala.util.NotificationPrefs.Category.CYCLE)) }
     var partnerVibEnabled by remember { mutableStateOf(com.example.mikayala.util.NotificationPrefs.partnerVibrationEnabled(context)) }
     var partnerVibQuiet by remember { mutableStateOf(com.example.mikayala.util.NotificationPrefs.partnerVibrationQuietNight(context)) }
-    androidx.activity.compose.BackHandler(enabled = section != null) { section = null }
 
     // --- MAIN SETTINGS SCREEN LAYOUT ---
     LazyColumn(
+        state = if (section == null) mainListState else sectionListState,
         modifier = Modifier
             .fillMaxSize()
             .background(DeepNight)
@@ -1970,6 +1976,21 @@ fun SettingsScreen(
             containerColor = CardDark,
             shape = RoundedCornerShape(20.dp)
         )
+    }
+
+    if (showOnboardingScreen) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(DeepNight)
+        ) {
+            OnboardingScreen(
+                repository = repository,
+                onCompleteOnboarding = { showOnboardingScreen = false },
+                onBackToApp = { showOnboardingScreen = false }
+            )
+        }
+    }
     }
 }
 

@@ -1,6 +1,8 @@
 package com.example.mikayala.ui.screens.couple
 
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.saveable.rememberSaveable
 import kotlinx.coroutines.launch
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
@@ -50,7 +52,23 @@ fun CoupleGamesView(
     loveCapsules: List<LoveCapsuleEntity>
 ) {
     val context = LocalContext.current
-    var selectedGameTab by remember { mutableIntStateOf(0) }
+    var selectedGameTab by rememberSaveable { mutableIntStateOf(0) }
+    val gameBackStack = remember { mutableStateListOf<Int>() }
+    val navigateToGame: (Int) -> Unit = { target ->
+        if (target != selectedGameTab) {
+            gameBackStack.removeAll { it == target }
+            gameBackStack.add(selectedGameTab)
+            if (gameBackStack.size > 12) gameBackStack.removeAt(0)
+            selectedGameTab = target
+        }
+    }
+    BackHandler(enabled = gameBackStack.isNotEmpty() || selectedGameTab != 0) {
+        if (gameBackStack.isNotEmpty()) {
+            selectedGameTab = gameBackStack.removeAt(gameBackStack.lastIndex)
+        } else {
+            selectedGameTab = 0
+        }
+    }
     // 0: Cartes à Gratter, 1: Action/Vérité, 2: Roue des Désirs, 3: Quiz Complicité, 4: Capsules Temporelles, 5: Bons d'Amour, 6: Bucket List, 7: Tu Préfères
 
     val gameTabs = remember {
@@ -83,7 +101,7 @@ fun CoupleGamesView(
                 val isSelected = selectedGameTab == index
                 Tab(
                     selected = isSelected,
-                    onClick = { selectedGameTab = index },
+                    onClick = { navigateToGame(index) },
                     text = {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,

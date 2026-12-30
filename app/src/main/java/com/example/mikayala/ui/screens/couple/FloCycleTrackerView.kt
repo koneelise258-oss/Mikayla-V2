@@ -21,6 +21,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -28,6 +29,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -73,7 +75,8 @@ private fun CycleTrackerContent(
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("mikayala_prefs", android.content.Context.MODE_PRIVATE) }
 
-    var selectedTab by remember { mutableIntStateOf(0) } // 0 = Aujourd'hui, 1 = Calendrier
+    var selectedTab by rememberSaveable { mutableIntStateOf(0) } // 0 = Aujourd'hui, 1 = Calendrier
+    BackHandler(enabled = selectedTab != 0) { selectedTab = 0 }
     var showSettingsSheet by remember { mutableStateOf(false) }
     var showNeedYouSheet by remember { mutableStateOf(false) }
     var logDayTarget by remember { mutableStateOf<Pair<String, Long>?>(null) }

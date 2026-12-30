@@ -46,8 +46,10 @@ import com.example.mikayala.util.ChatTextHelpers
 import com.example.mikayala.util.GroupedReaction
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -377,6 +379,8 @@ fun ChatScreen(
     var showAttachmentSheet by remember { mutableStateOf(false) }
     var showEmojiBar by remember { mutableStateOf(false) }
     var emojiPanelTab by remember { mutableIntStateOf(0) } // 0 = Émojis, 1 = Stickers
+    var emojiPanelExpanded by remember { mutableStateOf(false) }
+    var chatContainerHeightPx by remember { mutableIntStateOf(0) }
     val scheduledMessages by com.example.mikayala.util.ScheduledMessages.items.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { com.example.mikayala.util.ScheduledMessages.list(context) }
     var showSendOptionsMenu by remember { mutableStateOf(false) }
@@ -385,17 +389,28 @@ fun ChatScreen(
     var showScheduledListSheet by remember { mutableStateOf(false) }
     LaunchedEffect(showEmojiBar) {
         onEmojiPanelChanged(showEmojiBar)
-        if (!showEmojiBar) emojiSearchFocused = false
+        if (!showEmojiBar) {
+            emojiSearchFocused = false
+            emojiPanelExpanded = false
+        }
     }
 
-    BackHandler(enabled = selectedMessageIds.isNotEmpty() || searchMode != null || showEmojiBar || showAttachmentSheet) {
+    BackHandler(enabled = selectedMessageIds.isNotEmpty() || searchMode != null || showSendOptionsMenu || showScheduledListSheet || showEmojiBar || showAttachmentSheet) {
         if (selectedMessageIds.isNotEmpty()) {
             selectedMessageIds = emptySet()
         } else if (searchMode != null) {
             searchQuery = ""
             onCloseSearch()
+        } else if (showSendOptionsMenu) {
+            showSendOptionsMenu = false
+        } else if (showScheduledListSheet) {
+            showScheduledListSheet = false
         } else if (showEmojiBar) {
-            showEmojiBar = false
+            if (emojiPanelExpanded) {
+                emojiPanelExpanded = false
+            } else {
+                showEmojiBar = false
+            }
         } else if (showAttachmentSheet) {
             showAttachmentSheet = false
         }
@@ -604,7 +619,9 @@ fun ChatScreen(
     }
 
     Box(
-        modifier = Modifier.fillMaxSize()
+        modifier = Modifier
+            .fillMaxSize()
+            .onSizeChanged { chatContainerHeightPx = it.height }
     ) {
         // Fond personnalisable + motifs WhatsApp / cœurs / feuilles
         val isBlurSupported = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S && userSettings.wallpaperBlur > 0f
@@ -1765,26 +1782,58 @@ fun ChatScreen(
                 )
             }
 
-            // Zone basse unique (clavier <-> panneau Émojis / Stickers sans saut)
+            // Zone basse unique (clavier <-> panneau Émojis / Stickers dépliable façon WhatsApp)
             ChatBottomArea(
                 panelOpen = showEmojiBar,
                 searching = emojiSearchFocused && emojiPanelTab == 0,
                 savedKeyboardPx = savedKeyboardPx,
+                maxContainerHeightPx = chatContainerHeightPx,
+                expanded = emojiPanelExpanded,
+                onExpandedChange = { emojiPanelExpanded = it },
                 hasExternalBottomBar = hasExternalBottomBar,
                 onKeyboardHeight = { h ->
                     savedKeyboardPx = h
                     draftPrefs.edit().putInt("keyboard_height_px", h).apply()
                 }
-            ) {
+            ) { isExpanded, onToggleExpand, dragHandleModifier ->
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(palette.surface)
                 ) {
+                    // Poignée façon WhatsApp : glisser vers le haut/bas ou toucher pour déplier/replier
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(dragHandleModifier)
+                            .clickable(onClick = onToggleExpand)
+                            .testTag("emoji_panel_expand_handle")
+                            .padding(top = 6.dp, bottom = 4.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(40.dp)
+                                    .height(4.dp)
+                                    .clip(CircleShape)
+                                    .background(palette.borderStrong)
+                            )
+                            Icon(
+                                imageVector = if (isExpanded) Icons.Rounded.KeyboardArrowDown else Icons.Rounded.KeyboardArrowUp,
+                                contentDescription = if (isExpanded) "Réduire le panneau" else "Agrandir le panneau",
+                                tint = palette.textSecondary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                            .padding(horizontal = 12.dp, vertical = 2.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         listOf(0 to "Émojis", 1 to "Stickers").forEach { (tabIdx, label) ->
@@ -1796,7 +1845,7 @@ fun ChatScreen(
                                 border = BorderStroke(0.6.dp, if (selected) palette.accent else palette.border),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .heightIn(min = 40.dp)
+                                    .heightIn(min = 36.dp)
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     Text(
@@ -4298,9 +4347,12 @@ fun ChatBottomArea(
     panelOpen: Boolean,
     searching: Boolean,
     savedKeyboardPx: Int,
+    maxContainerHeightPx: Int,
+    expanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
     hasExternalBottomBar: Boolean,
     onKeyboardHeight: (Int) -> Unit,
-    panel: @Composable () -> Unit
+    panel: @Composable (isExpanded: Boolean, onToggleExpand: () -> Unit, dragHandleModifier: Modifier) -> Unit
 ) {
     val d = LocalDensity.current
     val ime = WindowInsets.ime.getBottom(d)
@@ -4310,10 +4362,54 @@ fun ChatBottomArea(
         delay(250)
         if (ime > minKeyboard) onKeyboardHeight(ime)
     }
-    val panelPx = if (savedKeyboardPx > minKeyboard) savedKeyboardPx else with(d) { 300.dp.roundToPx() }
+    val defaultCollapsedPx = with(d) { 330.dp.roundToPx() }
+    val collapsedPx = if (savedKeyboardPx > defaultCollapsedPx) savedKeyboardPx else defaultCollapsedPx
+    val fallbackExpandedPx = with(d) { 540.dp.roundToPx() }
+    val expandedPx = if (maxContainerHeightPx > 0) {
+        (maxContainerHeightPx * 0.72f).toInt().coerceAtLeast(collapsedPx)
+    } else {
+        maxOf(collapsedPx, fallbackExpandedPx)
+    }
+    var dragging by remember { mutableStateOf(false) }
+    var dragOffsetPx by remember { mutableFloatStateOf(0f) }
+    val basePanelPx = if (expanded) expandedPx else collapsedPx
+    val rawTargetPx = (basePanelPx - dragOffsetPx).toInt().coerceIn(collapsedPx, expandedPx)
+    val animatedPanelPx by animateIntAsState(
+        targetValue = rawTargetPx,
+        animationSpec = if (dragging) snap() else tween(200, easing = FastOutSlowInEasing),
+        label = "emoji_panel_height"
+    )
+    val dragHandleModifier = Modifier.pointerInput(collapsedPx, expandedPx, expanded) {
+        detectVerticalDragGestures(
+            onDragStart = { dragging = true },
+            onDragCancel = {
+                dragging = false
+                dragOffsetPx = 0f
+            },
+            onDragEnd = {
+                val threshold = (expandedPx - collapsedPx) * 0.25f
+                if (threshold > 0f) {
+                    val shouldExpand = when {
+                        !expanded && -dragOffsetPx > threshold -> true
+                        expanded && dragOffsetPx > threshold -> false
+                        else -> expanded
+                    }
+                    onExpandedChange(shouldExpand)
+                }
+                dragging = false
+                dragOffsetPx = 0f
+            },
+            onVerticalDrag = { _, dragAmount ->
+                dragOffsetPx += dragAmount
+            }
+        )
+    }
     val total = when {
-        panelOpen && searching && ime > nav -> ime + with(d) { 240.dp.roundToPx() }
-        panelOpen -> maxOf(ime, panelPx)
+        panelOpen && searching && ime > nav -> {
+            val wanted = ime + with(d) { 260.dp.roundToPx() }
+            if (maxContainerHeightPx > 0) minOf(wanted, (maxContainerHeightPx * 0.85f).toInt()) else wanted
+        }
+        panelOpen -> maxOf(ime, animatedPanelPx)
         hasExternalBottomBar && ime <= nav -> 0
         else -> maxOf(ime, nav)
     }
@@ -4324,7 +4420,7 @@ fun ChatBottomArea(
                     .fillMaxSize()
                     .padding(bottom = with(d) { (if (searching) maxOf(ime, nav) else nav).toDp() })
             ) {
-                panel()
+                panel(expanded, { onExpandedChange(!expanded) }, dragHandleModifier)
             }
         }
     }

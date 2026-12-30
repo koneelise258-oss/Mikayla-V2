@@ -148,7 +148,7 @@ fun EmojiPicker(
     Column(
         modifier = modifier
             .background(c.modal)
-            .padding(top = 8.dp)
+            .padding(top = 2.dp)
     ) {
         TextField(
             value = searchQuery,
@@ -174,19 +174,19 @@ fun EmojiPicker(
                 unfocusedTextColor = c.textPrimary,
                 cursorColor = c.secondary
             ),
-            shape = RoundedCornerShape(18.dp),
+            shape = RoundedCornerShape(16.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 4.dp)
-                .heightIn(min = 46.dp)
+                .padding(horizontal = 10.dp, vertical = 2.dp)
+                .heightIn(min = 44.dp)
                 .onFocusChanged { onSearchFocusChanged(it.isFocused) }
         )
 
-        // Catégories : défilement horizontal, cible tactile de 40 dp
+        // Catégories : défilement horizontal, cible tactile de 48 dp
         LazyRow(
-            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-            contentPadding = PaddingValues(horizontal = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp)
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(0.dp)
         ) {
             items(categories, key = { it.id }) { tab ->
                 val isSelected = selectedCategory == tab.id && searchQuery.isEmpty()
@@ -204,7 +204,7 @@ fun EmojiPicker(
                         imageVector = tab.icon,
                         contentDescription = tab.name,
                         tint = if (isSelected) c.accent else c.textSecondary,
-                        modifier = Modifier.size(22.dp)
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }
@@ -228,7 +228,12 @@ fun EmojiPicker(
         HorizontalDivider(color = c.border, thickness = 0.5.dp)
 
         val title = if (searchQuery.isNotBlank()) "Résultats" else categories.firstOrNull { it.id == selectedCategory }?.name.orEmpty()
-        Text(title, color = c.textSecondary, fontSize = 12.sp, modifier = Modifier.padding(start = 14.dp, top = 6.dp))
+        Text(
+            title,
+            color = c.textSecondary,
+            fontSize = 11.sp,
+            modifier = Modifier.padding(start = 12.dp, top = 2.dp)
+        )
 
         if (displayedEmojis.isEmpty()) {
             Box(
@@ -251,7 +256,7 @@ fun EmojiPicker(
                 // S'adapte à la largeur : ~8 colonnes sur téléphone, davantage sur tablette
                 columns = GridCells.Adaptive(minSize = 44.dp),
                 modifier = Modifier.fillMaxWidth().weight(1f),
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {

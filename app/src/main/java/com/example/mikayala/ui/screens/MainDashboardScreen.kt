@@ -68,7 +68,16 @@ fun MainDashboardScreen(
 ) {
     val context = LocalContext.current
     // Tabs: 0: Chat, 1: Appels, 2: Espace Couple, 3: Coffre, 4: Réglages
-    var selectedTab by remember { mutableIntStateOf(0) }
+    var selectedTab by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(0) }
+    val tabBackStack = remember { mutableStateListOf<Int>() }
+    val navigateToTab: (Int) -> Unit = { newTab ->
+        if (newTab != selectedTab) {
+            tabBackStack.removeAll { it == newTab }
+            tabBackStack.add(selectedTab)
+            if (tabBackStack.size > 16) tabBackStack.removeAt(0)
+            selectedTab = newTab
+        }
+    }
     // Barre de navigation visible par défaut (masquable depuis le menu ⋮ pour le plein écran)
     var showNavBarInChat by remember { mutableStateOf(true) }
     var showNavDrawerSheet by remember { mutableStateOf(false) }
@@ -95,17 +104,17 @@ fun MainDashboardScreen(
         callScope.launch { repository.initiateSupabaseCall(isVideo) }
     }
 
-    BackHandler(enabled = showNavDrawerSheet || showPartnerProfileSheet || showOfflineP2PPage || showWallpaperScreen || selectedTab != 0) {
-        if (showWallpaperScreen) {
-            showWallpaperScreen = false
-        } else if (showNavDrawerSheet) {
-            showNavDrawerSheet = false
-        } else if (showPartnerProfileSheet) {
-            showPartnerProfileSheet = false
-        } else if (showOfflineP2PPage) {
-            showOfflineP2PPage = false
-        } else if (selectedTab != 0) {
-            selectedTab = 0
+    BackHandler(
+        enabled = showNavDrawerSheet || showPartnerProfileSheet || showOfflineP2PPage ||
+            showWallpaperScreen || tabBackStack.isNotEmpty() || selectedTab != 0
+    ) {
+        when {
+            showWallpaperScreen -> showWallpaperScreen = false
+            showOfflineP2PPage -> showOfflineP2PPage = false
+            showNavDrawerSheet -> showNavDrawerSheet = false
+            showPartnerProfileSheet -> showPartnerProfileSheet = false
+            tabBackStack.isNotEmpty() -> selectedTab = tabBackStack.removeAt(tabBackStack.lastIndex)
+            selectedTab != 0 -> selectedTab = 0
         }
     }
 
@@ -161,11 +170,11 @@ fun MainDashboardScreen(
                 }
             }
         } else if (isOpenChat) {
-            selectedTab = 0
+            navigateToTab(0)
         } else if (isOpenGames || isOpenNotes) {
-            selectedTab = 2
+            navigateToTab(2)
         } else if (isOpenCallsTab) {
-            selectedTab = 1
+            navigateToTab(1)
         }
         onClearIntentExtras()
     }
@@ -199,17 +208,8 @@ fun MainDashboardScreen(
         }
     }
 
-    if (showOfflineP2PPage) {
-        OfflineP2PLinkScreen(
-            repository = repository,
-            onBack = { showOfflineP2PPage = false },
-            onOpenChat = {
-                showOfflineP2PPage = false
-                selectedTab = 0
-            }
-        )
-        return
-    }
+    // OfflineP2PLinkScreen est affiché en superposition dans le Box racine pour ne pas perdre
+    // l'onglet actif, la section des paramètres ni la position de défilement au retour.
 
     val imeVisible = WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current) > 0
     var chatEmojiPanelOpen by remember { mutableStateOf(false) }
@@ -575,7 +575,7 @@ fun MainDashboardScreen(
                                 GlassNavBarItem(4, "Réglages", AppleSvgIcons.Settings, AppleSvgIcons.Settings)
                             ),
                             selectedIndex = selectedTab,
-                            onItemSelected = { selectedTab = it },
+                            onItemSelected = { navigateToTab(it) },
                             navBarStyle = userSettings.navBarStyle
                         )
                     }
@@ -766,7 +766,7 @@ fun MainDashboardScreen(
                                         .fillMaxWidth()
                                         .heightIn(min = 52.dp)
                                         .clickable {
-                                            selectedTab = tabIdx
+                                            navigateToTab(tabIdx)
                                             showNavDrawerSheet = false
                                         }
                                         .padding(horizontal = 14.dp, vertical = 10.dp),
@@ -854,10 +854,10 @@ fun MainDashboardScreen(
                 repository = repository,
                 onDismiss = { showPartnerProfileSheet = false },
                 onStartCall = { isVideo -> startOutgoingCall(isVideo) },
-                onOpenSearch = { selectedTab = 0; chatSearchMode = "search" },
+                onOpenSearch = { navigateToTab(0); chatSearchMode = "search" },
                 onJumpToMessage = { msgId ->
                     showPartnerProfileSheet = false
-                    selectedTab = 0
+                    navigateToTab(0)
                     pendingJumpMessageId = msgId
                 }
             )
@@ -874,6 +874,23 @@ fun MainDashboardScreen(
                 WallpaperScreen(
                     repository = repository,
                     onClose = { showWallpaperScreen = false }
+                )
+            }
+        }
+
+        if (showOfflineP2PPage) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(c.background)
+            ) {
+                OfflineP2PLinkScreen(
+                    repository = repository,
+                    onBack = { showOfflineP2PPage = false },
+                    onOpenChat = {
+                        showOfflineP2PPage = false
+                        navigateToTab(0)
+                    }
                 )
             }
         }

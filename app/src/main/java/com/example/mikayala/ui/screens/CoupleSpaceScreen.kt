@@ -32,6 +32,9 @@ import com.example.mikayala.ui.icons.AppleSvgIcons
 import com.example.mikayala.ui.screens.couple.CoupleCalendarView
 import com.example.mikayala.ui.screens.couple.CoupleGamesView
 import com.example.mikayala.ui.screens.couple.FloCycleTrackerView
+import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import com.example.mikayala.ui.screens.couple.LoveTimeView
 import kotlinx.coroutines.delay
 
@@ -39,7 +42,24 @@ import kotlinx.coroutines.delay
 fun CoupleSpaceScreen(
     repository: MikayalaRepository
 ) {
-    var selectedSubSection by remember { mutableIntStateOf(0) } // 0: Love Time, 1: Jeux & Complices, 2: Calendrier, 3: Cycle & Soins (Flo)
+    var selectedSubSection by rememberSaveable { mutableIntStateOf(0) } // 0: Love Time, 1: Jeux & Complices, 2: Calendrier, 3: Cycle & Soins (Flo)
+    val subSectionBackStack = remember { mutableStateListOf<Int>() }
+    val subSectionStateHolder = rememberSaveableStateHolder()
+    val navigateToSubSection: (Int) -> Unit = { target ->
+        if (target != selectedSubSection) {
+            subSectionBackStack.removeAll { it == target }
+            subSectionBackStack.add(selectedSubSection)
+            if (subSectionBackStack.size > 12) subSectionBackStack.removeAt(0)
+            selectedSubSection = target
+        }
+    }
+    BackHandler(enabled = subSectionBackStack.isNotEmpty() || selectedSubSection != 0) {
+        if (subSectionBackStack.isNotEmpty()) {
+            selectedSubSection = subSectionBackStack.removeAt(subSectionBackStack.lastIndex)
+        } else {
+            selectedSubSection = 0
+        }
+    }
 
     val coupleSpace by repository.activeCoupleSpace.collectAsState()
     val events by repository.allEvents.collectAsState()
@@ -105,7 +125,7 @@ fun CoupleSpaceScreen(
                         label = "hub_pill_scale_$index"
                     )
                     Surface(
-                        onClick = { selectedSubSection = index },
+                        onClick = { navigateToSubSection(index) },
                         shape = RoundedCornerShape(12.dp),
                         color = pillColor,
                         border = if (isSelected) BorderStroke(0.5.dp, palette.borderStrong) else null,
@@ -158,45 +178,47 @@ fun CoupleSpaceScreen(
             },
             label = "CoupleSpaceAnimatedContent"
         ) { section ->
-            when (section) {
-                0 -> {
-                    // 1. LOVE TIME 100% PERSONNALISABLE
-                    LoveTimeView(
-                        repository = repository,
-                        coupleSpace = coupleSpace,
-                        milestones = milestones,
-                        currentMillis = currentMillis
-                    )
-                }
-                1 -> {
-                    // 2. SUITE DE JEUX DE COUPLE RICHES (8 Jeux)
-                    CoupleGamesView(
-                        repository = repository,
-                        quizItems = quizItems,
-                        coupons = coupons,
-                        bucketList = bucketList,
-                        truthOrDareList = truthOrDareList,
-                        dilemmas = dilemmas,
-                        loveCapsules = loveCapsules
-                    )
-                }
-                2 -> {
-                    // 3. VRAI CALENDRIER ANNUEL & MENSUEL INTERACTIF
-                    CoupleCalendarView(
-                        repository = repository,
-                        events = events
-                    )
-                }
-                3 -> {
-                    // 4. CYCLE MENSTRUEL & SOINS STYLE FLO
-                    FloCycleTrackerView(
-                        repository = repository,
-                        cycleInfo = cycleInfo
-                    )
-                }
-                4 -> {
-                    // 5. PETITS MOTS : notifications envoyées au partenaire (sans message dans le chat)
-                    com.example.mikayala.ui.screens.couple.PartnerNotesView(repository = repository)
+            subSectionStateHolder.SaveableStateProvider(section) {
+                when (section) {
+                    0 -> {
+                        // 1. LOVE TIME 100% PERSONNALISABLE
+                        LoveTimeView(
+                            repository = repository,
+                            coupleSpace = coupleSpace,
+                            milestones = milestones,
+                            currentMillis = currentMillis
+                        )
+                    }
+                    1 -> {
+                        // 2. SUITE DE JEUX DE COUPLE RICHES (8 Jeux)
+                        CoupleGamesView(
+                            repository = repository,
+                            quizItems = quizItems,
+                            coupons = coupons,
+                            bucketList = bucketList,
+                            truthOrDareList = truthOrDareList,
+                            dilemmas = dilemmas,
+                            loveCapsules = loveCapsules
+                        )
+                    }
+                    2 -> {
+                        // 3. VRAI CALENDRIER ANNUEL & MENSUEL INTERACTIF
+                        CoupleCalendarView(
+                            repository = repository,
+                            events = events
+                        )
+                    }
+                    3 -> {
+                        // 4. CYCLE MENSTRUEL & SOINS STYLE FLO
+                        FloCycleTrackerView(
+                            repository = repository,
+                            cycleInfo = cycleInfo
+                        )
+                    }
+                    4 -> {
+                        // 5. PETITS MOTS : notifications envoyées au partenaire (sans message dans le chat)
+                        com.example.mikayala.ui.screens.couple.PartnerNotesView(repository = repository)
+                    }
                 }
             }
         }
