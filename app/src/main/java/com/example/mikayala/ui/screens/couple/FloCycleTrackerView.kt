@@ -22,6 +22,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -77,15 +79,23 @@ private fun CycleTrackerContent(
     var logDayTarget by remember { mutableStateOf<Pair<String, Long>?>(null) }
     var startPeriodConfirmMs by remember { mutableStateOf<Long?>(null) }
 
-    var partnerViewPref by remember(cycleInfo.ownerId) {
+    var partnerViewPref by remember(cycleInfo.ownerId, cycleInfo.isConfigured) {
         mutableStateOf(repository.isCyclePartnerView())
     }
-    val me = remember { repository.resolveCoupleMembers().first }
+    val coupleSpace by repository.activeCoupleSpace.collectAsState()
+    androidx.compose.runtime.LaunchedEffect(coupleSpace.id) {
+        if (coupleSpace.isPaired && coupleSpace.id.isNotBlank()) {
+            repository.refreshCoupleItemsNow()
+        }
+    }
+    val me = remember(coupleSpace, cycleInfo.ownerId) {
+        repository.resolveCoupleMembers().first.ifBlank { prefs.getString("user_id", "").orEmpty() }
+    }
     val readOnly = when {
         cycleInfo.ownerId.isNotBlank() && me.isNotBlank() -> cycleInfo.ownerId != me
         else -> partnerViewPref
     }
-    val needsOwnerChoice = cycleInfo.ownerId.isBlank() && !prefs.contains("cycle_is_partner_view")
+    val needsOwnerChoice = !cycleInfo.isConfigured && cycleInfo.ownerId.isBlank() && !prefs.contains("cycle_is_partner_view")
 
     val today = remember(cycleInfo) { CycleMath.today(cycleInfo) }
 

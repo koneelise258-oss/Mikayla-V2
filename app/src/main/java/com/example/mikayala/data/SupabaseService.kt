@@ -1675,6 +1675,21 @@ class SupabaseService(
         try { JSONArray(r.body ?: "[]") } catch (_: Exception) { null }
     }
 
+    /** Récupère un élément précis de l'espace couple (ex. « cycle ») indépendamment du curseur. */
+    suspend fun fetchCoupleItemById(coupleId: String, itemId: String): JSONArray? = withContext(Dispatchers.IO) {
+        if (!isConfigured() || coupleId.isBlank() || itemId.isBlank()) return@withContext null
+        if (userAccessTokenOrNull() == null) return@withContext null
+        val encodedId = java.net.URLEncoder.encode(itemId, "UTF-8")
+        val r = executeGetResult(
+            "/rest/v1/couple_items?couple_id=eq.$coupleId&item_id=eq.$encodedId&select=item_id,kind,payload,deleted,updated_at&limit=1"
+        )
+        if (!r.ok) {
+            Log.w("SupabaseService", "[COUPLE_SYNC] fetchById $itemId HTTP ${r.code}: ${r.error}")
+            return@withContext null
+        }
+        try { JSONArray(r.body ?: "[]") } catch (_: Exception) { null }
+    }
+
     data class HttpResult(val code: Int, val body: String?, val error: String?) {
         val ok: Boolean get() = code in 200..299
     }

@@ -318,7 +318,7 @@ class MikayalaRepository(private val context: Context) {
 
     init {
         // Chiffrement de bout en bout : clés de ce téléphone (créées au premier lancement)
-        try { com.example.mikayala.util.E2ECrypto.init(context) } catch (_: Exception) {}
+        try { com.example.mikayala.util.E2ECrypto.init(context) } catch (_: Throwable) {}
         val savedSupaUrl = prefs.getString("supabase_url", "").orEmpty()
         val savedSupaKey = prefs.getString("supabase_key", "").orEmpty()
         if (savedSupaUrl.isNotBlank() && savedSupaKey.isNotBlank()) {
@@ -331,7 +331,7 @@ class MikayalaRepository(private val context: Context) {
             _userSettings.collect { com.example.mikayala.data.UiPreferencesStore.save(prefs, it) }
         }
         repositoryScope.launch {
-            try { com.example.mikayala.util.ScheduledMessages.rescheduleAll(context) } catch (_: Exception) {}
+            try { com.example.mikayala.util.ScheduledMessages.rescheduleAll(context) } catch (_: Throwable) {}
         }
         val storedUserId = prefs.getString("user_id", "") ?: ""
         val storedToken = prefs.getString("access_token", "") ?: ""
@@ -3555,7 +3555,7 @@ class MikayalaRepository(private val context: Context) {
 
     private inline fun <reified T> restoreList(key: String, flow: MutableStateFlow<List<T>>) {
         val raw = prefs.getString(key, null) ?: return
-        try { flow.value = localGamesJson.decodeFromString(kotlinx.serialization.serializer<List<T>>(), raw) } catch (e: Exception) {
+        try { flow.value = localGamesJson.decodeFromString(kotlinx.serialization.serializer<List<T>>(), raw) } catch (e: Throwable) {
             Log.w("MikayalaRepo", "Lecture impossible de $key : ${e.message}")
         }
     }
@@ -3576,7 +3576,7 @@ class MikayalaRepository(private val context: Context) {
 
     private inline fun <reified T> restoreValue(key: String, flow: MutableStateFlow<T>) {
         val raw = prefs.getString(key, null) ?: return
-        try { flow.value = localGamesJson.decodeFromString(kotlinx.serialization.serializer<T>(), raw) } catch (e: Exception) {
+        try { flow.value = localGamesJson.decodeFromString(kotlinx.serialization.serializer<T>(), raw) } catch (e: Throwable) {
             Log.w("MikayalaRepo", "Lecture impossible de $key : ${e.message}")
         }
     }
@@ -3877,20 +3877,51 @@ class MikayalaRepository(private val context: Context) {
         }
     }
 
+    @Volatile private var cycleNeedsE2ERetry = false
+
+    private fun resolveMyCycleUserId(): String =
+        resolveCoupleMembers().first.ifBlank { prefs.getString("user_id", "").orEmpty() }
+
+    /** Force une synchronisation immédiate de l'espace couple (ex. ouverture de l'onglet Cycle). */
+    fun refreshCoupleItemsNow() {
+        val couple = _coupleSpace.value
+        if (!couple.isPaired || couple.id.isBlank()) return
+        lastCoupleItemsSyncAt = System.currentTimeMillis()
+        repositoryScope.launch {
+            try { syncCoupleItems(couple.id) } catch (e: Exception) { Log.w("CoupleSync", "refreshCoupleItemsNow: ${e.message}") }
+        }
+    }
+
     private fun pushCycle() {
-        val c = _cycleInfo.value
-        val me = resolveCoupleMembers().first
-        if (me.isBlank() || c.ownerId != me) return // seule la personne concernée publie
+        val current = _cycleInfo.value
+        val me = resolveMyCycleUserId()
+        val couple = _coupleSpace.value
+        if (!current.isConfigured) return
+        if (me.isBlank() || !couple.isPaired || couple.id.isBlank()) {
+            prefs.edit().putBoolean("cycle_dirty_push", true).apply()
+            return
+        }
+        val partnerView = prefs.getBoolean("cycle_is_partner_view", false)
+        // Si ownerId est encore vide (ancien profil ou saisie hors ligne), on l'attribue à ce téléphone
+        val c = if (current.ownerId.isBlank() && !partnerView) {
+            current.copy(ownerId = me).also { _cycleInfo.value = it }
+        } else {
+            current
+        }
+        if (c.ownerId != me) return // seule la personne concernée publie
+        prefs.edit().putBoolean("cycle_dirty_push", false).apply()
         fun json(i: MenstrualCycleInfo) = localGamesJson.encodeToString(MenstrualCycleInfo.serializer(), i)
         val withoutLogs = c.copy(dailyLogs = emptyMap())
+        // Résumé phase/dates toujours lisible par le partenaire même avant l'échange des clés E2E ;
+        // les symptômes et notes (dailyLogs) ne partent JAMAIS en clair.
+        val payloadObj = org.json.JSONObject(json(withoutLogs))
         val encrypted = com.example.mikayala.util.E2ECrypto.encrypt(json(if (c.shareMode == "all") c else withoutLogs))
-        // Sans chiffrement disponible, les symptômes et les notes ne partent jamais
-        val payload = if (encrypted != null) org.json.JSONObject().put("e2e", encrypted).toString() else json(withoutLogs)
-        pushCoupleItem("cycle", "cycle", payload)
+        if (encrypted != null) payloadObj.put("e2e", encrypted)
+        pushCoupleItem("cycle", "cycle", payloadObj.toString())
     }
 
     fun isCyclePartnerView(): Boolean {
-        val me = resolveCoupleMembers().first
+        val me = resolveMyCycleUserId()
         val owner = _cycleInfo.value.ownerId
         if (owner.isNotBlank() && me.isNotBlank()) return owner != me
         return prefs.getBoolean("cycle_is_partner_view", false)
@@ -3898,12 +3929,25 @@ class MikayalaRepository(private val context: Context) {
 
     fun setCyclePartnerView(partnerView: Boolean) {
         prefs.edit().putBoolean("cycle_is_partner_view", partnerView).apply()
+        if (partnerView) {
+            val current = _cycleInfo.value
+            val me = resolveMyCycleUserId()
+            // Si ce téléphone s'était attribué le cycle par erreur, on libère le rôle localement et on recharge celui du partenaire
+            if (current.ownerId.isBlank() || (me.isNotBlank() && current.ownerId == me)) {
+                _cycleInfo.value = current.copy(ownerId = "", isConfigured = false, dailyLogs = emptyMap())
+            }
+            prefs.edit().putBoolean("cycle_dirty_push", false).apply()
+            refreshCoupleItemsNow()
+        }
     }
 
     fun setCycleOwnerToMe() {
-        val me = resolveCoupleMembers().first
+        val me = resolveMyCycleUserId()
         prefs.edit().putBoolean("cycle_is_partner_view", false).apply()
-        if (me.isBlank()) return
+        if (me.isBlank()) {
+            prefs.edit().putBoolean("cycle_dirty_push", true).apply()
+            return
+        }
         _cycleInfo.value = _cycleInfo.value.copy(ownerId = me)
         pushCycle() // remplace sur le serveur l'ancienne version non chiffrée
     }
@@ -3966,6 +4010,7 @@ class MikayalaRepository(private val context: Context) {
 
     private suspend fun syncCoupleItems(coupleId: String) {
         val cursorKey = "couple_items_cursor_$coupleId"
+        val cycleV2Key = "cycle_sync_v2_$coupleId"
         var cursor = prefs.getString(cursorKey, null)
         if (cursor == null) {
             // Première fois : on récupère d'abord ce que le partenaire a déjà partagé,
@@ -3975,7 +4020,7 @@ class MikayalaRepository(private val context: Context) {
             for (i in 0 until existing.length()) remoteIds.add(existing.optJSONObject(i)?.optString("item_id").orEmpty())
             applyCoupleItems(existing)
             // Le cycle et le temps ensemble locaux ne sont envoyés que si le partenaire n'en a pas
-            if (_cycleInfo.value.isConfigured && "cycle" !in remoteIds) pushCycle()
+            if (_cycleInfo.value.isConfigured && "cycle" !in remoteIds && !prefs.getBoolean("cycle_is_partner_view", false)) pushCycle()
             if (_coupleSpace.value.anniversaryDate > 0L && "love_time" !in remoteIds) {
                 pushCoupleItem(
                     "love_time", "love_time",
@@ -3984,14 +4029,40 @@ class MikayalaRepository(private val context: Context) {
             }
             seedLocalCoupleItems(coupleId)
             cursor = lastUpdatedAt(existing) ?: "1970-01-01T00:00:00Z"
-            prefs.edit().putString(cursorKey, cursor).apply()
+            prefs.edit().putString(cursorKey, cursor).putBoolean(cycleV2Key, true).apply()
             return
         }
         flushPendingCoupleItems(coupleId)
-        val rows = supabaseService.fetchCoupleItems(coupleId, cursor) ?: return
-        if (rows.length() == 0) return
-        applyCoupleItems(rows)
-        lastUpdatedAt(rows)?.let { prefs.edit().putString(cursorKey, it).apply() }
+        val rows = supabaseService.fetchCoupleItems(coupleId, cursor)
+        if (rows != null && rows.length() > 0) {
+            applyCoupleItems(rows)
+            lastUpdatedAt(rows)?.let { prefs.edit().putString(cursorKey, it).apply() }
+        }
+        // Rattrapage dédié du cycle : si pas encore reçu, sans propriétaire, ancien format, ou clé E2E en attente
+        val localCycle = _cycleInfo.value
+        val needsCycleRepair = !prefs.getBoolean(cycleV2Key, false)
+        val needsCycleFetch = needsCycleRepair || !localCycle.isConfigured || localCycle.ownerId.isBlank() || cycleNeedsE2ERetry
+        val dirtyPush = prefs.getBoolean("cycle_dirty_push", false)
+        if (needsCycleFetch) {
+            val remoteCycleRows = supabaseService.fetchCoupleItemById(coupleId, "cycle")
+            if (remoteCycleRows != null) {
+                if (remoteCycleRows.length() > 0) {
+                    applyCoupleItems(remoteCycleRows)
+                }
+                val after = _cycleInfo.value
+                val me = resolveMyCycleUserId()
+                val partnerView = prefs.getBoolean("cycle_is_partner_view", false)
+                val shouldPush = after.isConfigured && !partnerView && (
+                    remoteCycleRows.length() == 0 ||
+                        dirtyPush ||
+                        (needsCycleRepair && (after.ownerId.isBlank() || (me.isNotBlank() && after.ownerId == me)))
+                    )
+                if (shouldPush) pushCycle()
+                if (needsCycleRepair) prefs.edit().putBoolean(cycleV2Key, true).apply()
+            }
+        } else if (dirtyPush && localCycle.isConfigured && !prefs.getBoolean("cycle_is_partner_view", false)) {
+            pushCycle()
+        }
     }
 
     private fun lastUpdatedAt(rows: org.json.JSONArray): String? {
@@ -4033,14 +4104,35 @@ class MikayalaRepository(private val context: Context) {
                     "milestone" -> _milestones.upsertOrRemove(id, deleted, { it.id }) { localGamesJson.decodeFromString(LoveMilestoneEntity.serializer(), payload) }
                     "capsule" -> _loveCapsules.upsertOrRemove(id, deleted, { it.id }) { localGamesJson.decodeFromString(LoveCapsuleEntity.serializer(), payload) }
                     "cycle" -> if (!deleted) {
-                        val raw = org.json.JSONObject(payload).optString("e2e")
-                        val clear = if (raw.isBlank()) payload else com.example.mikayala.util.E2ECrypto.decrypt(raw)
+                        val obj = org.json.JSONObject(payload)
+                        val raw = obj.optString("e2e")
+                        val decrypted = if (raw.isBlank()) null else com.example.mikayala.util.E2ECrypto.decrypt(raw)
+                        // Si le déchiffrement E2E échoue (clé pas encore reçue ou téléphone réinstallé),
+                        // on lit quand même le résumé phase/dates en clair (sans dailyLogs) pour ne jamais bloquer le partage.
+                        val hasPlainSummary = obj.has("lastPeriodStartDate") && obj.has("cycleLengthDays")
+                        val clear = when {
+                            raw.isBlank() -> payload
+                            decrypted != null -> {
+                                cycleNeedsE2ERetry = false
+                                decrypted
+                            }
+                            hasPlainSummary -> {
+                                cycleNeedsE2ERetry = true
+                                payload
+                            }
+                            else -> {
+                                cycleNeedsE2ERetry = true
+                                null
+                            }
+                        }
                         if (clear != null) {
-                            val received = localGamesJson.decodeFromString(MenstrualCycleInfo.serializer(), clear)
+                            val decoded = localGamesJson.decodeFromString(MenstrualCycleInfo.serializer(), clear)
+                            val received = if (decrypted == null && raw.isNotBlank()) decoded.copy(dailyLogs = emptyMap()) else decoded
                             val local = _cycleInfo.value
-                            val me = resolveCoupleMembers().first
+                            val me = resolveMyCycleUserId()
+                            val partnerView = prefs.getBoolean("cycle_is_partner_view", false)
                             // Mon cycle : ce téléphone fait foi. Ne jamais effacer mes notes avec la version partagée.
-                            val keepMine = local.ownerId.isNotBlank() && local.ownerId == me && local.isConfigured
+                            val keepMine = local.ownerId.isNotBlank() && me.isNotBlank() && local.ownerId == me && local.isConfigured && !partnerView
                             if (!keepMine) {
                                 val remote = if (received.isConfigured && received.cycleLengthDays > 0) {
                                     val today = com.example.mikayala.util.CycleMath.today(received)
@@ -4224,7 +4316,7 @@ class MikayalaRepository(private val context: Context) {
     // --- Flo-style Cycle & Care Actions ---
     fun updateFloCycleSettings(startDate: Long, cycleLength: Int, periodDuration: Int) {
         val current = _cycleInfo.value
-        val me = resolveCoupleMembers().first
+        val me = resolveMyCycleUserId()
         val safeLength = cycleLength.coerceIn(18, 60)
         val safePeriod = periodDuration.coerceIn(2, 12)
         val starts = (current.periodStarts + startDate)
@@ -4245,7 +4337,7 @@ class MikayalaRepository(private val context: Context) {
             daysUntilNextPeriod = today.daysToPeriod,
             partnerCareAdvice = advice,
             isConfigured = true,
-            ownerId = current.ownerId.ifBlank { me }
+            ownerId = me.ifBlank { current.ownerId }
         )
         prefs.edit().putBoolean("cycle_is_partner_view", false).apply()
         scheduleCycleReminder()
@@ -4253,12 +4345,15 @@ class MikayalaRepository(private val context: Context) {
     }
 
     fun saveCycleDailyLog(log: CycleDailyLogEntity) {
-        val me = resolveCoupleMembers().first
+        val me = resolveMyCycleUserId()
         val current = _cycleInfo.value
         if (current.ownerId.isNotBlank() && me.isNotBlank() && current.ownerId != me) return
         val currentLogs = current.dailyLogs.toMutableMap()
         currentLogs[log.dateKey] = log
-        _cycleInfo.value = current.copy(dailyLogs = currentLogs)
+        _cycleInfo.value = current.copy(
+            dailyLogs = currentLogs,
+            ownerId = current.ownerId.ifBlank { me }
+        )
         pushCycle()
     }
 

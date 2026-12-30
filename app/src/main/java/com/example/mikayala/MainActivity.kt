@@ -115,22 +115,28 @@ class MainActivity : FragmentActivity() {
                             androidx.lifecycle.Lifecycle.Event.ON_STOP -> {
                                 backgroundSince[0] = System.currentTimeMillis()
                                 com.example.mikayala.util.AppForeground.isResumed = false
-                                repository.flushMessagesCacheNow()
-                                repository.onAppBackground()
+                                if (::repository.isInitialized) {
+                                    repository.flushMessagesCacheNow()
+                                    repository.onAppBackground()
+                                }
                             }
                             androidx.lifecycle.Lifecycle.Event.ON_START -> {
                                 // Retour au premier plan : présence + récupération de tout ce qui est arrivé
                                 com.example.mikayala.util.AppForeground.isResumed = true
-                                if (::repository.isInitialized) repository.checkCallsNow()
-                                repository.onAppForeground()
-                                val s = repository.userSettings.value
-                                val since = backgroundSince[0]
-                                backgroundSince[0] = 0L
-                                if (since > 0L && navigationState == AppNavigationState.MAIN_APP &&
-                                    s.hasLocalPassword && s.lockTimeoutSeconds >= 0 &&
-                                    System.currentTimeMillis() - since >= maxOf(s.lockTimeoutSeconds * 1000L, 5_000L) // « immédiat » = 5 s de grâce (sélecteur de photo, caméra)
-                                ) {
-                                    navigationState = AppNavigationState.LOCK
+                                if (::repository.isInitialized) {
+                                    repository.checkCallsNow()
+                                    repository.onAppForeground()
+                                    val s = repository.userSettings.value
+                                    val since = backgroundSince[0]
+                                    backgroundSince[0] = 0L
+                                    if (since > 0L && navigationState == AppNavigationState.MAIN_APP &&
+                                        s.hasLocalPassword && s.lockTimeoutSeconds >= 0 &&
+                                        System.currentTimeMillis() - since >= maxOf(s.lockTimeoutSeconds * 1000L, 5_000L) // « immédiat » = 5 s de grâce (sélecteur de photo, caméra)
+                                    ) {
+                                        navigationState = AppNavigationState.LOCK
+                                    }
+                                } else {
+                                    backgroundSince[0] = 0L
                                 }
                             }
                             else -> {}
