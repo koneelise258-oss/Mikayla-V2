@@ -975,6 +975,7 @@ class SupabaseService(
         onDelete: (String) -> Unit,
         onTyping: (String, Boolean) -> Unit,
         onRecording: (String, Boolean) -> Unit,
+        onSpaceChanged: (String) -> Unit = {},
         onSubscribed: () -> Unit = {}
     ) {
         if (!isConfigured() || coupleId.isEmpty()) return
@@ -1107,6 +1108,19 @@ class SupabaseService(
                     }
                 }
 
+                // Espace couple ou coffre modifié par le partenaire : simple signal, sans aucun contenu
+                launch {
+                    channel.broadcastFlow<JsonObject>(event = "space_changed").collect { payload ->
+                        try {
+                            val senderId = payload["userId"]?.jsonPrimitive?.contentOrNull ?: ""
+                            val area = payload["area"]?.jsonPrimitive?.contentOrNull ?: ""
+                            if (senderId.isNotEmpty() && senderId != myUserId) onSpaceChanged(area)
+                        } catch (e: Exception) {
+                            Log.e("SupabaseRealtime", "Space payload error: ${e.message}")
+                        }
+                    }
+                }
+
                 channel.subscribe(blockUntilSubscribed = false)
             } catch (e: Exception) {
                 Log.e("SupabaseRealtime", "[REALTIME] Subscription failed: ${e.message}")
@@ -1127,6 +1141,25 @@ class SupabaseService(
                 )
             } catch (e: Exception) {
                 Log.e("SupabaseRealtime", "Failed to broadcast typing: ${e.message}")
+            }
+        }
+    }
+
+    /** Prévient le téléphone du partenaire qu'il y a du nouveau à récupérer ([area] : "items" ou "vault"). */
+    fun broadcastSpaceChanged(area: String, myUserId: String) {
+        val channel = activeRealtimeChannel ?: return
+        if (myUserId.isEmpty() || channel.status.value != RealtimeChannel.Status.SUBSCRIBED) return
+        realtimeScope.launch {
+            try {
+                channel.broadcast(
+                    event = "space_changed",
+                    message = buildJsonObject {
+                        put("userId", myUserId)
+                        put("area", area)
+                    }
+                )
+            } catch (e: Exception) {
+                Log.w("SupabaseRealtime", "Failed to broadcast space change: ${e.message}")
             }
         }
     }
