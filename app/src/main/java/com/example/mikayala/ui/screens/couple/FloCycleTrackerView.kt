@@ -85,7 +85,7 @@ private fun CycleTrackerContent(
         cycleInfo.ownerId.isNotBlank() && me.isNotBlank() -> cycleInfo.ownerId != me
         else -> partnerViewPref
     }
-    val needsOwnerChoice = cycleInfo.ownerId.isBlank() && !prefs.contains("cycle_is_partner_view")
+    val needsOwnerChoice = cycleInfo.ownerId.isBlank() && !prefs.getBoolean("cycle_is_partner_view", false)
 
     val today = remember(cycleInfo) { CycleMath.today(cycleInfo) }
 
