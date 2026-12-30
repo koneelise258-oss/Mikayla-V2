@@ -1,7 +1,9 @@
 package com.example.mikayala.call
 
 import android.content.Context
+import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.os.Build
 import android.util.Log
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -15,6 +17,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import org.webrtc.AudioTrack
@@ -50,24 +54,24 @@ interface CallSignaling {
 /**
  * Appel audio/vidéo réel entre les deux téléphones (WebRTC, pair à pair).
  *
- * Signalisation volontairement simple et robuste, sans serveur supplémentaire :
- * - l'appelant crée l'offre, attend la fin de la collecte réseau (ICE) puis l'écrit dans call_signals.offer_sdp ;
- * - l'appelé, quand il décroche, lit l'offre, crée la réponse et l'écrit dans answer_sdp (statut « active ») ;
- * - chacun surveille ensuite le statut (raccroché, refusé, annulé).
- * Les adresses réseau sont incluses dans les descriptions de session : aucun échange de candidats séparé.
+ * - Survit au bouton Accueil, au changement d'application et à la rotation : piloté par [CallForegroundService].
+ * - Permet de passer facilement d'un appel vocal à un appel vidéo (renégociation SDP sur call_signals).
  */
 class WebRtcCall(
     context: Context,
-    private val callId: String,
-    private val isCaller: Boolean,
+    val callId: String,
+    val isCaller: Boolean,
     val isVideo: Boolean,
     private val signaling: CallSignaling,
-    private val partnerName: String = ""
+    val partnerName: String = "",
+    val partnerAvatarUrl: String = ""
 ) {
     enum class State { PREPARING, RINGING, CONNECTING, CONNECTED, ENDED, FAILED }
 
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val sdpMutex = Mutex()
+
     private val _state = MutableStateFlow(State.PREPARING)
     val state: StateFlow<State> = _state.asStateFlow()
 
@@ -79,6 +83,13 @@ class WebRtcCall(
     val remoteVideo: StateFlow<VideoTrack?> = _remoteVideo.asStateFlow()
     private val _localVideo = MutableStateFlow<VideoTrack?>(null)
     val localVideo: StateFlow<VideoTrack?> = _localVideo.asStateFlow()
+
+    private val _videoActive = MutableStateFlow(isVideo)
+    /** Vrai dès que l'appel comporte de la vidéo (initialement ou après passage audio → vidéo). */
+    val videoActive: StateFlow<Boolean> = _videoActive.asStateFlow()
+
+    private val _upgradingVideo = MutableStateFlow(false)
+    val upgradingVideo: StateFlow<Boolean> = _upgradingVideo.asStateFlow()
 
     private val _micOn = MutableStateFlow(true)
     val micOn: StateFlow<Boolean> = _micOn.asStateFlow()
@@ -102,21 +113,40 @@ class WebRtcCall(
     private var videoSource: VideoSource? = null
     private var capturer: CameraVideoCapturer? = null
     private var textureHelper: SurfaceTextureHelper? = null
-    private val gatheringDone = CompletableDeferred<Unit>()
+    @Volatile private var gatheringDone = CompletableDeferred<Unit>()
     private var mainJob: Job? = null
     @Volatile private var finished = false
+    @Volatile private var started = false
+
+    // Suivi SDP pour la renégociation audio ↔ vidéo sans nouvelle colonne SQL
+    @Volatile private var lastLocalOfferSdp: String = ""
+    @Volatile private var lastRemoteOfferSdp: String = ""
+    @Volatile private var lastRemoteAnswerSdp: String = ""
+    @Volatile private var awaitingRenegotiationAnswer: Boolean = false
 
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private var previousAudioMode = AudioManager.MODE_NORMAL
 
+    fun isFinished(): Boolean = finished
+
     fun start() {
-        CallForegroundService.start(appContext, this, partnerName)
+        synchronized(this) {
+            if (started || finished) return
+            started = true
+        }
+        CallForegroundService.start(
+            context = appContext,
+            call = this,
+            partnerName = partnerName,
+            isIncoming = !isCaller,
+            partnerAvatarUrl = partnerAvatarUrl
+        )
         mainJob = scope.launch {
             try {
                 setupMedia()
                 if (isCaller) runCaller() else runCallee()
                 monitorUntilEnd()
-            } catch (e: kotlinx.coroutines.CancellationException) {
+            } catch (_: kotlinx.coroutines.CancellationException) {
                 // fin normale
             } catch (e: Exception) {
                 Log.e(TAG, "Appel en échec : ${e.message}", e)
@@ -162,15 +192,9 @@ class WebRtcCall(
 
         previousAudioMode = audioManager.mode
         audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
-        @Suppress("DEPRECATION")
-        audioManager.isSpeakerphoneOn = _speakerOn.value
+        applySpeaker(_speakerOn.value)
     }
 
-    /**
-     * Relais TURN (Cloudflare, via la fonction Supabase turn-credentials). Indispensable en 4G :
-     * les opérateurs bloquent souvent la connexion directe entre deux téléphones.
-     * En cas d'échec, l'appel tente quand même la connexion directe.
-     */
     private suspend fun fetchRelayServers(): List<PeerConnection.IceServer> {
         val raw = try {
             withTimeoutOrNull(5_000L) { signaling.iceServers() }
@@ -205,34 +229,44 @@ class WebRtcCall(
         }
     }
 
-    private fun startCamera(f: PeerConnectionFactory) {
-        try {
-            // Petits téléphones (Android Go, ex. Infinix Hot 8 Lite) : Camera2 souvent non supporté,
-            // on passe alors par l'ancienne API Camera1 au lieu de ne pas avoir de vidéo du tout.
+    private fun startCamera(f: PeerConnectionFactory): Boolean {
+        if (_localVideo.value != null) {
+            _localVideo.value?.setEnabled(true)
+            _cameraOn.value = true
+            return true
+        }
+        return try {
             val enumerator: org.webrtc.CameraEnumerator =
                 if (Camera2Enumerator.isSupported(appContext)) Camera2Enumerator(appContext)
                 else org.webrtc.Camera1Enumerator(false)
             val name = enumerator.deviceNames.firstOrNull { enumerator.isFrontFacing(it) }
-                ?: enumerator.deviceNames.firstOrNull() ?: return
+                ?: enumerator.deviceNames.firstOrNull() ?: return false
             _frontCamera.value = enumerator.isFrontFacing(name)
-            val cap = enumerator.createCapturer(name, null) ?: return
+            val cap = enumerator.createCapturer(name, null) ?: return false
             val helper = SurfaceTextureHelper.create("mik_capture", eglBase.eglBaseContext)
             val source = f.createVideoSource(false)
             cap.initialize(helper, appContext, source.capturerObserver)
             cap.startCapture(640, 480, 24)
             val track = f.createVideoTrack("mik_video", source)
-            peer?.addTrack(track, listOf("mik"))
+            val existingSender = peer?.senders?.firstOrNull { it.track()?.kind() == "video" }
+            if (existingSender != null) {
+                existingSender.setTrack(track, true)
+            } else {
+                peer?.addTrack(track, listOf("mik"))
+            }
             capturer = cap; textureHelper = helper; videoSource = source
             _localVideo.value = track
+            _cameraOn.value = true
+            true
         } catch (e: Exception) {
             Log.w(TAG, "Caméra indisponible : ${e.message}")
             _cameraOn.value = false
+            false
         }
     }
 
     // ------------------------------------------------------------ signalisation
 
-    // Tonalité « ça sonne » (bip… bip…) chez l'appelant, comme un appel téléphonique classique
     private var ringback: android.media.ToneGenerator? = null
 
     private fun startRingback() {
@@ -257,16 +291,19 @@ class WebRtcCall(
     private suspend fun runCaller() {
         _state.value = State.RINGING
         startRingback()
-        val offer = createSdp(offer = true)
-        setSdp(local = true, desc = offer)
-        awaitGathering()
-        val sdp = peer?.localDescription?.description ?: offer.description
+        val sdp = sdpMutex.withLock {
+            gatheringDone = CompletableDeferred()
+            val offer = createSdp(offer = true, wantVideo = _videoActive.value)
+            setSdp(local = true, desc = offer)
+            awaitGathering()
+            (peer?.localDescription?.description ?: offer.description).also {
+                lastLocalOfferSdp = it
+            }
+        }
         if (!signaling.update(callId, JSONObject().put("offer_sdp", sdp))) {
-            // Une nouvelle tentative, puis échec franc
             delay(1000)
             if (!signaling.update(callId, JSONObject().put("offer_sdp", sdp))) throw IllegalStateException("offre non enregistrée")
         }
-        // Attente de la réponse (45 s de sonnerie, puis « Pas de réponse » → appel manqué chez le partenaire)
         val deadline = System.currentTimeMillis() + RING_TIMEOUT_MS
         while (!finished && System.currentTimeMillis() < deadline) {
             val row = signaling.fetch(callId)
@@ -280,7 +317,10 @@ class WebRtcCall(
             if (answer != null) {
                 stopRingback()
                 _state.value = State.CONNECTING
-                setSdp(local = false, desc = SessionDescription(SessionDescription.Type.ANSWER, answer))
+                sdpMutex.withLock {
+                    lastRemoteAnswerSdp = answer
+                    setSdp(local = false, desc = SessionDescription(SessionDescription.Type.ANSWER, answer))
+                }
                 return
             }
             delay(1000)
@@ -293,7 +333,6 @@ class WebRtcCall(
 
     private suspend fun runCallee() {
         _state.value = State.CONNECTING
-        // L'offre peut arriver quelques secondes après la sonnerie
         var offer: String? = null
         val deadline = System.currentTimeMillis() + 25_000L
         while (!finished && offer == null && System.currentTimeMillis() < deadline) {
@@ -312,11 +351,17 @@ class WebRtcCall(
             finish(State.FAILED, remoteStatus = "ended")
             return
         }
-        setSdp(local = false, desc = SessionDescription(SessionDescription.Type.OFFER, offer))
-        val answer = createSdp(offer = false)
-        setSdp(local = true, desc = answer)
-        awaitGathering()
-        val sdp = peer?.localDescription?.description ?: answer.description
+        val sdp = sdpMutex.withLock {
+            lastRemoteOfferSdp = offer
+            setSdp(local = false, desc = SessionDescription(SessionDescription.Type.OFFER, offer))
+            gatheringDone = CompletableDeferred()
+            val answer = createSdp(offer = false, wantVideo = _videoActive.value)
+            setSdp(local = true, desc = answer)
+            awaitGathering()
+            (peer?.localDescription?.description ?: answer.description).also {
+                lastRemoteAnswerSdp = it
+            }
+        }
         val ok = signaling.update(
             callId,
             JSONObject().put("answer_sdp", sdp).put("status", "active").put("answered_at", System.currentTimeMillis())
@@ -324,11 +369,11 @@ class WebRtcCall(
         if (!ok) throw IllegalStateException("réponse non enregistrée")
     }
 
-    /** Surveille la fin de l'appel côté partenaire, et l'échec de connexion. */
+    /** Surveille la fin de l'appel côté partenaire, la renégociation vidéo et l'échec de connexion. */
     private suspend fun monitorUntilEnd() {
         val connectDeadline = System.currentTimeMillis() + 30_000L
         while (!finished) {
-            delay(2000)
+            delay(1500)
             if (finished) break
             val row = signaling.fetch(callId)
             val status = row?.optString("status").orEmpty()
@@ -342,18 +387,131 @@ class WebRtcCall(
                 finish(State.FAILED, remoteStatus = "ended")
                 break
             }
+            handleVideoRenegotiation(row)
+        }
+    }
+
+    private suspend fun handleVideoRenegotiation(row: JSONObject?) {
+        if (row == null || finished) return
+        val callType = row.optString("call_type").orEmpty()
+        val offerSdp = row.optString("offer_sdp").orEmpty().takeIf { it.isNotBlank() && it != "null" }
+        val answerSdp = row.optString("answer_sdp").orEmpty().takeIf { it.isNotBlank() && it != "null" }
+
+        // 1) Réponse à notre propre demande de passage en vidéo
+        if (awaitingRenegotiationAnswer && answerSdp != null && answerSdp != lastRemoteAnswerSdp) {
+            try {
+                sdpMutex.withLock {
+                    if (peer?.signalingState() == PeerConnection.SignalingState.HAVE_LOCAL_OFFER) {
+                        setSdp(local = false, desc = SessionDescription(SessionDescription.Type.ANSWER, answerSdp))
+                        lastRemoteAnswerSdp = answerSdp
+                        awaitingRenegotiationAnswer = false
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Réponse renégociation vidéo ignorée : ${e.message}")
+            }
+            return
+        }
+
+        // 2) Le partenaire a activé la vidéo et envoyé une nouvelle offre SDP
+        if (callType == "video" &&
+            !awaitingRenegotiationAnswer &&
+            offerSdp != null &&
+            offerSdp != lastRemoteOfferSdp &&
+            offerSdp != lastLocalOfferSdp &&
+            peer?.signalingState() == PeerConnection.SignalingState.STABLE
+        ) {
+            try {
+                sdpMutex.withLock {
+                    lastRemoteOfferSdp = offerSdp
+                    setSdp(local = false, desc = SessionDescription(SessionDescription.Type.OFFER, offerSdp))
+                    gatheringDone = CompletableDeferred()
+                    val ans = createSdp(offer = false, wantVideo = true)
+                    setSdp(local = true, desc = ans)
+                    awaitGathering()
+                    val sdp = peer?.localDescription?.description ?: ans.description
+                    lastRemoteAnswerSdp = sdp
+                    signaling.update(callId, JSONObject().put("answer_sdp", sdp).put("call_type", "video"))
+                }
+                if (!_videoActive.value) {
+                    _videoActive.value = true
+                    applySpeaker(true)
+                    _speakerOn.value = true
+                    CallForegroundService.update(appContext, this, partnerName)
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Renégociation vidéo entrante échouée : ${e.message}")
+            }
+        }
+    }
+
+    /** Passer facilement d'un appel vocal à un appel vidéo (ou activer sa caméra si l'autre a déjà la vidéo). */
+    fun upgradeToVideo(onResult: (Boolean) -> Unit = {}) {
+        if (finished || _upgradingVideo.value) return
+        _upgradingVideo.value = true
+        val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+        val notifyResult: (Boolean) -> Unit = { ok -> mainHandler.post { onResult(ok) } }
+        scope.launch {
+            try {
+                val f = factory ?: run {
+                    _upgradingVideo.value = false
+                    notifyResult(false)
+                    return@launch
+                }
+                val cameraStarted = startCamera(f)
+                if (!cameraStarted) {
+                    _upgradingVideo.value = false
+                    notifyResult(false)
+                    return@launch
+                }
+                _videoActive.value = true
+                applySpeaker(true)
+                _speakerOn.value = true
+                CallForegroundService.update(appContext, this@WebRtcCall, partnerName)
+
+                // Attendre que la connexion soit stable avant de renégocier l'offre vidéo
+                var waitMs = 0
+                while (!finished && peer?.signalingState() != PeerConnection.SignalingState.STABLE && waitMs < 5000) {
+                    delay(250)
+                    waitMs += 250
+                }
+                if (!finished && peer?.signalingState() == PeerConnection.SignalingState.STABLE) {
+                    val offerSdp = sdpMutex.withLock {
+                        gatheringDone = CompletableDeferred()
+                        val offer = createSdp(offer = true, wantVideo = true)
+                        setSdp(local = true, desc = offer)
+                        awaitGathering()
+                        (peer?.localDescription?.description ?: offer.description).also {
+                            lastLocalOfferSdp = it
+                        }
+                    }
+                    awaitingRenegotiationAnswer = true
+                    signaling.update(
+                        callId,
+                        JSONObject()
+                            .put("call_type", "video")
+                            .put("offer_sdp", offerSdp)
+                            .put("answer_sdp", "")
+                    )
+                }
+                _upgradingVideo.value = false
+                notifyResult(true)
+            } catch (e: Exception) {
+                Log.w(TAG, "Passage en vidéo impossible : ${e.message}")
+                _upgradingVideo.value = false
+                notifyResult(false)
+            }
         }
     }
 
     private suspend fun awaitGathering() {
-        // Collecte des adresses réseau : 5 s au plus (ce qui est déjà trouvé suffit en général)
         withTimeoutOrNull(5_000L) { gatheringDone.await() }
     }
 
-    private suspend fun createSdp(offer: Boolean): SessionDescription = suspendCancellableCoroutine { cont ->
+    private suspend fun createSdp(offer: Boolean, wantVideo: Boolean): SessionDescription = suspendCancellableCoroutine { cont ->
         val constraints = MediaConstraints().apply {
             mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"))
-            mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", isVideo.toString()))
+            mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", wantVideo.toString()))
         }
         val obs = object : SdpObserver {
             override fun onCreateSuccess(desc: SessionDescription) { if (cont.isActive) cont.resume(desc) }
@@ -385,8 +543,12 @@ class WebRtcCall(
         override fun onConnectionChange(newState: PeerConnection.PeerConnectionState?) {
             when (newState) {
                 PeerConnection.PeerConnectionState.CONNECTED -> {
-                    if (connectedAt == 0L) connectedAt = System.currentTimeMillis()
+                    val firstConnect = connectedAt == 0L
+                    if (firstConnect) connectedAt = System.currentTimeMillis()
                     _state.value = State.CONNECTED
+                    if (firstConnect) {
+                        CallForegroundService.update(appContext, this@WebRtcCall, partnerName)
+                    }
                 }
                 PeerConnection.PeerConnectionState.FAILED -> {
                     endReason = "Connexion perdue"
@@ -397,11 +559,27 @@ class WebRtcCall(
         }
         override fun onTrack(transceiver: RtpTransceiver?) {
             val track = transceiver?.receiver?.track()
-            if (track is VideoTrack) _remoteVideo.value = track
+            if (track is VideoTrack) {
+                _remoteVideo.value = track
+                if (!_videoActive.value) {
+                    _videoActive.value = true
+                    applySpeaker(true)
+                    _speakerOn.value = true
+                    CallForegroundService.update(appContext, this@WebRtcCall, partnerName)
+                }
+            }
         }
         override fun onAddTrack(receiver: RtpReceiver?, streams: Array<out MediaStream>?) {
             val track = receiver?.track()
-            if (track is VideoTrack) _remoteVideo.value = track
+            if (track is VideoTrack) {
+                _remoteVideo.value = track
+                if (!_videoActive.value) {
+                    _videoActive.value = true
+                    applySpeaker(true)
+                    _speakerOn.value = true
+                    CallForegroundService.update(appContext, this@WebRtcCall, partnerName)
+                }
+            }
         }
         override fun onSignalingChange(state: PeerConnection.SignalingState?) {}
         override fun onIceConnectionChange(state: PeerConnection.IceConnectionState?) {}
@@ -416,6 +594,28 @@ class WebRtcCall(
 
     // ------------------------------------------------------------- commandes
 
+    private fun applySpeaker(on: Boolean) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                if (on) {
+                    val speaker = audioManager.availableCommunicationDevices
+                        .firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                    if (speaker != null) audioManager.setCommunicationDevice(speaker)
+                } else {
+                    audioManager.clearCommunicationDevice()
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                audioManager.isSpeakerphoneOn = on
+            }
+        } catch (_: Exception) {
+            try {
+                @Suppress("DEPRECATION")
+                audioManager.isSpeakerphoneOn = on
+            } catch (_: Exception) {}
+        }
+    }
+
     fun toggleMic() {
         val on = !_micOn.value
         audioTrack?.setEnabled(on)
@@ -424,13 +624,16 @@ class WebRtcCall(
 
     fun toggleSpeaker() {
         val on = !_speakerOn.value
-        @Suppress("DEPRECATION")
-        audioManager.isSpeakerphoneOn = on
+        applySpeaker(on)
         _speakerOn.value = on
     }
 
     fun toggleCamera() {
-        val track = _localVideo.value ?: return
+        val track = _localVideo.value
+        if (track == null) {
+            upgradeToVideo()
+            return
+        }
         val on = !_cameraOn.value
         track.setEnabled(on)
         _cameraOn.value = on
@@ -474,11 +677,14 @@ class WebRtcCall(
         }
         release()
         _state.value = final
+        // Libérer l'EGL après un court délai pour laisser les vues vidéo se détacher proprement
+        delay(1200)
+        try { eglBase.release() } catch (_: Exception) {}
+        scope.cancel()
     }
 
     private fun release() {
         stopRingback()
-        // D'abord détacher les vidéos de l'écran, ensuite libérer
         _localVideo.value = null
         _remoteVideo.value = null
         try { capturer?.stopCapture() } catch (_: Exception) {}
@@ -490,20 +696,19 @@ class WebRtcCall(
         try { factory?.dispose() } catch (_: Exception) {}
         capturer = null; videoSource = null; textureHelper = null; peer = null; factory = null
         try {
-            @Suppress("DEPRECATION")
-            audioManager.isSpeakerphoneOn = false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                audioManager.clearCommunicationDevice()
+            } else {
+                @Suppress("DEPRECATION")
+                audioManager.isSpeakerphoneOn = false
+            }
             audioManager.mode = previousAudioMode
         } catch (_: Exception) {}
     }
 
-    /** Libère l'EGL une fois l'écran d'appel fermé (les vues vidéo l'utilisent jusque-là). */
+    /** Ne raccroche plus quand la vue Compose disparaît : l'appel continue en arrière-plan façon WhatsApp. */
     fun disposeUi() {
-        if (!finished) hangUp()
-        scope.launch {
-            delay(1500)
-            try { eglBase.release() } catch (_: Exception) {}
-            scope.cancel()
-        }
+        // intentionnellement vide
     }
 
     companion object {

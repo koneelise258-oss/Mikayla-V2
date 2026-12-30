@@ -119,13 +119,13 @@ class MikayalaRepository(private val context: Context) {
     }
 
     /** Envoie un message en attente. true = il est sur le serveur (ou n'existe plus). */
-    suspend fun deliverQueuedMessage(id: String): Boolean {
+    suspend fun deliverQueuedMessage(id: String, sessionTimeoutMs: Long = 10_000L): Boolean {
         val msg = _messages.value.firstOrNull { it.id == id } ?: return true
         if (msg.status != "pending" && msg.status != "failed") return true
         if (isOutgoingInFlight(id)) return false
         if (outgoingInFlight.putIfAbsent(id, System.currentTimeMillis()) != null) return false
         return try {
-            if (!supabaseService.awaitSessionReady()) return false
+            if (!supabaseService.awaitSessionReady(sessionTimeoutMs)) return false
             val ok = supabaseService.postMessageEntity(msg)
             if (ok) {
                 _messages.update { cur ->

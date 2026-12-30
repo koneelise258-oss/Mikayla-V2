@@ -129,7 +129,8 @@ class MainActivity : FragmentActivity() {
                                     val s = repository.userSettings.value
                                     val since = backgroundSince[0]
                                     backgroundSince[0] = 0L
-                                    if (since > 0L && navigationState == AppNavigationState.MAIN_APP &&
+                                    val callActive = com.example.mikayala.call.CallForegroundService.hasLiveCall()
+                                    if (!callActive && since > 0L && navigationState == AppNavigationState.MAIN_APP &&
                                         s.hasLocalPassword && s.lockTimeoutSeconds >= 0 &&
                                         System.currentTimeMillis() - since >= maxOf(s.lockTimeoutSeconds * 1000L, 5_000L) // « immédiat » = 5 s de grâce (sélecteur de photo, caméra)
                                     ) {

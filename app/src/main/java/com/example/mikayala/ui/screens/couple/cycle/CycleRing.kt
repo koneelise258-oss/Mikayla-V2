@@ -87,39 +87,13 @@ fun CycleRing(
                 return Offset(c.x + r * cos(a).toFloat(), c.y + r * sin(a).toFloat())
             }
             val current = today.day.coerceIn(1, length)
-            if (p.isDark) {
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(Color(0xFF5A3AA8), Color(0xFF1F1440)),
-                        center = Offset(c.x - r * .22f, c.y - r * .32f),
-                        radius = r * 1.25f
-                    ),
-                    radius = (r - 18.dp.toPx()) * (0.985f + 0.015f * pulse.value),
-                    center = c
-                )
-                val step = 360f / length
-                for (d in 1..(length * reveal.value).toInt()) {
-                    drawArc(
-                        color = color(d),
-                        startAngle = -90f + (d - 1) * step - step / 2,
-                        sweepAngle = step + .6f,
-                        useCenter = false,
-                        topLeft = Offset(c.x - r, c.y - r),
-                        size = Size(r * 2, r * 2),
-                        style = Stroke(9.dp.toPx(), cap = StrokeCap.Butt)
-                    )
+            for (d in 1..(length * reveal.value).toInt()) {
+                if (d != current) {
+                    drawCircle(color(d), (if (d == CycleMath.ovulationDay(length)) 8 else 6).dp.toPx(), at(d))
                 }
-                drawCircle(p.accent.copy(alpha = .35f), 13.dp.toPx() * pulse.value, at(current))
-                drawCircle(Color.White, 9.dp.toPx(), at(current))
-            } else {
-                for (d in 1..(length * reveal.value).toInt()) {
-                    if (d != current) {
-                        drawCircle(color(d), (if (d == CycleMath.ovulationDay(length)) 8 else 6).dp.toPx(), at(d))
-                    }
-                }
-                drawCircle(p.accent.copy(alpha = .22f), 14.dp.toPx() * pulse.value, at(current))
-                drawCircle(p.accent, 12.dp.toPx(), at(current))
             }
+            drawCircle(p.accent.copy(alpha = if (p.isDark) .28f else .22f), 14.dp.toPx() * pulse.value, at(current))
+            drawCircle(p.accent, 12.dp.toPx(), at(current))
         }
         center()
     }

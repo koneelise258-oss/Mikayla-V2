@@ -44,8 +44,7 @@ class DirectReplyReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action == ACTION_STOP_VIBRATION) {
-            (context.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager)
-                .cancel(NotificationHelper.NOTIF_ID_VIBRATION)
+            NotificationHelper.stopPartnerVibration(context)
             return
         }
         if (intent.action == ACTION_MARK_READ) {
@@ -62,22 +61,47 @@ class DirectReplyReceiver : BroadcastReceiver() {
         val pending = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
+                com.example.mikayala.util.E2ECrypto.init(app)
                 val lines = NotificationHelper.pendingChatLines(app)
-                val messageId = MikayalaRepository.getInstance(app).queueTextMessage(reply)
-                NotificationHelper.clearChatNotifications(app)
+                val repo = MikayalaRepository.getInstance(app)
+                val messageId = repo.queueTextMessage(reply)
                 if (messageId == null) {
-                    // Rien n'est perdu : le texte reste visible dans la notification
+                    Log.w("DirectReplyReceiver", "queueTextMessage a retourné null (couple non prêt)")
                     NotificationHelper.showReplyStatus(app, notifId, "Réponse non envoyée, ouvre Mikayla", reply)
+                    return@launch
+                }
+
+                NotificationHelper.clearChatNotifications(app)
+                // Indispensable pour arrêter le rond de chargement de la notification sur Android
+                NotificationHelper.showReplyStatus(app, notifId, "Envoi de ta réponse…", reply)
+
+                val coupleId = lines.firstOrNull { it.coupleId.isNotBlank() }?.coupleId.orEmpty()
+                val readIds = lines.filter { it.coupleId == coupleId && !it.id.startsWith("msg_") }.map { it.id }
+
+                // Envoi IMMÉDIAT dans la fenêtre goAsync() : sur Android 12–16, WorkManager est souvent
+                // retardé ou bloqué en arrière-plan (Doze / optimisation batterie).
+                val sentNow = try {
+                    kotlinx.coroutines.withTimeoutOrNull(7_500L) {
+                        repo.deliverQueuedMessage(messageId, sessionTimeoutMs = 3_500L)
+                    } ?: false
+                } catch (e: Exception) {
+                    Log.w("DirectReplyReceiver", "Envoi immédiat échoué : ${e.message}")
+                    false
+                }
+
+                if (sentNow) {
+                    if (coupleId.isNotBlank() && readIds.isNotEmpty() && repo.userSettings.value.readReceiptsEnabled) {
+                        try {
+                            com.example.mikayala.data.SupabaseService.getInstance().markMessagesReadIds(coupleId, readIds)
+                        } catch (_: Exception) {}
+                    }
+                    if (NotificationHelper.pendingChatLines(app).isEmpty()) {
+                        androidx.core.app.NotificationManagerCompat.from(app).cancel(notifId)
+                    }
                 } else {
-                    NotificationHelper.showReplyStatus(app, notifId, "Envoi de ta réponse…", reply)
-                    val coupleId = lines.firstOrNull { it.coupleId.isNotBlank() }?.coupleId.orEmpty()
-                    OutgoingMessageWorker.enqueue(
-                        app,
-                        messageId,
-                        coupleId,
-                        lines.filter { it.coupleId == coupleId && !it.id.startsWith("msg_") }.map { it.id },
-                        notifId
-                    )
+                    // Repli automatique via WorkManager si hors-ligne / session pas encore renouvelée
+                    NotificationHelper.showReplyStatus(app, notifId, "En attente de réseau…", reply)
+                    OutgoingMessageWorker.enqueue(app, messageId, coupleId, readIds, notifId)
                 }
             } catch (e: Exception) {
                 Log.e("DirectReplyReceiver", "Réponse directe : ${e.message}")

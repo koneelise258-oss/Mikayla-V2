@@ -21,7 +21,8 @@ class MikayalaApplication : Application(), ImageLoaderFactory {
                 .build()
         }
         .components {
-            if (Build.VERSION.SDK_INT >= 28) add(ImageDecoderDecoder.Factory()) else add(GifDecoder.Factory())
+            if (Build.VERSION.SDK_INT >= 28) add(ImageDecoderDecoder.Factory(enforceMinimumFrameDelay = true))
+            else add(GifDecoder.Factory(enforceMinimumFrameDelay = true))
         }
         .respectCacheHeaders(false)
         .crossfade(true)

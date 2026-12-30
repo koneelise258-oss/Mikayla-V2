@@ -67,6 +67,7 @@
              (choix de l'icône dans Paramètres > Apparence, voir util/AppIconManager.kt) -->
         <activity
             android:name=".MainActivity"
+            android:launchMode="singleTop"
             android:windowSoftInputMode="adjustResize"
             android:exported="true" />
 

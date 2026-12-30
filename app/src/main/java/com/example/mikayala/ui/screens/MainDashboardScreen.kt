@@ -88,11 +88,23 @@ fun MainDashboardScreen(
     var showPartnerProfileSheet by remember { mutableStateOf(false) }
     var pendingJumpMessageId by remember { mutableStateOf<String?>(null) }
     var showOfflineP2PPage by remember { mutableStateOf(false) }
-    var activeCallState by remember { mutableStateOf<Pair<Boolean, Boolean>?>(null) } // (isActive, isVideo)
-    var callIsIncoming by remember { mutableStateOf(false) }
+    val initialLiveCall = remember { com.example.mikayala.call.CallForegroundService.activeCall?.takeIf { !it.isFinished() } }
+    var activeCallState by remember { mutableStateOf<Pair<Boolean, Boolean>?>(initialLiveCall?.let { Pair(true, it.videoActive.value) }) } // (isActive, isVideo)
+    var callIsIncoming by remember { mutableStateOf(if (initialLiveCall != null) com.example.mikayala.call.CallForegroundService.activeIsIncoming else false) }
     // Décroché depuis la notification : l'appel démarre sans second appui
-    var callAutoAccept by remember { mutableStateOf(false) }
+    var callAutoAccept by remember { mutableStateOf(initialLiveCall != null) }
     val callScope = rememberCoroutineScope()
+    val serviceHasActiveCall by com.example.mikayala.call.CallForegroundService.hasActiveCall.collectAsStateWithLifecycle()
+    LaunchedEffect(serviceHasActiveCall) {
+        if (serviceHasActiveCall && activeCallState == null) {
+            val live = com.example.mikayala.call.CallForegroundService.activeCall
+            if (live != null && !live.isFinished()) {
+                callIsIncoming = com.example.mikayala.call.CallForegroundService.activeIsIncoming
+                callAutoAccept = true
+                activeCallState = Pair(true, live.videoActive.value)
+            }
+        }
+    }
     // Écran plein écran Fond d'écran : accessible directement depuis le menu ⋮ de la discussion
     var showWallpaperScreen by remember { mutableStateOf(false) }
     // Appel sortant : prévient réellement le partenaire (sonnerie) avant d'afficher l'écran d'appel.
@@ -137,6 +149,7 @@ fun MainDashboardScreen(
     // Gestion propre des intentions de notifications ("OPEN_CALL", "AUTO_ANSWER", "OPEN_CHAT", "OPEN_GAMES")
     LaunchedEffect(pendingIntentExtras) {
         val extras = pendingIntentExtras ?: return@LaunchedEffect
+        val isOpenActiveCall = extras.getBoolean(com.example.mikayala.call.CallForegroundService.EXTRA_OPEN_ACTIVE_CALL, false)
         val isOpenCall = extras.getBoolean("OPEN_CALL", false)
         val isAutoAnswer = extras.getBoolean("AUTO_ANSWER", false)
         val isOpenChat = extras.getBoolean("OPEN_CHAT", false)
@@ -145,7 +158,15 @@ fun MainDashboardScreen(
         val isOpenCallsTab = extras.getBoolean("OPEN_CALLS_TAB", false)
         val isVideo = extras.getBoolean("IS_VIDEO", false)
 
-        if (isOpenCall) {
+        if (isOpenActiveCall) {
+            val live = com.example.mikayala.call.CallForegroundService.activeCall
+            if (live != null && !live.isFinished()) {
+                callIsIncoming = com.example.mikayala.call.CallForegroundService.activeIsIncoming
+                callAutoAccept = true
+                activeCallState = Pair(true, live.videoActive.value)
+                com.example.mikayala.call.CallForegroundService.requestExpand()
+            }
+        } else if (isOpenCall) {
             extras.getString("CALL_ID")?.takeIf { it.isNotBlank() }?.let { repository.currentIncomingCallId = it }
             if (activeCallState == null) {
                 // Notification touchée : écran d'appel entrant (Refuser / Décrocher)
@@ -900,16 +921,22 @@ fun MainDashboardScreen(
 
         // Active Call Overlay if active
         activeCallState?.let { (_, isVideo) ->
-            // key : un nouvel écran (et un nouvel appel) à chaque appel
-            androidx.compose.runtime.key(activeCallState, callIsIncoming) {
-                val incoming = callIsIncoming
+            val incoming = callIsIncoming
+            val sessionKey = remember(incoming) {
+                com.example.mikayala.call.CallForegroundService.activeCall?.takeIf { !it.isFinished() }?.callId
+                    ?: "call_${incoming}_${System.nanoTime()}"
+            }
+            androidx.compose.runtime.key(sessionKey) {
                 ActiveCallOverlay(
                     partnerName = userSettings.partnerNickname.ifBlank { "Mon partenaire" },
                     partnerAvatarUrl = userSettings.partnerAvatarUrl,
                     isVideo = isVideo,
                     isIncoming = incoming,
                     autoAccept = callAutoAccept,
-                    resolveCallId = { repository.resolveActiveCallId(incoming) },
+                    resolveCallId = {
+                        com.example.mikayala.call.CallForegroundService.activeCall?.takeIf { !it.isFinished() }?.callId
+                            ?: repository.resolveActiveCallId(incoming)
+                    },
                     signaling = repository.callSignaling,
                     onDecline = { id ->
                         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
@@ -918,10 +945,8 @@ fun MainDashboardScreen(
                     },
                     onQuickReply = { text -> repository.sendMessage(content = text, type = "text") },
                     partnerOnline = isPartnerOnline,
-                    onEndCall = { duration, outcome, id ->
-                        // Historique : appel reçu (décroché, refusé ou manqué). L'appel sortant est
-                        // complété par endOutgoingCall (historique + bulle dans le chat + appel manqué).
-                        if (incoming) repository.logIncomingCall(id.orEmpty(), isVideo, duration, outcome)
+                    onEndCall = { duration, outcome, id, finalIsVideo ->
+                        if (incoming) repository.logIncomingCall(id.orEmpty(), finalIsVideo, duration, outcome)
                         activeCallState = null
                         callAutoAccept = false
                         repository.clearActiveCallIds()

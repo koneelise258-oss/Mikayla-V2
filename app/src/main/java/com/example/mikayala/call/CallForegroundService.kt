@@ -11,14 +11,20 @@ import android.os.Build
 import android.os.IBinder
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import androidx.core.app.Person
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import com.example.mikayala.MainActivity
 import com.example.mikayala.R
+import com.example.mikayala.util.IntentGuard
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * Garde l'appel actif quand l'écran est verrouillé ou que l'on change d'application
- * (notification permanente « Appel en cours », comme WhatsApp).
- * Sans ce service, Android 11+ coupe le micro et la caméra dès que l'appli passe en arrière-plan.
+ * (notification système persistante « Appel en cours » façon WhatsApp, CallStyle sur Android 12+).
+ * Le cycle de vie de l'appel est détaché de celui de l'écran Compose : quitter l'appli ne raccroche jamais.
  */
 class CallForegroundService : Service() {
 
@@ -36,13 +42,25 @@ class CallForegroundService : Service() {
                 return START_NOT_STICKY
             }
         }
-        val isVideo = intent?.getBooleanExtra(EXTRA_VIDEO, false) == true
-        val name = intent?.getStringExtra(EXTRA_NAME).orEmpty().ifBlank { "ton amour" }
+        val call = activeCall
+        val isVideo = intent?.getBooleanExtra(EXTRA_VIDEO, call?.videoActive?.value ?: false) == true
+        val name = intent?.getStringExtra(EXTRA_NAME).orEmpty().ifBlank { activePartnerName.ifBlank { "ton amour" } }
+        val connectedAt = intent?.getLongExtra(EXTRA_CONNECTED_AT, call?.connectedAt ?: 0L) ?: 0L
         try {
-            ServiceCompat.startForeground(this, NOTIF_ID, buildNotification(isVideo, name), serviceType(isVideo))
+            ServiceCompat.startForeground(this, NOTIF_ID, buildNotification(isVideo, name, connectedAt), serviceType(isVideo))
         } catch (e: Exception) {
-            // Android refuse parfois le démarrage (appli pas au premier plan, permission retirée) :
-            // l'appel continue normalement tant que l'appli reste ouverte.
+            // Repli : sur Android 14+ si la caméra ne peut pas être promue en arrière-plan, garder au moins le micro
+            if (isVideo && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                try {
+                    ServiceCompat.startForeground(
+                        this,
+                        NOTIF_ID,
+                        buildNotification(isVideo, name, connectedAt),
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                    )
+                    return START_NOT_STICKY
+                } catch (_: Exception) {}
+            }
             Log.w(TAG, "Service d'appel non démarré : ${e.message}")
             stopSelf()
         }
@@ -58,32 +76,62 @@ class CallForegroundService : Service() {
         return type
     }
 
-    private fun buildNotification(isVideo: Boolean, name: String): android.app.Notification {
+    private fun buildNotification(isVideo: Boolean, name: String, connectedAt: Long): android.app.Notification {
         ensureChannel(this)
-        val openIntent = packageManager.getLaunchIntentForPackage(packageName)?.apply {
-            addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+            putExtra(EXTRA_OPEN_ACTIVE_CALL, true)
+            putExtra(IntentGuard.EXTRA, IntentGuard.token(this@CallForegroundService))
         }
-        val openPending = openIntent?.let {
-            PendingIntent.getActivity(this, 0, it, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        }
+        val openPending = PendingIntent.getActivity(
+            this,
+            NOTIF_ID,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
         val hangUpPending = PendingIntent.getService(
-            this, 1,
+            this,
+            NOTIF_ID + 1,
             Intent(this, CallForegroundService::class.java).setAction(ACTION_HANG_UP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        val subtitle = when {
+            connectedAt > 0L && isVideo -> "Appel vidéo en cours"
+            connectedAt > 0L -> "Appel vocal en cours"
+            isVideo -> "Appel vidéo…"
+            else -> "Appel vocal…"
+        }
+        val whenMs = if (connectedAt > 0L) connectedAt else System.currentTimeMillis()
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_mikayala)
-            .setContentTitle(if (isVideo) "Appel vidéo en cours" else "Appel en cours")
-            .setContentText("Avec $name — touche pour revenir à l'appel")
+            .setContentTitle(name)
+            .setContentText(subtitle)
             .setOngoing(true)
-            .setUsesChronometer(true)
-            .setWhen(System.currentTimeMillis())
+            .setOnlyAlertOnce(true)
+            .setUsesChronometer(connectedAt > 0L)
+            .setWhen(whenMs)
+            .setShowWhen(connectedAt > 0L)
             .setCategory(NotificationCompat.CATEGORY_CALL)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setContentIntent(openPending)
-            .addAction(0, "Raccrocher", hangUpPending)
-            .build()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            // Pilule d'appel système dans la barre de statut (comme WhatsApp sur Android 12+)
+            val caller = Person.Builder()
+                .setName(name)
+                .setImportant(true)
+                .build()
+            val callStyle = NotificationCompat.CallStyle.forOngoingCall(caller, hangUpPending)
+                .setIsVideo(isVideo)
+            builder.setStyle(callStyle)
+        } else {
+            builder.addAction(0, "Raccrocher", hangUpPending)
+        }
+        return builder.build()
     }
 
     private fun stopSelfSafely() {
@@ -91,53 +139,106 @@ class CallForegroundService : Service() {
         stopSelf()
     }
 
-    override fun onDestroy() {
-        super.onDestroy()
-    }
-
     companion object {
         private const val TAG = "MikayalaCallService"
-        private const val CHANNEL_ID = "mikayala_call_ongoing"
+        private const val CHANNEL_ID = "mikayala_call_ongoing_v2"
+        private const val LEGACY_CHANNEL_ID = "mikayala_call_ongoing"
         private const val NOTIF_ID = 4711
         private const val EXTRA_VIDEO = "video"
         private const val EXTRA_NAME = "name"
+        private const val EXTRA_CONNECTED_AT = "connected_at"
+        const val EXTRA_OPEN_ACTIVE_CALL = "OPEN_ACTIVE_CALL"
         private const val ACTION_HANG_UP = "com.mikayla.app.CALL_HANG_UP"
         private const val ACTION_STOP = "com.mikayla.app.CALL_STOP"
 
-        /** Appel en cours, pour le bouton « Raccrocher » de la notification. */
+        /** Appel actif conservé hors du cycle de vie Compose (survit à Home, rotation, verrouillage). */
         @Volatile var activeCall: WebRtcCall? = null
+        @Volatile var activePartnerName: String = ""
+        @Volatile var activePartnerAvatarUrl: String = ""
+        @Volatile var activeIsIncoming: Boolean = false
+        @Volatile var activeCallId: String = ""
 
-        fun start(context: Context, call: WebRtcCall, partnerName: String) {
+        private val _hasActiveCall = MutableStateFlow(false)
+        val hasActiveCall: StateFlow<Boolean> = _hasActiveCall.asStateFlow()
+
+        private val _expandRequest = MutableStateFlow(0)
+        val expandRequest: StateFlow<Int> = _expandRequest.asStateFlow()
+
+        fun requestExpand() {
+            _expandRequest.value = _expandRequest.value + 1
+        }
+
+        fun hasLiveCall(): Boolean = activeCall?.isFinished() == false
+
+        fun start(
+            context: Context,
+            call: WebRtcCall,
+            partnerName: String,
+            isIncoming: Boolean = false,
+            partnerAvatarUrl: String = ""
+        ) {
             activeCall = call
-            val intent = Intent(context, CallForegroundService::class.java)
-                .putExtra(EXTRA_VIDEO, call.isVideo)
+            activePartnerName = partnerName
+            if (partnerAvatarUrl.isNotBlank()) activePartnerAvatarUrl = partnerAvatarUrl
+            activeIsIncoming = isIncoming
+            activeCallId = call.callId
+            _hasActiveCall.value = true
+            dispatchUpdate(context, call.videoActive.value, partnerName, call.connectedAt, startForeground = true)
+        }
+
+        fun update(context: Context, call: WebRtcCall, partnerName: String = activePartnerName) {
+            if (activeCall !== call || call.isFinished()) return
+            if (partnerName.isNotBlank()) activePartnerName = partnerName
+            dispatchUpdate(context, call.videoActive.value, activePartnerName, call.connectedAt, startForeground = true)
+        }
+
+        private fun dispatchUpdate(
+            context: Context,
+            isVideo: Boolean,
+            partnerName: String,
+            connectedAt: Long,
+            startForeground: Boolean
+        ) {
+            val intent = Intent(context.applicationContext, CallForegroundService::class.java)
+                .putExtra(EXTRA_VIDEO, isVideo)
                 .putExtra(EXTRA_NAME, partnerName)
+                .putExtra(EXTRA_CONNECTED_AT, connectedAt)
             try {
-                ContextCompat.startForegroundService(context, intent)
+                if (startForeground) ContextCompat.startForegroundService(context.applicationContext, intent)
+                else context.applicationContext.startService(intent)
             } catch (e: Exception) {
-                Log.w(TAG, "Démarrage du service d'appel impossible : ${e.message}")
+                Log.w(TAG, "Mise à jour du service d'appel impossible : ${e.message}")
             }
         }
 
         fun stop(context: Context, call: WebRtcCall) {
             if (activeCall !== call) return
             activeCall = null
+            activeCallId = ""
+            activePartnerName = ""
+            activePartnerAvatarUrl = ""
+            activeIsIncoming = false
+            _hasActiveCall.value = false
             try {
-                context.startService(Intent(context, CallForegroundService::class.java).setAction(ACTION_STOP))
+                context.applicationContext.startService(Intent(context.applicationContext, CallForegroundService::class.java).setAction(ACTION_STOP))
             } catch (_: Exception) {
-                try { context.stopService(Intent(context, CallForegroundService::class.java)) } catch (_: Exception) {}
+                try { context.applicationContext.stopService(Intent(context.applicationContext, CallForegroundService::class.java)) } catch (_: Exception) {}
             }
         }
 
         private fun ensureChannel(context: Context) {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (manager.getNotificationChannel(LEGACY_CHANNEL_ID) != null) {
+                try { manager.deleteNotificationChannel(LEGACY_CHANNEL_ID) } catch (_: Exception) {}
+            }
             if (manager.getNotificationChannel(CHANNEL_ID) != null) return
             manager.createNotificationChannel(
-                NotificationChannel(CHANNEL_ID, "Appel en cours", NotificationManager.IMPORTANCE_LOW).apply {
-                    description = "Garde l'appel actif écran verrouillé"
+                NotificationChannel(CHANNEL_ID, "Appel en cours", NotificationManager.IMPORTANCE_HIGH).apply {
+                    description = "Garde l'appel actif quand tu quittes l'application ou verrouilles l'écran"
                     setSound(null, null)
                     enableVibration(false)
+                    lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
                 }
             )
         }

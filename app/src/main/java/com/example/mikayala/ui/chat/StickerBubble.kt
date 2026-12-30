@@ -106,12 +106,15 @@ fun StickerMessageItem(
             when {
                 isPhotoSticker && (!message.mediaUrl.isNullOrBlank() || !message.storagePath.isNullOrBlank()) -> {
                     val req = remember(message.mediaUrl, message.storagePath) {
-                        mediaRequest(context, message.mediaUrl, message.storagePath)
+                        mediaRequest(context, message.mediaUrl, message.storagePath, animated = true)
                     }
                     AsyncImage(
                         model = req,
                         contentDescription = "Sticker",
                         contentScale = ContentScale.Fit,
+                        onSuccess = { state ->
+                            (state.result.drawable as? android.graphics.drawable.Animatable)?.start()
+                        },
                         modifier = Modifier.fillMaxSize()
                     )
                 }

@@ -141,8 +141,25 @@ fun ChatScreen(
     onEmojiPanelChanged: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
+    val hostView = androidx.compose.ui.platform.LocalView.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
+    val hideSoftKeyboardNow: () -> Unit = {
+        keyboardController?.hide()
+        try {
+            val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
+            imm?.hideSoftInputFromWindow(hostView.windowToken, 0)
+        } catch (_: Exception) {}
+    }
+    val showSoftKeyboardNow: () -> Unit = {
+        keyboardController?.show()
+        hostView.post {
+            try {
+                val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
+                imm?.showSoftInput(hostView, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
+            } catch (_: Exception) {}
+        }
+    }
     val coroutineScope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     val voiceNoteManager = remember { VoiceNoteManager(context) }
@@ -380,6 +397,7 @@ fun ChatScreen(
     var showEmojiBar by remember { mutableStateOf(false) }
     var emojiPanelTab by remember { mutableIntStateOf(0) } // 0 = Émojis, 1 = Stickers
     var emojiPanelExpanded by remember { mutableStateOf(false) }
+    var emojiToggleGuardUntilMs by remember { mutableLongStateOf(0L) }
     var chatContainerHeightPx by remember { mutableIntStateOf(0) }
     val scheduledMessages by com.example.mikayala.util.ScheduledMessages.items.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { com.example.mikayala.util.ScheduledMessages.list(context) }
@@ -389,7 +407,17 @@ fun ChatScreen(
     var showScheduledListSheet by remember { mutableStateOf(false) }
     LaunchedEffect(showEmojiBar) {
         onEmojiPanelChanged(showEmojiBar)
-        if (!showEmojiBar) {
+        if (showEmojiBar) {
+            if (!emojiSearchFocused) {
+                focusManager.clearFocus(force = true)
+                hideSoftKeyboardNow()
+                // Certains claviers Android 8 (Infinix/Tecno/Samsung Oreo) ignorent le premier appel
+                delay(60)
+                if (showEmojiBar && !emojiSearchFocused) {
+                    hideSoftKeyboardNow()
+                }
+            }
+        } else {
             emojiSearchFocused = false
             emojiPanelExpanded = false
         }
@@ -1649,19 +1677,26 @@ fun ChatScreen(
                     },
                     onEmojiClick = {
                         val opening = !showEmojiBar
-                        showEmojiBar = opening
                         if (opening) {
-                            keyboardController?.hide()
-                            focusManager.clearFocus()
+                            emojiToggleGuardUntilMs = android.os.SystemClock.uptimeMillis() + 500L
+                            emojiSearchFocused = false
+                            showEmojiBar = true
+                            focusManager.clearFocus(force = true)
+                            hideSoftKeyboardNow()
                         } else {
+                            emojiToggleGuardUntilMs = 0L
+                            emojiSearchFocused = false
+                            showEmojiBar = false
                             inputFocusRequester.requestFocus()
-                            keyboardController?.show()
+                            showSoftKeyboardNow()
                         }
                     },
                     showEmojiBar = showEmojiBar,
                     onInputFocused = {
                         emojiSearchFocused = false
-                        if (showEmojiBar) showEmojiBar = false
+                        // Sous Android 8, clearFocus() peut déclencher un focus tardif qui refermerait aussitôt le panneau
+                        val guarded = android.os.SystemClock.uptimeMillis() < emojiToggleGuardUntilMs
+                        if (showEmojiBar && !guarded) showEmojiBar = false
                     },
                     enterIsSend = userSettings.enterIsSend
                 )
@@ -1839,13 +1874,21 @@ fun ChatScreen(
                         listOf(0 to "Émojis", 1 to "Stickers").forEach { (tabIdx, label) ->
                             val selected = emojiPanelTab == tabIdx
                             Surface(
-                                onClick = { emojiPanelTab = tabIdx },
+                                onClick = {
+                                    emojiPanelTab = tabIdx
+                                    if (tabIdx == 1 && emojiSearchFocused) {
+                                        emojiSearchFocused = false
+                                        focusManager.clearFocus(force = true)
+                                        hideSoftKeyboardNow()
+                                    }
+                                },
                                 shape = CircleShape,
                                 color = if (selected) palette.accentSoft else palette.surfaceElevated,
                                 border = BorderStroke(0.6.dp, if (selected) palette.accent else palette.border),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .heightIn(min = 36.dp)
+                                    .minimumInteractiveComponentSize()
+                                    .heightIn(min = 40.dp)
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     Text(
@@ -4363,10 +4406,17 @@ fun ChatBottomArea(
         if (ime > minKeyboard) onKeyboardHeight(ime)
     }
     val defaultCollapsedPx = with(d) { 330.dp.roundToPx() }
-    val collapsedPx = if (savedKeyboardPx > defaultCollapsedPx) savedKeyboardPx else defaultCollapsedPx
+    val rawCollapsedPx = if (savedKeyboardPx > defaultCollapsedPx) savedKeyboardPx else defaultCollapsedPx
+    // Garde la barre de saisie + le bouton émojis toujours visibles sur les petits écrans Android 8
+    val maxSafePanelPx = if (maxContainerHeightPx > 0) {
+        (maxContainerHeightPx - with(d) { 128.dp.roundToPx() }).coerceAtLeast(with(d) { 220.dp.roundToPx() })
+    } else Int.MAX_VALUE
+    val collapsedPx = if (maxContainerHeightPx > 0) {
+        minOf(rawCollapsedPx, (maxContainerHeightPx * 0.56f).toInt().coerceAtLeast(with(d) { 220.dp.roundToPx() }), maxSafePanelPx)
+    } else rawCollapsedPx
     val fallbackExpandedPx = with(d) { 540.dp.roundToPx() }
     val expandedPx = if (maxContainerHeightPx > 0) {
-        (maxContainerHeightPx * 0.72f).toInt().coerceAtLeast(collapsedPx)
+        minOf((maxContainerHeightPx * 0.72f).toInt(), maxSafePanelPx).coerceAtLeast(collapsedPx)
     } else {
         maxOf(collapsedPx, fallbackExpandedPx)
     }

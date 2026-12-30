@@ -102,10 +102,20 @@ object ImageDecode {
 }
 
 /** Requête Coil avec clé mémoire et disque stable basée sur storagePath. */
-fun mediaRequest(context: Context, url: String?, storagePath: String?): ImageRequest =
+fun mediaRequest(
+    context: Context,
+    url: String?,
+    storagePath: String? = null,
+    animated: Boolean = false
+): ImageRequest =
     ImageRequest.Builder(context).data(url).apply {
         if (!storagePath.isNullOrBlank()) {
             memoryCacheKey(storagePath)
             diskCacheKey(storagePath)
+        }
+        if (animated) {
+            crossfade(false)
+            allowHardware(false)
+            size(coil.size.Size.ORIGINAL)
         }
     }.build()

@@ -5,7 +5,6 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
-import com.example.mikayala.theme.MikayalaColors
 
 @Immutable
 data class CyclePalette(
@@ -38,23 +37,8 @@ val CycleLight = CyclePalette(
     ovulation = Color(0xFF5B21B6)
 )
 
-val CycleDark = CyclePalette(
-    isDark = true,
-    bg = Color(0xFF0D0916),
-    card = Color(0xFF1A1329),
-    text = Color(0xFFF5F1FF),
-    muted = Color(0xFFB3A7CF),
-    line = Color(0xFF30254A),
-    accent = Color(0xFFA988FF),
-    onAccent = Color(0xFF160D2B),
-    soft = Color(0xFF2B1F4B),
-    period = Color(0xFFFF7AA8),
-    fertile = Color(0xFF8B6CF0),
-    ovulation = Color(0xFFE2D4FF)
-)
-
 val LocalCyclePalette = staticCompositionLocalOf { CycleLight }
 
 @Composable
 fun CycleTheme(content: @Composable () -> Unit) =
-    CompositionLocalProvider(LocalCyclePalette provides if (MikayalaColors.isDark) CycleDark else CycleLight, content = content)
+    CompositionLocalProvider(LocalCyclePalette provides CycleLight, content = content)

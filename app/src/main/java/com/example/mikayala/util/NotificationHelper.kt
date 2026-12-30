@@ -458,25 +458,94 @@ object NotificationHelper {
     }
 
     const val NOTIF_ID_VIBRATION = 3050
+    private const val CHANNEL_PARTNER_VIBRATION_ID = "partner_vibration_v2"
+    @Volatile private var activePartnerVibrator: android.os.Vibrator? = null
+
+    private fun resolveVibrator(context: Context): android.os.Vibrator? = try {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val vm = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? android.os.VibratorManager
+            vm?.defaultVibrator
+        } else {
+            @Suppress("DEPRECATION")
+            context.getSystemService(Context.VIBRATOR_SERVICE) as? android.os.Vibrator
+        }
+    } catch (_: Exception) {
+        null
+    }
+
+    /** Déclenche directement le moteur de vibration du téléphone (fiable sur Android 8+ même si le canal ignore la vibration). */
+    fun startPartnerVibration(context: Context, wave: LongArray) {
+        try {
+            val appCtx = context.applicationContext
+            val vibrator = resolveVibrator(appCtx) ?: return
+            if (!vibrator.hasVibrator()) return
+            try { activePartnerVibrator?.cancel() } catch (_: Exception) {}
+            try { vibrator.cancel() } catch (_: Exception) {}
+            activePartnerVibrator = vibrator
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val effect = if (vibrator.hasAmplitudeControl()) {
+                    val amps = IntArray(wave.size) { i -> if (i % 2 == 1) 255 else 0 }
+                    android.os.VibrationEffect.createWaveform(wave, amps, -1)
+                } else {
+                    android.os.VibrationEffect.createWaveform(wave, -1)
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    val attrs = android.os.VibrationAttributes.Builder()
+                        .setUsage(android.os.VibrationAttributes.USAGE_ALARM)
+                        .build()
+                    vibrator.vibrate(effect, attrs)
+                } else {
+                    val attrs = android.media.AudioAttributes.Builder()
+                        .setUsage(android.media.AudioAttributes.USAGE_ALARM)
+                        .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build()
+                    @Suppress("DEPRECATION")
+                    vibrator.vibrate(effect, attrs)
+                }
+            } else {
+                val attrs = android.media.AudioAttributes.Builder()
+                    .setUsage(android.media.AudioAttributes.USAGE_ALARM)
+                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+                @Suppress("DEPRECATION")
+                vibrator.vibrate(wave, -1, attrs)
+            }
+        } catch (e: Exception) {
+            android.util.Log.w("NotificationHelper", "Impossible de faire vibrer : ${e.message}")
+        }
+    }
+
+    /** Arrête immédiatement la vibration partenaire et retire la notification associée. */
+    fun stopPartnerVibration(context: Context) {
+        try { activePartnerVibrator?.cancel() } catch (_: Exception) {}
+        activePartnerVibrator = null
+        try { resolveVibrator(context.applicationContext)?.cancel() } catch (_: Exception) {}
+        try {
+            (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
+                .cancel(NOTIF_ID_VIBRATION)
+        } catch (_: Exception) {}
+    }
 
     fun showPartnerVibration(context: Context, partnerName: String, pattern: String) {
         val isLong = pattern == "long"
         val count = pattern.toIntOrNull()?.coerceIn(2, 4) ?: 2
         val wave: LongArray =
             if (isLong) LongArray(61) { if (it == 0) 0L else if (it % 2 == 1) 700L else 300L } // environ 30 s
-            else LongArray(1 + 2 * count) { if (it == 0) 0L else if (it % 2 == 1) 350L else 250L }
+            else LongArray(1 + 2 * count) { if (it == 0) 0L else if (it % 2 == 1) 400L else 220L }
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        val channelId = "partner_vibration_$pattern"
+        val channelId = CHANNEL_PARTNER_VIBRATION_ID
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && manager.getNotificationChannel(channelId) == null) {
             manager.createNotificationChannel(
                 NotificationChannel(
                     channelId,
-                    if (isLong) "Vibration continue" else "Vibration $pattern fois",
+                    "Vibration partenaire",
                     NotificationManager.IMPORTANCE_HIGH
                 ).apply {
+                    description = "Notification affichée quand ton partenaire fait vibrer ton téléphone"
                     setSound(null, null)
-                    enableVibration(true)
-                    vibrationPattern = wave
+                    // Le vibreur matériel est piloté directement par startPartnerVibration()
+                    enableVibration(false)
                 }
             )
         }
@@ -484,6 +553,14 @@ object NotificationHelper {
             context,
             NOTIF_ID_VIBRATION,
             Intent(context, DirectReplyReceiver::class.java).setAction(DirectReplyReceiver.ACTION_STOP_VIBRATION),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val openApp = PendingIntent.getActivity(
+            context,
+            NOTIF_ID_VIBRATION + 1,
+            Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val discreet = NotificationPrefs.privacyMode(context) != "romantic"
@@ -495,13 +572,17 @@ object NotificationHelper {
                 .setContentTitle(if (discreet) "Mikayla" else partnerName)
                 .setContentText(if (discreet) "Nouvelle notification" else "pense à toi")
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setCategory(NotificationCompat.CATEGORY_EVENT)
                 .setSound(null)
-                .setVibrate(wave)
+                .setVibrate(null)
+                .setContentIntent(openApp)
                 .setAutoCancel(true)
                 .setDeleteIntent(stop)
+                .setTimeoutAfter(if (isLong) 32_000L else 10_000L)
                 .addAction(0, "Arrêter", stop)
                 .build()
         )
+        startPartnerVibration(context, wave)
     }
 
     fun showNewMessageNotification(
@@ -667,6 +748,7 @@ object NotificationHelper {
             .build()
 
         val replyIntent = Intent(context, DirectReplyReceiver::class.java).apply {
+            action = DirectReplyReceiver.ACTION_REPLY
             putExtra(DirectReplyReceiver.NOTIFICATION_ID_KEY, notifId)
             putExtra("IS_P2P", true)
         }

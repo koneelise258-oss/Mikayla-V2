@@ -292,26 +292,82 @@ object StickerCatalog {
         return entries.take(30)
     }
 
-    fun whatsAppStickersUri(): Uri = DocumentsContract.buildDocumentUri(
-        "com.android.externalstorage.documents",
-        "primary:Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Stickers"
-    )
+    fun whatsAppStickersUri(): Uri {
+        val docPath = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            "primary:Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Stickers"
+        } else {
+            // Android 8–10 : WhatsApp enregistre directement dans WhatsApp/Media/WhatsApp Stickers
+            "primary:WhatsApp/Media/WhatsApp Stickers"
+        }
+        return DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", docPath)
+    }
+
+    fun whatsAppLegacyBusinessStickersUri(): Uri {
+        val docPath = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            "primary:Android/media/com.whatsapp.w4b/WhatsApp Business/Media/WhatsApp Business Stickers"
+        } else {
+            "primary:WhatsApp Business/Media/WhatsApp Business Stickers"
+        }
+        return DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", docPath)
+    }
+
+    /** Sur Android 8–10, trouve directement les stickers WhatsApp locaux si l'accès stockage est déjà accordé. */
+    fun findLegacyWhatsAppStickerFiles(context: Context): List<File> {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) return emptyList()
+        val hasRead = androidx.core.content.ContextCompat.checkSelfPermission(
+            context,
+            android.Manifest.permission.READ_EXTERNAL_STORAGE
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (!hasRead) return emptyList()
+        return runCatching {
+            @Suppress("DEPRECATION")
+            val root = android.os.Environment.getExternalStorageDirectory()
+            val dirs = listOf(
+                File(root, "WhatsApp/Media/WhatsApp Stickers"),
+                File(root, "WhatsApp Business/Media/WhatsApp Business Stickers"),
+                File(root, "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Stickers"),
+                File(root, "Android/media/com.whatsapp.w4b/WhatsApp Business/Media/WhatsApp Business Stickers")
+            )
+            dirs.filter { it.isDirectory }
+                .flatMap { dir -> dir.listFiles()?.filter { it.isFile && it.name.endsWith(".webp", true) }.orEmpty() }
+        }.getOrDefault(emptyList())
+    }
 
     suspend fun importFolder(context: Context, tree: Uri, onProgress: (Int, Int) -> Unit): ImportResult =
         withContext(Dispatchers.IO) {
-            val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
             val uris = mutableListOf<Uri>()
-            context.contentResolver.query(
-                children,
-                arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME),
-                null, null, null
-            )?.use { cur ->
-                while (cur.moveToNext()) {
-                    if (cur.getString(1).orEmpty().endsWith(".webp", true)) {
-                        uris += DocumentsContract.buildDocumentUriUsingTree(tree, cur.getString(0))
+            val projection = arrayOf(
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE
+            )
+            fun scan(parentDocId: String, depth: Int) {
+                if (depth > 3) return
+                val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, parentDocId)
+                runCatching {
+                    context.contentResolver.query(children, projection, null, null, null)?.use { cur ->
+                        while (cur.moveToNext()) {
+                            val docId = cur.getString(0) ?: continue
+                            val name = cur.getString(1).orEmpty()
+                            val mime = cur.getString(2).orEmpty()
+                            when {
+                                mime == DocumentsContract.Document.MIME_TYPE_DIR -> {
+                                    // Si l'utilisateur a choisi WhatsApp/ ou WhatsApp/Media/, descendre vers le dossier des stickers
+                                    val useful = depth == 0 ||
+                                        name.contains("WhatsApp", true) ||
+                                        name.equals("Media", true) ||
+                                        name.contains("Sticker", true)
+                                    if (useful) scan(docId, depth + 1)
+                                }
+                                name.endsWith(".webp", true) -> {
+                                    uris += DocumentsContract.buildDocumentUriUsingTree(tree, docId)
+                                }
+                            }
+                        }
                     }
                 }
             }
+            scan(DocumentsContract.getTreeDocumentId(tree), 0)
             importUris(context, uris, onProgress)
         }
 
@@ -722,7 +778,12 @@ fun StickerPickerPanel(
                     }
                     items(myStickers, key = { it.absolutePath }) { file ->
                         val req = remember(file.absolutePath) {
-                            ImageRequest.Builder(context).data(file).size(256).build()
+                            ImageRequest.Builder(context)
+                                .data(file)
+                                .crossfade(false)
+                                .allowHardware(false)
+                                .size(coil.size.Size.ORIGINAL)
+                                .build()
                         }
                         Box(
                             modifier = Modifier
@@ -742,6 +803,9 @@ fun StickerPickerPanel(
                                 model = req,
                                 contentDescription = "Mon sticker",
                                 contentScale = ContentScale.Fit,
+                                onSuccess = { state ->
+                                    (state.result.drawable as? android.graphics.drawable.Animatable)?.start()
+                                },
                                 modifier = Modifier.fillMaxSize().padding(4.dp)
                             )
                         }
@@ -788,7 +852,12 @@ fun StickerPickerPanel(
                                 is RecentStickerEntry.CustomFile -> {
                                     val file = entry.file
                                     val req = remember(file.absolutePath) {
-                                        ImageRequest.Builder(context).data(file).size(256).build()
+                                        ImageRequest.Builder(context)
+                                            .data(file)
+                                            .crossfade(false)
+                                            .allowHardware(false)
+                                            .size(coil.size.Size.ORIGINAL)
+                                            .build()
                                     }
                                     Box(
                                         modifier = Modifier
@@ -808,6 +877,9 @@ fun StickerPickerPanel(
                                             model = req,
                                             contentDescription = "Sticker récent",
                                             contentScale = ContentScale.Fit,
+                                            onSuccess = { state ->
+                                                (state.result.drawable as? android.graphics.drawable.Animatable)?.start()
+                                            },
                                             modifier = Modifier.fillMaxSize().padding(4.dp)
                                         )
                                     }
@@ -847,19 +919,58 @@ fun StickerPickerPanel(
     }
 
     if (showWhatsAppGuide) {
+        val isLegacyAndroid = Build.VERSION.SDK_INT < Build.VERSION_CODES.R
         AlertDialog(
             onDismissRequest = { showWhatsAppGuide = false },
             title = { Text("Importer depuis WhatsApp") },
-            text = { Text("Appuie sur \"Utiliser ce dossier\" pour importer tous tes stickers.") },
+            text = {
+                Text(
+                    if (isLegacyAndroid) {
+                        "Sur Android 8 à 10, tes stickers sont dans le dossier WhatsApp > Media > WhatsApp Stickers (directement à la racine de ton téléphone).\n\nTu peux choisir ce dossier (ou le dossier WhatsApp) ou sélectionner directement tes fichiers WebP."
+                    } else {
+                        "Appuie sur \"Ouvrir le dossier\" puis valide \"Utiliser ce dossier\" (Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Stickers). Tu peux aussi choisir directement des fichiers WebP."
+                    }
+                )
+            },
             confirmButton = {
                 Button(onClick = {
                     showWhatsAppGuide = false
-                    runCatching { whatsAppTreeLauncher.launch(StickerCatalog.whatsAppStickersUri()) }
-                        .onFailure { showFallbackFilesDialog = true }
-                }) { Text("Continuer") }
+                    val directFiles = if (isLegacyAndroid) StickerCatalog.findLegacyWhatsAppStickerFiles(context) else emptyList()
+                    if (directFiles.isNotEmpty()) {
+                        importSummary = null
+                        importProgress = 0 to directFiles.size
+                        importJob = scope.launch {
+                            try {
+                                val res = StickerCatalog.importUris(context, directFiles.map { Uri.fromFile(it) }) { done, total ->
+                                    importProgress = done to total
+                                }
+                                reloadKey++
+                                importSummary = formatImportSummary(res)
+                            } catch (_: CancellationException) {
+                                reloadKey++
+                                importSummary = "Import annulé"
+                            } finally {
+                                importProgress = null
+                                importJob = null
+                            }
+                        }
+                    } else {
+                        runCatching { whatsAppTreeLauncher.launch(StickerCatalog.whatsAppStickersUri()) }
+                            .onFailure {
+                                runCatching { whatsAppTreeLauncher.launch(null) }
+                                    .onFailure { showFallbackFilesDialog = true }
+                            }
+                    }
+                }) { Text(if (isLegacyAndroid) "Importer" else "Ouvrir le dossier") }
             },
             dismissButton = {
-                TextButton(onClick = { showWhatsAppGuide = false }) { Text("Annuler") }
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = {
+                        showWhatsAppGuide = false
+                        docsFallbackLauncher.launch(arrayOf("image/webp"))
+                    }) { Text("Fichiers") }
+                    TextButton(onClick = { showWhatsAppGuide = false }) { Text("Annuler") }
+                }
             }
         )
     }

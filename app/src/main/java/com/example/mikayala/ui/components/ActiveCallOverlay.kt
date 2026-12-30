@@ -6,33 +6,20 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.material.icons.rounded.Sms
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.blur
-import androidx.compose.ui.draw.scale
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.offset
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.unit.IntOffset
-import kotlin.math.roundToInt
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -40,10 +27,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -52,14 +41,16 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CallEnd
 import androidx.compose.material.icons.rounded.Cameraswitch
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
-import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.VideocamOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -72,16 +63,26 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import com.example.mikayala.call.CallForegroundService
 import com.example.mikayala.call.CallSignaling
 import com.example.mikayala.call.WebRtcCall
 import kotlinx.coroutines.delay
@@ -89,10 +90,12 @@ import org.webrtc.EglBase
 import org.webrtc.RendererCommon
 import org.webrtc.SurfaceViewRenderer
 import org.webrtc.VideoTrack
+import kotlin.math.roundToInt
 
 /**
  * Écran d'appel avec VRAI son et vidéo (WebRTC pair à pair).
- * Appel entrant : Refuser / Décrocher. En cours : micro, haut-parleur, caméra, retourner la caméra, raccrocher.
+ * - Se rattache automatiquement à l'appel en cours conservé par [CallForegroundService].
+ * - Permet de passer d'un appel vocal à un appel vidéo en un seul appui.
  */
 @Composable
 fun ActiveCallOverlay(
@@ -108,24 +111,34 @@ fun ActiveCallOverlay(
     onQuickReply: ((String) -> Unit)? = null,
     /** Partenaire connecté : « Ça sonne… », sinon « Appel… » (comme WhatsApp). */
     partnerOnline: Boolean = false,
-    onEndCall: (durationSeconds: Int, outcome: String, callId: String?) -> Unit
+    onEndCall: (durationSeconds: Int, outcome: String, callId: String?, finalIsVideo: Boolean) -> Unit
 ) {
     val context = LocalContext.current
     val latestOnEnd by rememberUpdatedState(onEndCall)
-    var accepted by remember { mutableStateOf(!isIncoming || autoAccept) }
-    var callId by remember { mutableStateOf<String?>(null) }
-    var callIdResolved by remember { mutableStateOf(false) }
-    var call by remember { mutableStateOf<WebRtcCall?>(null) }
+
+    val existingLive = remember { CallForegroundService.activeCall?.takeIf { !it.isFinished() } }
+    var accepted by remember { mutableStateOf(existingLive != null || !isIncoming || autoAccept) }
+    var callId by remember { mutableStateOf(existingLive?.callId) }
+    var callIdResolved by remember { mutableStateOf(existingLive != null) }
+    var call by remember { mutableStateOf(existingLive) }
     var closing by remember { mutableStateOf(false) }
+
+    val currentCall = call
+    val videoActive = currentCall?.videoActive?.collectAsState()?.value ?: isVideo
 
     fun close(duration: Int, outcome: String) {
         if (closing) return
         closing = true
-        latestOnEnd(duration, outcome, callId)
+        latestOnEnd(duration, outcome, callId, videoActive)
     }
 
     // Appel réduit : petite fenêtre flottante, le reste de l'application reste utilisable
     var minimized by remember { mutableStateOf(false) }
+    val expandRequest by CallForegroundService.expandRequest.collectAsState()
+    LaunchedEffect(expandRequest) {
+        if (expandRequest > 0) minimized = false
+    }
+
     // « Retour » réduit l'appel en cours (il ne se termine qu'avec le bouton rouge)
     BackHandler(enabled = !minimized) { if (accepted) minimized = true }
 
@@ -136,6 +149,10 @@ fun ActiveCallOverlay(
     }
 
     LaunchedEffect(Unit) {
+        if (callId != null) {
+            callIdResolved = true
+            return@LaunchedEffect
+        }
         callId = resolveCallId()
         callIdResolved = true
         if (callId == null) {
@@ -179,10 +196,42 @@ fun ActiveCallOverlay(
         }
     }
 
-    // Démarrage de l'appel réel dès que : décroché + identifiant connu + micro autorisé
+    // Permission caméra à la demande pour passer d'un appel vocal à un appel vidéo en 1 clic
+    val cameraUpgradeLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            currentCall?.upgradeToVideo { ok ->
+                if (!ok) Toast.makeText(context, "Caméra indisponible", Toast.LENGTH_SHORT).show()
+            }
+        } else {
+            Toast.makeText(context, "Autorise la caméra pour passer en vidéo", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val requestSwitchToVideo: () -> Unit = {
+        val c = currentCall
+        if (c == null) {
+            Toast.makeText(context, "Patiente un instant…", Toast.LENGTH_SHORT).show()
+        } else {
+            val hasCam = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+            if (hasCam) {
+                c.upgradeToVideo { ok ->
+                    if (!ok) Toast.makeText(context, "Impossible d'activer la caméra", Toast.LENGTH_SHORT).show()
+                }
+            } else {
+                cameraUpgradeLauncher.launch(Manifest.permission.CAMERA)
+            }
+        }
+    }
+
+    // Démarrage de l'appel réel (ou rattachement à l'appel déjà actif en arrière-plan)
     LaunchedEffect(accepted, callId, audioGranted) {
         val id = callId ?: return@LaunchedEffect
         if (!accepted || call != null || signaling == null) return@LaunchedEffect
+        val live = CallForegroundService.activeCall?.takeIf { !it.isFinished() && it.callId == id }
+        if (live != null) {
+            call = live
+            return@LaunchedEffect
+        }
         val missing = needed.filter { ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED }
         if (missing.isNotEmpty() && !permissionsAsked) {
             permissionsAsked = true
@@ -190,16 +239,20 @@ fun ActiveCallOverlay(
             return@LaunchedEffect
         }
         if (!audioGranted) return@LaunchedEffect
-        val c = WebRtcCall(context, id, isCaller = !isIncoming, isVideo = isVideo, signaling = signaling, partnerName = partnerName)
+        val c = WebRtcCall(
+            context = context,
+            callId = id,
+            isCaller = !isIncoming,
+            isVideo = isVideo,
+            signaling = signaling,
+            partnerName = partnerName,
+            partnerAvatarUrl = partnerAvatarUrl
+        )
         call = c
         c.start()
     }
 
-    DisposableEffect(Unit) {
-        onDispose { call?.disposeUi() }
-    }
-
-    // L'écran reste allumé pendant l'appel sans extinction automatique via capteur de proximité.
+    // L'écran reste allumé pendant l'appel sans raccrocher à la destruction temporaire de la vue
     DisposableEffect(Unit) {
         val window = (context as? android.app.Activity)?.window
         window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -208,14 +261,14 @@ fun ActiveCallOverlay(
         }
     }
 
-    val currentCall = call
     val state = currentCall?.state?.collectAsState()?.value
     val remoteVideo = currentCall?.remoteVideo?.collectAsState()?.value
     val localVideo = currentCall?.localVideo?.collectAsState()?.value
     val micOn = currentCall?.micOn?.collectAsState()?.value ?: true
-    val speakerOn = currentCall?.speakerOn?.collectAsState()?.value ?: isVideo
-    val cameraOn = currentCall?.cameraOn?.collectAsState()?.value ?: isVideo
+    val speakerOn = currentCall?.speakerOn?.collectAsState()?.value ?: videoActive
+    val cameraOn = currentCall?.cameraOn?.collectAsState()?.value ?: false
     val frontCamera = currentCall?.frontCamera?.collectAsState()?.value ?: true
+    val upgradingVideo = currentCall?.upgradingVideo?.collectAsState()?.value ?: false
 
     // Met en pause toute note vocale en cours dès le début d'un appel
     LaunchedEffect(Unit) {
@@ -232,7 +285,7 @@ fun ActiveCallOverlay(
             else null
         } catch (_: Exception) { null }
     }
-    val useProximity = !isVideo && accepted && !speakerOn && !minimized && call != null &&
+    val useProximity = !videoActive && accepted && !speakerOn && !minimized && call != null &&
         state != WebRtcCall.State.ENDED && state != WebRtcCall.State.FAILED
     LaunchedEffect(useProximity) {
         try {
@@ -249,7 +302,7 @@ fun ActiveCallOverlay(
         }
     }
 
-    var seconds by remember { mutableIntStateOf(0) }
+    var seconds by remember { mutableIntStateOf(currentCall?.durationSeconds() ?: 0) }
     LaunchedEffect(state) {
         if (state == WebRtcCall.State.CONNECTED) {
             while (true) {
@@ -263,7 +316,6 @@ fun ActiveCallOverlay(
                 Toast.makeText(context, reason, Toast.LENGTH_SHORT).show()
             }
             val duration = currentCall?.durationSeconds() ?: seconds
-            // Comment l'appel s'est terminé : sert à l'historique, à la bulle du chat et à l'appel manqué
             val outcome = when {
                 reason == "Appel refusé" -> "declined"
                 reason == "Pas de réponse" -> "no_answer"
@@ -272,13 +324,14 @@ fun ActiveCallOverlay(
                 isIncoming -> "ended"
                 else -> "cancelled"
             }
-            delay(600)
+            delay(500)
             close(duration, outcome)
         }
     }
 
     val statusText = when {
-        isIncoming && !accepted -> if (isVideo) "Appel vidéo entrant…" else "Appel vocal entrant…"
+        isIncoming && !accepted -> if (videoActive) "Appel vidéo entrant…" else "Appel vocal entrant…"
+        upgradingVideo -> "Passage en vidéo…"
         !callIdResolved || state == null || state == WebRtcCall.State.PREPARING -> "Appel…"
         state == WebRtcCall.State.RINGING -> if (partnerOnline) "Ça sonne…" else "Appel…"
         state == WebRtcCall.State.CONNECTING -> "Connexion…"
@@ -290,7 +343,7 @@ fun ActiveCallOverlay(
     val bg = Color(0xFF15131A)
     if (minimized) {
         MinimizedCallBubble(
-            showVideo = isVideo && remoteVideo != null && currentCall?.eglBase != null,
+            showVideo = (videoActive || remoteVideo != null) && remoteVideo != null && currentCall?.eglBase != null,
             remoteVideo = remoteVideo,
             egl = currentCall?.eglBase,
             partnerName = partnerName,
@@ -316,9 +369,8 @@ fun ActiveCallOverlay(
         val maxWpx = with(density) { maxWidth.toPx() }
         val maxHpx = with(density) { maxHeight.toPx() }
         val egl = currentCall?.eglBase
-        val showRemoteVideo = isVideo && remoteVideo != null && egl != null
+        val showRemoteVideo = remoteVideo != null && egl != null
         if (!showRemoteVideo) {
-            // Fond doux : photo du partenaire floutée (Android 12+) sous un voile violet → vert
             if (partnerAvatarUrl.isNotBlank()) {
                 coil.compose.AsyncImage(
                     model = partnerAvatarUrl,
@@ -347,7 +399,7 @@ fun ActiveCallOverlay(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(
-                text = if (isVideo) "Appel vidéo Mikayla" else "Appel vocal Mikayla",
+                text = if (videoActive || showRemoteVideo) "Appel vidéo Mikayla" else "Appel vocal Mikayla",
                 fontSize = 13.sp,
                 color = Color.White.copy(alpha = 0.7f),
                 modifier = Modifier
@@ -359,7 +411,6 @@ fun ActiveCallOverlay(
             if (!showRemoteVideo) {
                 Box(contentAlignment = Alignment.Center, modifier = Modifier.size(190.dp)) {
                     if (ringing) {
-                        // Ondes qui s'éloignent pendant la sonnerie
                         val transition = rememberInfiniteTransition(label = "ondes")
                         listOf(0, 700, 1400).forEach { startDelay ->
                             val progress by transition.animateFloat(
@@ -380,22 +431,22 @@ fun ActiveCallOverlay(
                             )
                         }
                     }
-                Box(
-                    modifier = Modifier
-                        .size(124.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xFF2D2538))
-                        .border(3.dp, Brush.linearGradient(listOf(Color(0xFF9B6BFF), Color(0xFF2FB463))), CircleShape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    ProfileAvatar(
-                        url = partnerAvatarUrl,
-                        contentDescription = "Photo de $partnerName",
-                        tint = Color(0xFFB9A6E8),
-                        iconSize = 60.dp,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
+                    Box(
+                        modifier = Modifier
+                            .size(124.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF2D2538))
+                            .border(3.dp, Brush.linearGradient(listOf(Color(0xFF9B6BFF), Color(0xFF2FB463))), CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        ProfileAvatar(
+                            url = partnerAvatarUrl,
+                            contentDescription = "Photo de $partnerName",
+                            tint = Color(0xFFB9A6E8),
+                            iconSize = 60.dp,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
                 }
                 Spacer(Modifier.height(8.dp))
             }
@@ -420,16 +471,18 @@ fun ActiveCallOverlay(
                     .align(Alignment.TopStart)
                     .statusBarsPadding()
                     .padding(start = 12.dp, top = 8.dp)
-                    .size(44.dp)
+                    .minimumInteractiveComponentSize()
+                    .size(48.dp)
                     .clip(CircleShape)
                     .background(Color.Black.copy(alpha = 0.35f))
+                    .testTag("call_minimize_button")
             ) {
                 Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Réduire l'appel", tint = Color.White, modifier = Modifier.size(28.dp))
             }
         }
 
         // Ma caméra en petit : se déplace avec le doigt n'importe où sur l'écran
-        if (isVideo && localVideo != null && egl != null && cameraOn) {
+        if (localVideo != null && egl != null && cameraOn) {
             val pipW = with(density) { 104.dp.toPx() }
             val pipH = with(density) { 150.dp.toPx() }
             val margin = with(density) { 12.dp.toPx() }
@@ -454,7 +507,7 @@ fun ActiveCallOverlay(
             }
         }
 
-        // Commandes
+        // Commandes façon WhatsApp
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -497,42 +550,67 @@ fun ActiveCallOverlay(
                     Spacer(Modifier.height(20.dp))
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(if (onQuickReply != null) 40.dp else 72.dp), verticalAlignment = Alignment.Top) {
-                    RoundCallButton(Icons.Rounded.CallEnd, "Refuser", Color(0xFFE5484D)) {
+                    RoundCallButton(Icons.Rounded.CallEnd, "Refuser", Color(0xFFE5484D), "call_decline_button") {
                         onDecline(callId)
                         close(0, "declined")
                     }
                     if (onQuickReply != null) {
-                        RoundCallButton(Icons.Rounded.Sms, "Message", Color.White.copy(alpha = 0.18f)) {
+                        RoundCallButton(Icons.Rounded.Sms, "Message", Color.White.copy(alpha = 0.18f), "call_quick_reply_button") {
                             showQuickReplies = !showQuickReplies
                         }
                     }
-                    RoundCallButton(if (isVideo) Icons.Rounded.Videocam else Icons.Rounded.Call, "Décrocher", Color(0xFF2FB463)) {
+                    RoundCallButton(if (videoActive) Icons.Rounded.Videocam else Icons.Rounded.Call, "Décrocher", Color(0xFF2FB463), "call_accept_button") {
                         accepted = true
                     }
                 }
             } else {
-                Row(horizontalArrangement = Arrangement.spacedBy(18.dp), verticalAlignment = Alignment.CenterVertically) {
-                    SmallCallButton(if (micOn) Icons.Rounded.Mic else Icons.Rounded.MicOff, if (micOn) "Micro" else "Muet", active = !micOn) {
+                Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                    SmallCallButton(
+                        icon = if (micOn) Icons.Rounded.Mic else Icons.Rounded.MicOff,
+                        label = if (micOn) "Micro" else "Muet",
+                        active = !micOn,
+                        testTag = "call_mic_button"
+                    ) {
                         currentCall?.toggleMic()
                     }
                     SmallCallButton(
-                        if (speakerOn) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeDown,
-                        if (speakerOn) "Haut-parleur" else "Écouteur",
-                        active = speakerOn
+                        icon = if (speakerOn) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeDown,
+                        label = if (speakerOn) "Haut-parleur" else "Écouteur",
+                        active = speakerOn,
+                        testTag = "call_speaker_button"
                     ) {
                         currentCall?.toggleSpeaker()
                     }
-                    if (isVideo) {
-                        SmallCallButton(if (cameraOn) Icons.Rounded.Videocam else Icons.Rounded.VideocamOff, "Caméra", active = !cameraOn) {
+                    if (localVideo != null) {
+                        SmallCallButton(
+                            icon = if (cameraOn) Icons.Rounded.Videocam else Icons.Rounded.VideocamOff,
+                            label = if (cameraOn) "Caméra" else "Cam. off",
+                            active = !cameraOn,
+                            testTag = "call_camera_toggle_button"
+                        ) {
                             currentCall?.toggleCamera()
                         }
-                        SmallCallButton(Icons.Rounded.Cameraswitch, "Retourner", active = false) {
+                        SmallCallButton(
+                            icon = Icons.Rounded.Cameraswitch,
+                            label = "Retourner",
+                            active = false,
+                            testTag = "call_switch_camera_button"
+                        ) {
                             currentCall?.switchCamera()
                         }
+                    } else {
+                        // Bouton direct façon WhatsApp pour passer d'un appel vocal à un appel vidéo en 1 clic
+                        SmallCallButton(
+                            icon = Icons.Rounded.Videocam,
+                            label = if (upgradingVideo) "Vidéo…" else "Vidéo",
+                            active = false,
+                            testTag = "call_upgrade_video_button",
+                            onClick = requestSwitchToVideo
+                        )
                     }
                 }
                 Spacer(Modifier.height(28.dp))
-                RoundCallButton(Icons.Rounded.CallEnd, "Raccrocher", Color(0xFFE5484D)) {
+                RoundCallButton(Icons.Rounded.CallEnd, "Raccrocher", Color(0xFFE5484D), "call_hangup_button") {
                     val c = currentCall
                     if (c != null) c.hangUp() else close(0, if (isIncoming) "missed" else "cancelled")
                 }
@@ -557,8 +635,8 @@ private fun MinimizedCallBubble(
         val density = LocalDensity.current
         val maxWpx = with(density) { maxWidth.toPx() }
         val maxHpx = with(density) { maxHeight.toPx() }
-        val w = if (showVideo) 120.dp else 190.dp
-        val h = if (showVideo) 176.dp else 64.dp
+        val w = if (showVideo) 124.dp else 206.dp
+        val h = if (showVideo) 182.dp else 68.dp
         val wPx = with(density) { w.toPx() }
         val hPx = with(density) { h.toPx() }
         val margin = with(density) { 12.dp.toPx() }
@@ -569,6 +647,7 @@ private fun MinimizedCallBubble(
                 .size(width = w, height = h)
                 .clip(RoundedCornerShape(18.dp))
                 .background(Color(0xFF15131A))
+                .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(18.dp))
                 .pointerInput(maxWpx, maxHpx) {
                     detectDragGestures { change, drag ->
                         change.consume()
@@ -586,8 +665,12 @@ private fun MinimizedCallBubble(
                     statusText,
                     fontSize = 11.sp,
                     color = Color.White,
-                    modifier = Modifier.align(Alignment.TopCenter).padding(top = 6.dp)
-                        .clip(RoundedCornerShape(8.dp)).background(Color.Black.copy(alpha = 0.4f)).padding(horizontal = 6.dp, vertical = 2.dp)
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 6.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color.Black.copy(alpha = 0.45f))
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
                 )
             } else {
                 Row(
@@ -607,35 +690,51 @@ private fun MinimizedCallBubble(
                         )
                     }
                     Spacer(Modifier.width(8.dp))
-                    Column(modifier = Modifier.weight(1f).padding(end = 36.dp)) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 44.dp)) {
                         Text(partnerName, fontSize = 12.sp, color = Color.White, maxLines = 1, fontWeight = FontWeight.SemiBold)
                         Text(statusText, fontSize = 11.sp, color = Color(0xFF2FB463), maxLines = 1)
                     }
                 }
             }
-            // Raccrocher sans agrandir
+            // Raccrocher sans agrandir (cible tactile >= 48dp)
             IconButton(
                 onClick = onHangUp,
                 modifier = Modifier
                     .align(if (showVideo) Alignment.BottomCenter else Alignment.CenterEnd)
-                    .padding(if (showVideo) 6.dp else 0.dp)
-                    .padding(end = if (showVideo) 0.dp else 8.dp)
-                    .size(if (showVideo) 36.dp else 32.dp)
-                    .clip(CircleShape)
-                    .background(Color(0xFFE5484D))
+                    .padding(if (showVideo) 4.dp else 0.dp)
+                    .minimumInteractiveComponentSize()
+                    .testTag("call_mini_hangup_button")
             ) {
-                Icon(Icons.Rounded.CallEnd, contentDescription = "Raccrocher", tint = Color.White, modifier = Modifier.size(18.dp))
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFFE5484D)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Rounded.CallEnd, contentDescription = "Raccrocher", tint = Color.White, modifier = Modifier.size(18.dp))
+                }
             }
         }
     }
 }
 
 @Composable
-private fun RoundCallButton(icon: ImageVector, label: String, color: Color, onClick: () -> Unit) {
+private fun RoundCallButton(
+    icon: ImageVector,
+    label: String,
+    color: Color,
+    testTag: String,
+    onClick: () -> Unit
+) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         IconButton(
             onClick = onClick,
-            modifier = Modifier.size(72.dp).clip(CircleShape).background(color)
+            modifier = Modifier
+                .size(72.dp)
+                .clip(CircleShape)
+                .background(color)
+                .testTag(testTag)
         ) {
             Icon(icon, contentDescription = label, tint = Color.White, modifier = Modifier.size(32.dp))
         }
@@ -645,14 +744,21 @@ private fun RoundCallButton(icon: ImageVector, label: String, color: Color, onCl
 }
 
 @Composable
-private fun SmallCallButton(icon: ImageVector, label: String, active: Boolean, onClick: () -> Unit) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(72.dp)) {
+private fun SmallCallButton(
+    icon: ImageVector,
+    label: String,
+    active: Boolean,
+    testTag: String,
+    onClick: () -> Unit
+) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(74.dp)) {
         IconButton(
             onClick = onClick,
             modifier = Modifier
                 .size(56.dp)
                 .clip(CircleShape)
                 .background(if (active) Color.White else Color.White.copy(alpha = 0.16f))
+                .testTag(testTag)
         ) {
             Icon(icon, contentDescription = label, tint = if (active) Color(0xFF15131A) else Color.White, modifier = Modifier.size(26.dp))
         }
