@@ -1306,6 +1306,16 @@ class MikayalaRepository(private val context: Context) {
                     }
                 }
             },
+            // Le partenaire vient de modifier l'espace couple ou le coffre : récupération immédiate
+            onSpaceChanged = { area ->
+                repositoryScope.launch {
+                    try {
+                        if (area == "vault") refreshVault() else syncCoupleItems(couple.id)
+                    } catch (e: Exception) {
+                        Log.w("CoupleSync", "space_changed: ${e.message}")
+                    }
+                }
+            },
             // Chaque (ré)abonnement : synchronisation complète pour récupérer les messages,
             // accusés et modifications survenus pendant la coupure (Realtime ne les rejoue pas).
             onSubscribed = { requestFullSync() }
@@ -3127,6 +3137,7 @@ class MikayalaRepository(private val context: Context) {
         )
         _vaultItems.update { cur -> listOf(newItem) + cur.filterNot { it.id == id } }
         saveLocalVaultCache()
+        supabaseService.broadcastSpaceChanged("vault", getCurrentUserId())
         return true
     }
 
@@ -3136,6 +3147,7 @@ class MikayalaRepository(private val context: Context) {
         val ok = supabaseService.deleteVaultItem(id)
         if (!ok) return false
         _vaultItems.update { cur -> cur.filterNot { it.id == id } }
+        supabaseService.broadcastSpaceChanged("vault", getCurrentUserId())
         fun storagePathOf(rawRef: String): String? = when {
             rawRef.startsWith("supa-msgmedia:") -> rawRef.removePrefix("supa-msgmedia:")
             rawRef.startsWith("msgmedia:") -> rawRef.removePrefix("msgmedia:")
@@ -3898,18 +3910,52 @@ class MikayalaRepository(private val context: Context) {
 
     fun setCyclePartnerView(partnerView: Boolean) {
         prefs.edit().putBoolean("cycle_is_partner_view", partnerView).apply()
+        // « Celui de mon/ma partenaire » : ce téléphone n'est plus propriétaire, il doit suivre la version reçue
+        if (partnerView && _cycleInfo.value.ownerId == resolveCoupleMembers().first) {
+            backupMyCycle()
+            _cycleInfo.value = _cycleInfo.value.copy(ownerId = "")
+        }
     }
+
+    /** Copie de mes notes sur ce téléphone, avant qu'une version reçue ne les remplace. */
+    private fun backupMyCycle() {
+        prefs.edit().putString(
+            "cycle_backup", localGamesJson.encodeToString(MenstrualCycleInfo.serializer(), _cycleInfo.value)
+        ).apply()
+    }
+
+    private fun backedUpCycleLogs(): Map<String, CycleDailyLogEntity> = try {
+        prefs.getString("cycle_backup", null)
+            ?.let { localGamesJson.decodeFromString(MenstrualCycleInfo.serializer(), it).dailyLogs } ?: emptyMap()
+    } catch (_: Exception) { emptyMap() }
+
+    /** Propriétaire venant d'un ancien compte : plus personne ne pouvait publier. On redemande à qui est le cycle. */
+    private fun clearUnknownCycleOwner() {
+        val owner = _cycleInfo.value.ownerId
+        val couple = _coupleSpace.value
+        if (owner.isBlank() || couple.partner1Id.isBlank() || couple.partner2Id.isBlank()) return
+        if (owner == couple.partner1Id || owner == couple.partner2Id) return
+        prefs.edit().remove("cycle_is_partner_view").apply()
+        _cycleInfo.value = _cycleInfo.value.copy(ownerId = "")
+    }
+
+    /** Une modification faite ici sans propriétaire choisi restait bloquée sur le téléphone : elle devient la mienne. */
+    private fun MenstrualCycleInfo.ownedByMeIfUnset(): MenstrualCycleInfo =
+        if (ownerId.isBlank() && !prefs.getBoolean("cycle_is_partner_view", false)) {
+            copy(ownerId = resolveCoupleMembers().first)
+        } else this
 
     fun setCycleOwnerToMe() {
         val me = resolveCoupleMembers().first
         prefs.edit().putBoolean("cycle_is_partner_view", false).apply()
         if (me.isBlank()) return
-        _cycleInfo.value = _cycleInfo.value.copy(ownerId = me)
+        val current = _cycleInfo.value
+        _cycleInfo.value = current.copy(ownerId = me, dailyLogs = backedUpCycleLogs() + current.dailyLogs)
         pushCycle() // remplace sur le serveur l'ancienne version non chiffrée
     }
 
     fun setCycleShareMode(mode: String) {
-        _cycleInfo.value = _cycleInfo.value.copy(shareMode = if (mode == "all") "all" else "phase")
+        _cycleInfo.value = _cycleInfo.value.copy(shareMode = if (mode == "all") "all" else "phase").ownedByMeIfUnset()
         pushCycle()
     }
 
@@ -3941,6 +3987,7 @@ class MikayalaRepository(private val context: Context) {
                 val fresh = pendingCoupleItems()
                 done.forEach { id -> if (fresh[id] == pending[id]) fresh.remove(id) }
                 savePendingCoupleItems(fresh)
+                supabaseService.broadcastSpaceChanged("items", getCurrentUserId())
             }
         }
     }
@@ -3964,7 +4011,19 @@ class MikayalaRepository(private val context: Context) {
         flushPendingCoupleItems(coupleId)
     }
 
-    private suspend fun syncCoupleItems(coupleId: String) {
+    private val coupleSyncMutex = kotlinx.coroutines.sync.Mutex()
+    @Volatile private var lastCycleRetryAt = 0L
+
+    private suspend fun syncCoupleItems(coupleId: String) = coupleSyncMutex.withLock { syncCoupleItemsLocked(coupleId) }
+
+    private suspend fun syncCoupleItemsLocked(coupleId: String) {
+        clearUnknownCycleOwner()
+        // Cycle reçu mais illisible (clé du partenaire pas encore connue) : on le relit une fois par minute
+        val now = System.currentTimeMillis()
+        if (prefs.getBoolean("cycle_unreadable", false) && now - lastCycleRetryAt > 60_000L) {
+            lastCycleRetryAt = now
+            supabaseService.fetchCoupleItems(coupleId, null)?.let { applyCoupleItems(it) }
+        }
         val cursorKey = "couple_items_cursor_$coupleId"
         var cursor = prefs.getString(cursorKey, null)
         if (cursor == null) {
@@ -4035,13 +4094,20 @@ class MikayalaRepository(private val context: Context) {
                     "cycle" -> if (!deleted) {
                         val raw = org.json.JSONObject(payload).optString("e2e")
                         val clear = if (raw.isBlank()) payload else com.example.mikayala.util.E2ECrypto.decrypt(raw)
+                        prefs.edit().putBoolean("cycle_unreadable", clear == null).apply()
                         if (clear != null) {
                             val received = localGamesJson.decodeFromString(MenstrualCycleInfo.serializer(), clear)
                             val local = _cycleInfo.value
                             val me = resolveCoupleMembers().first
                             // Mon cycle : ce téléphone fait foi. Ne jamais effacer mes notes avec la version partagée.
-                            val keepMine = local.ownerId.isNotBlank() && local.ownerId == me && local.isConfigured
-                            if (!keepMine) {
+                            // Exception : le partenaire vient de dire que ce cycle est le sien, le dernier choix gagne.
+                            val iAmOwner = local.ownerId.isNotBlank() && local.ownerId == me && local.isConfigured
+                            val claimedByPartner = received.ownerId.isNotBlank() && received.ownerId != me
+                            // J'ai dit que ce n'était pas le mien : ignorer mon ancienne version restée sur le serveur
+                            val myOldVersion = received.ownerId.isNotBlank() && received.ownerId == me &&
+                                local.ownerId.isBlank() && prefs.getBoolean("cycle_is_partner_view", false)
+                            if (iAmOwner && claimedByPartner) backupMyCycle()
+                            if ((!iAmOwner || claimedByPartner) && !myOldVersion) {
                                 val remote = if (received.isConfigured && received.cycleLengthDays > 0) {
                                     val today = com.example.mikayala.util.CycleMath.today(received)
                                     val (phase, advice) = calculateCyclePhaseAndAdvice(today, received.periodDurationDays, received.cycleLengthDays)
@@ -4258,7 +4324,7 @@ class MikayalaRepository(private val context: Context) {
         if (current.ownerId.isNotBlank() && me.isNotBlank() && current.ownerId != me) return
         val currentLogs = current.dailyLogs.toMutableMap()
         currentLogs[log.dateKey] = log
-        _cycleInfo.value = current.copy(dailyLogs = currentLogs)
+        _cycleInfo.value = current.copy(dailyLogs = currentLogs).ownedByMeIfUnset()
         pushCycle()
     }
 
@@ -4590,9 +4656,13 @@ class MikayalaRepository(private val context: Context) {
                         val partnerBioText = partnerProfileJson.optString("bio", "").takeIf { it != "null" }.orEmpty()
                         val partnerAvatarPath = partnerProfileJson.optString("avatar_path", "").takeIf { it != "null" }.orEmpty()
                         // Clé publique du partenaire : active le chiffrement de bout en bout
+                        val codeBefore = com.example.mikayala.util.E2ECrypto.safetyCode()
                         com.example.mikayala.util.E2ECrypto.setPartnerKey(
                             partnerProfileJson.optString("e2e_public_key", "").takeIf { it != "null" }
                         )
+                        // Nouvelle clé (partenaire sur un nouveau téléphone) : renvoyer mon cycle pour qu'il reste lisible
+                        val codeAfter = com.example.mikayala.util.E2ECrypto.safetyCode()
+                        if (codeAfter != null && codeAfter != codeBefore && _cycleInfo.value.isConfigured) pushCycle()
 
                         val partnerFinalAvatarUrl = resolveSignedAvatarUrl(
                             KEY_PARTNER_AVATAR_CACHE,
