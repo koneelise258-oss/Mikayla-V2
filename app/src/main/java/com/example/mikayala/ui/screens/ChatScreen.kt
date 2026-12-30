@@ -10,6 +10,8 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.util.Log
 import com.example.mikayala.ui.media.MediaEditorTarget
+import com.example.mikayala.ui.media.MultiMediaEditorScreen
+import com.example.mikayala.ui.media.SendQuality
 import com.example.mikayala.ui.components.InAppCameraCaptureDialog
 import com.example.mikayala.ui.components.CameraCaptureMode
 import com.example.mikayala.ui.media.photo.PhotoEditorScreen
@@ -108,6 +110,14 @@ import com.example.mikayala.ui.components.VoicePlayerWaveform
 import com.example.mikayala.ui.components.VoiceNoteRecorder
 import com.example.mikayala.ui.components.appleMessagePopEntrance
 import com.example.mikayala.ui.icons.AppleSvgIcons
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.platform.LocalDensity
+import kotlinx.coroutines.flow.collectLatest
+import com.example.mikayala.ui.components.EmojiGlyph
+import com.example.mikayala.ui.components.appendWithAppleEmoji
+import com.example.mikayala.ui.components.rememberAppleInline
+import com.example.mikayala.ui.chat.ChatInputState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
@@ -124,7 +134,9 @@ fun ChatScreen(
     searchMode: String? = null,
     onCloseSearch: () -> Unit = {},
     pendingJumpMessageId: String? = null,
-    onJumpHandled: () -> Unit = {}
+    onJumpHandled: () -> Unit = {},
+    hasExternalBottomBar: Boolean = false,
+    onEmojiPanelChanged: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -139,13 +151,12 @@ fun ChatScreen(
     var inAppCameraMode by remember { mutableStateOf(CameraCaptureMode.PHOTO) }
 
     // Galerie : jusqu'à 10 photos/vidéos d'un coup (comme WhatsApp).
-    // 1 seul élément → éditeur ; plusieurs → envoi direct, chacun dans sa bulle.
+    // 1 seul élément → éditeur ; plusieurs → éditeur groupé avec aperçu, recadrage/découpe et légendes.
     val galleryLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(10)
     ) { uris: List<Uri> ->
         if (uris.size > 1) {
-            repository.sendMediaBatch(uris)
-            Toast.makeText(context, "${uris.size} médias en cours d'envoi", Toast.LENGTH_SHORT).show()
+            activeMediaEditorTarget = MediaEditorTarget.Batch(uris)
             return@rememberLauncherForActivityResult
         }
         val uri = uris.firstOrNull()
@@ -327,7 +338,6 @@ fun ChatScreen(
     val userSettings by repository.userSettings.collectAsStateWithLifecycle()
     val videoThumbnailUrls by repository.videoThumbnailUrls.collectAsStateWithLifecycle()
     val p2pState by P2PSocketManager.p2pState.collectAsStateWithLifecycle()
-    val voicePlayerState by VoicePlayer.state.collectAsStateWithLifecycle()
 
     val rows = remember(messages) {
         com.example.mikayala.ui.chat.buildChatRows(messages, ::getDayHeaderText)
@@ -347,14 +357,19 @@ fun ChatScreen(
     var selectedMessageIds by remember { mutableStateOf(setOf<String>()) }
     // Brouillon conservé (comme WhatsApp) : le texte commencé revient après fermeture de l'appli
     val draftPrefs = remember { context.getSharedPreferences("mikayala_prefs", android.content.Context.MODE_PRIVATE) }
-    var textInput by remember {
+    val chatInput = remember {
         val initial = draftPrefs.getString("chat_draft", "") ?: ""
-        mutableStateOf(TextFieldValue(initial, TextRange(initial.length)))
+        ChatInputState(TextFieldState(initial, TextRange(initial.length)))
     }
-    LaunchedEffect(textInput.text) {
-        kotlinx.coroutines.delay(600)
-        draftPrefs.edit().putString("chat_draft", textInput.text.take(4000)).apply()
+    LaunchedEffect(chatInput) {
+        snapshotFlow { chatInput.text }.collectLatest { draft ->
+            delay(600)
+            draftPrefs.edit().putString("chat_draft", draft.take(4000)).apply()
+        }
     }
+    val inputFocusRequester = remember { FocusRequester() }
+    var emojiSearchFocused by remember { mutableStateOf(false) }
+    var savedKeyboardPx by remember { mutableIntStateOf(draftPrefs.getInt("keyboard_height_px", 0)) }
     var replyToMessage by remember { mutableStateOf<MessageEntity?>(null) }
     var editingMessageId by remember { mutableStateOf<String?>(null) }
     var selectedMessageForOptions by remember { mutableStateOf<MessageEntity?>(null) }
@@ -362,6 +377,16 @@ fun ChatScreen(
     var showAttachmentSheet by remember { mutableStateOf(false) }
     var showEmojiBar by remember { mutableStateOf(false) }
     var emojiPanelTab by remember { mutableIntStateOf(0) } // 0 = Émojis, 1 = Stickers
+    val scheduledMessages by com.example.mikayala.util.ScheduledMessages.items.collectAsStateWithLifecycle()
+    LaunchedEffect(Unit) { com.example.mikayala.util.ScheduledMessages.list(context) }
+    var showSendOptionsMenu by remember { mutableStateOf(false) }
+    var scheduleSheetDraft by remember { mutableStateOf<com.example.mikayala.util.ScheduledMessage?>(null) }
+    var scheduleSheetIsEdit by remember { mutableStateOf(false) }
+    var showScheduledListSheet by remember { mutableStateOf(false) }
+    LaunchedEffect(showEmojiBar) {
+        onEmojiPanelChanged(showEmojiBar)
+        if (!showEmojiBar) emojiSearchFocused = false
+    }
 
     BackHandler(enabled = selectedMessageIds.isNotEmpty() || searchMode != null || showEmojiBar || showAttachmentSheet) {
         if (selectedMessageIds.isNotEmpty()) {
@@ -486,12 +511,14 @@ fun ChatScreen(
     }
 
     // Broadcast typing status with debounce
-    LaunchedEffect(textInput.text) {
-        val isTyping = textInput.text.isNotBlank()
-        repository.sendTypingBroadcast(isTyping)
-        if (isTyping) {
-            delay(3500)
-            repository.sendTypingBroadcast(false)
+    LaunchedEffect(chatInput) {
+        snapshotFlow { chatInput.text }.collectLatest { currentText ->
+            val isTyping = currentText.isNotBlank()
+            repository.sendTypingBroadcast(isTyping)
+            if (isTyping) {
+                delay(3500)
+                repository.sendTypingBroadcast(false)
+            }
         }
     }
 
@@ -651,107 +678,11 @@ fun ChatScreen(
                 }
             }
 
-            // Mini-lecteur compact quand un vocal est en cours de lecture
-            AnimatedVisibility(visible = voicePlayerState.id != null) {
-                val activeDur = voicePlayerState.durationMs.coerceAtLeast(1L)
-                val progress = (voicePlayerState.positionMs.toFloat() / activeDur.toFloat()).coerceIn(0f, 1f)
-                Surface(
-                    color = palette.surfaceElevated,
-                    border = BorderStroke(0.5.dp, palette.border),
-                    shadowElevation = 2.dp,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 8.dp, vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            IconButton(
-                                onClick = {
-                                    if (voicePlayerState.isPlaying) VoicePlayer.pause()
-                                    else {
-                                        val msg = messages.firstOrNull { it.id == voicePlayerState.id }
-                                        val ref = msg?.mediaUrl ?: msg?.storagePath
-                                        if (msg != null && !ref.isNullOrBlank()) {
-                                            coroutineScope.launch {
-                                                val file = com.example.mikayala.util.VoiceFiles.ensureLocalFile(context, msg.id, ref)
-                                                if (file != null) VoicePlayer.toggle(context, msg.id, file)
-                                            }
-                                        }
-                                    }
-                                },
-                                modifier = Modifier.size(48.dp)
-                            ) {
-                                Icon(
-                                    imageVector = if (voicePlayerState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                    contentDescription = if (voicePlayerState.isPlaying) "Pause" else "Lecture",
-                                    tint = palette.accent
-                                )
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Note vocale",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = palette.textPrimary
-                                )
-                                Text(
-                                    text = "${formatShortDuration(voicePlayerState.positionMs)} / ${formatShortDuration(voicePlayerState.durationMs)}",
-                                    fontSize = 11.sp,
-                                    color = palette.textSecondary
-                                )
-                            }
-                            Surface(
-                                onClick = {
-                                    val nextSpeed = when (voicePlayerState.speed) {
-                                        1f -> 1.5f
-                                        1.5f -> 2f
-                                        else -> 1f
-                                    }
-                                    VoicePlayer.setSpeed(nextSpeed)
-                                    repository.setVoicePlaybackSpeed(nextSpeed)
-                                },
-                                shape = CircleShape,
-                                color = palette.accentSoft,
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .padding(horizontal = 4.dp)
-                            ) {
-                                Text(
-                                    text = when (voicePlayerState.speed) {
-                                        1.5f -> "1,5×"
-                                        2f -> "2×"
-                                        else -> "1×"
-                                    },
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = palette.accent,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                )
-                            }
-                            IconButton(
-                                onClick = { VoicePlayer.stop() },
-                                modifier = Modifier.size(48.dp)
-                            ) {
-                                Icon(
-                                    imageVector = AppleSvgIcons.Close,
-                                    contentDescription = "Arrêter la lecture",
-                                    tint = palette.textSecondary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        }
-                        LinearProgressIndicator(
-                            progress = { progress },
-                            color = palette.accent,
-                            trackColor = palette.border,
-                            modifier = Modifier.fillMaxWidth().height(2.dp)
-                        )
-                    }
-                }
-            }
+            // Mini-lecteur compact isolé pour éviter les recompositions du chat entier pendant la lecture
+            ChatVoiceMiniPlayer(
+                messages = messages,
+                repository = repository
+            )
 
             // Filtres affichés uniquement pendant la recherche ou si un filtre est actif
             AnimatedVisibility(visible = searchMode != null || activeFilterChip != "all") {
@@ -863,7 +794,40 @@ fun ChatScreen(
                         val copyableSelected = remember(selectedMessageIds, messages) {
                             messages.filter { it.id in selectedMessageIds && !it.isViewOnce }
                         }
+                        val vaultableSelected = remember(selectedMessageIds, messages) {
+                            messages.filter { it.id in selectedMessageIds && !it.isViewOnce && !it.isDeletedForEveryone }
+                        }
                         Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            if (vaultableSelected.isNotEmpty()) {
+                                IconButton(
+                                    onClick = {
+                                        val targets = vaultableSelected.filter { it.status != "pending" && it.status != "failed" }
+                                        if (targets.isEmpty()) {
+                                            Toast.makeText(context, "Attends que le message soit envoyé.", Toast.LENGTH_SHORT).show()
+                                        } else {
+                                            coroutineScope.launch {
+                                                var savedCount = 0
+                                                for (m in targets) {
+                                                    if (repository.saveMessageToVault(m)) savedCount++
+                                                }
+                                                Toast.makeText(
+                                                    context,
+                                                    when {
+                                                        savedCount == targets.size && targets.size == 1 -> "Ajouté au coffre"
+                                                        savedCount > 0 -> "$savedCount élément(s) ajouté(s) au coffre"
+                                                        else -> "Non ajouté au coffre : vérifiez la connexion"
+                                                    },
+                                                    Toast.LENGTH_SHORT
+                                                ).show()
+                                            }
+                                            selectedMessageIds = emptySet()
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("chat_multiselect_vault_button")
+                                ) {
+                                    Icon(Icons.Rounded.Lock, contentDescription = "Mettre dans le coffre", tint = palette.secondary, modifier = Modifier.size(20.dp))
+                                }
+                            }
                             if (copyableSelected.isNotEmpty()) {
                                 IconButton(onClick = {
                                     val combinedText = copyableSelected.joinToString("\n") { it.content }
@@ -1468,7 +1432,7 @@ fun ChatScreen(
                                 ) {
                                     Text(
                                         text = if (unreadWhileScrolledUp > 99) "99+" else unreadWhileScrolledUp.toString(),
-                                        fontSize = 10.sp,
+                                        fontSize = 11.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = Color.White
                                     )
@@ -1557,7 +1521,7 @@ fun ChatScreen(
                         Text(text = "Modification du message", fontSize = 12.sp, color = palette.accent, fontWeight = FontWeight.SemiBold)
                         IconButton(onClick = {
                             editingMessageId = null
-                            textInput = TextFieldValue()
+                            chatInput.clear()
                         }) {
                             Icon(AppleSvgIcons.Close, contentDescription = "Annuler", tint = palette.textSecondary, modifier = Modifier.size(16.dp))
                         }
@@ -1565,72 +1529,256 @@ fun ChatScreen(
                 }
             }
 
-            // Barre de saisie & Enregistreur vocal WhatsApp haute fidélité
-            VoiceNoteRecorder(
-                manager = voiceNoteManager,
-                textInput = textInput,
-                onTextInputChange = { input ->
-                    textInput = autoCapitalizeMessageInput(input, textInput)
-                },
-                onSendText = {
-                    val currentEditId = editingMessageId
-                    val contentToSend = textInput.text
-                    if (currentEditId != null) {
-                        repository.editMessage(currentEditId, contentToSend)
-                        editingMessageId = null
-                        textInput = TextFieldValue()
-                    } else {
-                        repository.sendMessage(
-                            content = contentToSend,
-                            type = "text",
-                            replyToId = replyToMessage?.id,
-                            replyToContent = replyToMessage?.let(::messagePreviewText)
-                        )
-                        if (com.example.mikayala.ui.effects.LoveEffects.isLoveMessage(contentToSend)) {
-                            com.example.mikayala.ui.effects.LoveEffects.burst(com.example.mikayala.ui.effects.LoveEffects.Theme.LOVE)
-                        }
-                        textInput = TextFieldValue()
-                        replyToMessage = null
-                    }
-                },
-                onSendVoiceNote = { file, duration ->
-                    repository.sendVoiceNote(file.absolutePath, duration)
-                    Toast.makeText(context, "Vocal en cours d'envoi…", Toast.LENGTH_SHORT).show()
-                },
-                onRequestRecordPermission = {
-                    recordAudioLauncher.launch(android.Manifest.permission.RECORD_AUDIO)
-                },
-                hasRecordPermission = { hasRecordAudioPermission() },
-                onAttachmentClick = {
-                    showEmojiBar = false
-                    showAttachmentSheet = true
-                },
-                onCameraClick = {
-                    showEmojiBar = false
-                    inAppCameraMode = CameraCaptureMode.PHOTO
-                    showInAppCamera = true
-                },
-                onEmojiClick = {
-                    val opening = !showEmojiBar
-                    showEmojiBar = opening
-                    if (opening) {
-                        keyboardController?.hide()
-                        focusManager.clearFocus()
-                    }
-                },
-                showEmojiBar = showEmojiBar,
-                onInputFocused = {
-                    if (showEmojiBar) showEmojiBar = false
-                },
-                enterIsSend = userSettings.enterIsSend
-            )
-
-            // Panneau deux onglets : Émojis / Stickers
-            AnimatedVisibility(visible = showEmojiBar) {
-                Column(
+            // Ligne discrète des messages programmés
+            AnimatedVisibility(visible = scheduledMessages.isNotEmpty()) {
+                Surface(
+                    onClick = { showScheduledListSheet = true },
+                    color = palette.surfaceElevated,
+                    border = BorderStroke(0.5.dp, palette.border),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(300.dp)
+                        .heightIn(min = 48.dp)
+                        .testTag("chat_scheduled_banner")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Schedule,
+                            contentDescription = null,
+                            tint = palette.accent,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = if (scheduledMessages.size == 1) {
+                                "1 message programmé"
+                            } else {
+                                "${scheduledMessages.size} messages programmés"
+                            },
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = palette.accent,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = "Voir les messages programmés",
+                            tint = palette.textSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+
+            // Barre de saisie & Enregistreur vocal WhatsApp haute fidélité
+            Box(modifier = Modifier.fillMaxWidth()) {
+                VoiceNoteRecorder(
+                    manager = voiceNoteManager,
+                    input = chatInput,
+                    onKeyboardMedia = { uri, mime, keepAlive ->
+                        val reply = replyToMessage
+                        repository.sendStickerUri(
+                            uri = uri,
+                            mime = mime,
+                            replyToId = reply?.id,
+                            replyToContent = reply?.let(::messagePreviewText),
+                            keepAlive = keepAlive
+                        )
+                        replyToMessage = null
+                    },
+                    inputFocusRequester = inputFocusRequester,
+                    onSendText = {
+                        val currentEditId = editingMessageId
+                        val contentToSend = chatInput.text
+                        if (currentEditId != null) {
+                            repository.editMessage(currentEditId, contentToSend)
+                            editingMessageId = null
+                            chatInput.clear()
+                        } else {
+                            repository.sendMessage(
+                                content = contentToSend,
+                                type = "text",
+                                replyToId = replyToMessage?.id,
+                                replyToContent = replyToMessage?.let(::messagePreviewText)
+                            )
+                            if (com.example.mikayala.ui.effects.LoveEffects.isLoveMessage(contentToSend)) {
+                                com.example.mikayala.ui.effects.LoveEffects.burst(com.example.mikayala.ui.effects.LoveEffects.Theme.LOVE)
+                            }
+                            chatInput.clear()
+                            replyToMessage = null
+                        }
+                    },
+                    onSendTextLongClick = if (editingMessageId == null) {
+                        { if (chatInput.text.isNotBlank()) showSendOptionsMenu = true }
+                    } else null,
+                    onSendVoiceNote = { file, duration ->
+                        repository.sendVoiceNote(file.absolutePath, duration)
+                        Toast.makeText(context, "Vocal en cours d'envoi…", Toast.LENGTH_SHORT).show()
+                    },
+                    onRequestRecordPermission = {
+                        recordAudioLauncher.launch(android.Manifest.permission.RECORD_AUDIO)
+                    },
+                    hasRecordPermission = { hasRecordAudioPermission() },
+                    onAttachmentClick = {
+                        showEmojiBar = false
+                        showAttachmentSheet = true
+                    },
+                    onCameraClick = {
+                        showEmojiBar = false
+                        inAppCameraMode = CameraCaptureMode.PHOTO
+                        showInAppCamera = true
+                    },
+                    onEmojiClick = {
+                        val opening = !showEmojiBar
+                        showEmojiBar = opening
+                        if (opening) {
+                            keyboardController?.hide()
+                            focusManager.clearFocus()
+                        } else {
+                            inputFocusRequester.requestFocus()
+                            keyboardController?.show()
+                        }
+                    },
+                    showEmojiBar = showEmojiBar,
+                    onInputFocused = {
+                        emojiSearchFocused = false
+                        if (showEmojiBar) showEmojiBar = false
+                    },
+                    enterIsSend = userSettings.enterIsSend
+                )
+
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(end = 12.dp)
+                ) {
+                    DropdownMenu(
+                        expanded = showSendOptionsMenu,
+                        onDismissRequest = { showSendOptionsMenu = false },
+                        containerColor = palette.modal
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Envoyer sans son", color = palette.textPrimary) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.NotificationsOff,
+                                    contentDescription = null,
+                                    tint = palette.accent,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            onClick = {
+                                showSendOptionsMenu = false
+                                val contentToSend = chatInput.text
+                                if (contentToSend.isNotBlank()) {
+                                    repository.sendMessage(
+                                        content = contentToSend,
+                                        type = "text",
+                                        replyToId = replyToMessage?.id,
+                                        replyToContent = replyToMessage?.let(::messagePreviewText),
+                                        silent = true
+                                    )
+                                    if (com.example.mikayala.ui.effects.LoveEffects.isLoveMessage(contentToSend)) {
+                                        com.example.mikayala.ui.effects.LoveEffects.burst(com.example.mikayala.ui.effects.LoveEffects.Theme.LOVE)
+                                    }
+                                    chatInput.clear()
+                                    replyToMessage = null
+                                    Toast.makeText(context, "Message envoyé sans son", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Programmer", color = palette.textPrimary) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.Schedule,
+                                    contentDescription = null,
+                                    tint = palette.secondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            onClick = {
+                                showSendOptionsMenu = false
+                                val contentToSchedule = chatInput.text.trim()
+                                if (contentToSchedule.isNotEmpty()) {
+                                    scheduleSheetIsEdit = false
+                                    scheduleSheetDraft = com.example.mikayala.util.ScheduledMessage(
+                                        text = contentToSchedule,
+                                        at = System.currentTimeMillis() + 3_600_000L
+                                    )
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+
+            if (showScheduledListSheet) {
+                com.example.mikayala.ui.components.ScheduledMessagesListSheet(
+                    items = scheduledMessages,
+                    onEdit = { msg ->
+                        showScheduledListSheet = false
+                        scheduleSheetIsEdit = true
+                        scheduleSheetDraft = msg
+                    },
+                    onSendNow = { msg ->
+                        com.example.mikayala.util.ScheduledMessages.remove(context, msg.id)
+                        repository.sendMessage(
+                            content = msg.text,
+                            type = "text",
+                            silent = msg.silent
+                        )
+                        Toast.makeText(context, "Message envoyé", Toast.LENGTH_SHORT).show()
+                        if (scheduledMessages.size <= 1) showScheduledListSheet = false
+                    },
+                    onCancel = { msg ->
+                        com.example.mikayala.util.ScheduledMessages.remove(context, msg.id)
+                        Toast.makeText(context, "Message programmé annulé", Toast.LENGTH_SHORT).show()
+                        if (scheduledMessages.size <= 1) showScheduledListSheet = false
+                    },
+                    onDismiss = { showScheduledListSheet = false }
+                )
+            }
+
+            scheduleSheetDraft?.let { draft ->
+                com.example.mikayala.ui.components.ScheduleMessageSheet(
+                    initialText = draft.text,
+                    initialAtMillis = draft.at,
+                    initialSilent = draft.silent,
+                    isEditing = scheduleSheetIsEdit,
+                    onConfirm = { newText, atMillis, silentFlag ->
+                        val item = draft.copy(text = newText, at = atMillis, silent = silentFlag)
+                        if (scheduleSheetIsEdit) {
+                            com.example.mikayala.util.ScheduledMessages.update(context, item)
+                            Toast.makeText(context, "Message programmé mis à jour", Toast.LENGTH_SHORT).show()
+                        } else {
+                            com.example.mikayala.util.ScheduledMessages.add(context, item)
+                            chatInput.clear()
+                            replyToMessage = null
+                            Toast.makeText(context, "Message programmé", Toast.LENGTH_SHORT).show()
+                        }
+                        scheduleSheetDraft = null
+                    },
+                    onDismiss = { scheduleSheetDraft = null }
+                )
+            }
+
+            // Zone basse unique (clavier <-> panneau Émojis / Stickers sans saut)
+            ChatBottomArea(
+                panelOpen = showEmojiBar,
+                searching = emojiSearchFocused && emojiPanelTab == 0,
+                savedKeyboardPx = savedKeyboardPx,
+                hasExternalBottomBar = hasExternalBottomBar,
+                onKeyboardHeight = { h ->
+                    savedKeyboardPx = h
+                    draftPrefs.edit().putInt("keyboard_height_px", h).apply()
+                }
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
                         .background(palette.surface)
                 ) {
                     Row(
@@ -1664,11 +1812,12 @@ fun ChatScreen(
                     if (emojiPanelTab == 0) {
                         EmojiPicker(
                             onEmojiSelected = { emoji ->
-                                textInput = textInput.insert(emoji)
+                                chatInput.value = chatInput.value.insert(emoji)
                             },
                             onBackspace = {
-                                textInput = textInput.backspace()
+                                chatInput.value = chatInput.value.backspace()
                             },
+                            onSearchFocusChanged = { emojiSearchFocused = it },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .weight(1f)
@@ -1685,7 +1834,11 @@ fun ChatScreen(
                                 replyToMessage = null
                             },
                             onSendPhotoSticker = { file ->
-                                repository.sendPhotoSticker(file)
+                                repository.sendPhotoSticker(
+                                    file = file,
+                                    replyToId = replyToMessage?.id,
+                                    replyToContent = replyToMessage?.let(::messagePreviewText)
+                                )
                                 replyToMessage = null
                             },
                             modifier = Modifier
@@ -1899,19 +2052,37 @@ fun ChatScreen(
                 initialMessageId = initialId,
                 partnerNickname = userSettings.partnerNickname,
                 isFromMe = { repository.isMessageFromMe(it) },
+                thumbnailUrls = videoThumbnailUrls,
+                onRequestThumbnail = { m -> repository.requestVideoThumbnail(m.id, m.coupleId) },
                 onRetryMedia = { m -> repository.retryFailedOrRefreshMedia(m) },
                 onReply = { m -> replyToMessage = m },
                 onReactHeart = { m -> repository.toggleReaction(m.id, "❤️") },
                 onSaveToVault = { m ->
-                    coroutineScope.launch {
-                        val ok = repository.saveMessageToVault(m)
-                        Toast.makeText(
-                            context,
-                            if (ok) "Ajouté au coffre" else "Non ajouté au coffre : vérifiez la connexion",
-                            Toast.LENGTH_SHORT
-                        ).show()
+                    if (m.status == "pending" || m.status == "failed") {
+                        Toast.makeText(context, "Attends que le message soit envoyé.", Toast.LENGTH_SHORT).show()
+                    } else {
+                        coroutineScope.launch {
+                            val ok = repository.saveMessageToVault(m)
+                            Toast.makeText(
+                                context,
+                                if (ok) "Ajouté au coffre" else "Non ajouté au coffre : vérifiez la connexion",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
                     }
                 },
+                onEdit = { m ->
+                    val url = m.mediaUrl
+                    if (!url.isNullOrBlank()) {
+                        viewerInitialMessageId = null
+                        activeMediaEditorTarget = MediaEditorTarget.PhotoUrl(url)
+                    }
+                },
+                onShowInChat = { m ->
+                    viewerInitialMessageId = null
+                    jumpToMessageById(m.id)
+                },
+                onDelete = { m -> repository.deleteMessage(m.id, false) },
                 onDismiss = { viewerInitialMessageId = null }
             )
         }
@@ -1928,19 +2099,23 @@ fun ChatScreen(
                 },
                 onEdit = {
                     editingMessageId = message.id
-                    textInput = TextFieldValue(message.content, TextRange(message.content.length))
+                    chatInput.value = TextFieldValue(message.content, TextRange(message.content.length))
                     selectedMessageForOptions = null
                 },
                 onToggleStar = { repository.toggleStarred(message.id) },
                 onTogglePin = { repository.togglePinned(message.id) },
                 onSaveToVault = {
-                    coroutineScope.launch {
-                        val ok = repository.saveMessageToVault(message)
-                        Toast.makeText(
-                            context,
-                            if (ok) "Ajouté au coffre" else "Non ajouté au coffre : vérifiez la connexion",
-                            Toast.LENGTH_SHORT
-                        ).show()
+                    if (message.status == "pending" || message.status == "failed") {
+                        Toast.makeText(context, "Attends que le message soit envoyé.", Toast.LENGTH_SHORT).show()
+                    } else {
+                        coroutineScope.launch {
+                            val ok = repository.saveMessageToVault(message)
+                            Toast.makeText(
+                                context,
+                                if (ok) "Ajouté au coffre" else "Non ajouté au coffre : vérifiez la connexion",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
                     }
                 },
                 onDeleteForMe = { repository.deleteMessage(message.id, false) },
@@ -1955,9 +2130,17 @@ fun ChatScreen(
             InAppCameraCaptureDialog(
                 initialMode = inAppCameraMode,
                 onDismiss = { showInAppCamera = false },
-                onPhotoCaptured = { bitmap ->
+                onOpenGallery = {
                     showInAppCamera = false
-                    activeMediaEditorTarget = MediaEditorTarget.PhotoBitmap(bitmap)
+                    try {
+                        galleryLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+                    } catch (_: Exception) {
+                        Toast.makeText(context, "Impossible d'ouvrir la galerie", Toast.LENGTH_SHORT).show()
+                    }
+                },
+                onPhotoCaptured = { uri ->
+                    showInAppCamera = false
+                    activeMediaEditorTarget = MediaEditorTarget.PhotoUri(uri)
                 },
                 onVideoCaptured = { uri ->
                     showInAppCamera = false
@@ -1968,6 +2151,7 @@ fun ChatScreen(
 
         // 🎨 NATIVE FULL-SCREEN MULTIMEDIA EDITORS (Before Sending)
         activeMediaEditorTarget?.let { target ->
+            val defaultQuality = SendQuality.fromPref(userSettings.photoUploadQuality)
             Dialog(
                 onDismissRequest = { activeMediaEditorTarget = null },
                 properties = androidx.compose.ui.window.DialogProperties(
@@ -1979,33 +2163,60 @@ fun ChatScreen(
                     is MediaEditorTarget.PhotoUri -> {
                         PhotoEditorScreen(
                             imageUri = target.uri,
+                            initialQuality = defaultQuality,
                             onDismiss = { activeMediaEditorTarget = null },
                             onComplete = { webpBytes, caption, isViewOnce ->
                                 activeMediaEditorTarget = null
                                 repository.sendEditedImageMedia(webpBytes, caption, isViewOnce)
-                                Toast.makeText(context, "Photo éditée en cours d'envoi... 🖼️", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, "Photo en cours d'envoi…", Toast.LENGTH_SHORT).show()
                             }
                         )
                     }
                     is MediaEditorTarget.PhotoBitmap -> {
                         PhotoEditorScreen(
                             bitmap = target.bitmap,
+                            initialQuality = defaultQuality,
                             onDismiss = { activeMediaEditorTarget = null },
                             onComplete = { webpBytes, caption, isViewOnce ->
                                 activeMediaEditorTarget = null
                                 repository.sendEditedImageMedia(webpBytes, caption, isViewOnce)
-                                Toast.makeText(context, "Photo caméra éditée en cours d'envoi... 📸", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, "Photo en cours d'envoi…", Toast.LENGTH_SHORT).show()
+                            }
+                        )
+                    }
+                    is MediaEditorTarget.PhotoUrl -> {
+                        PhotoEditorScreen(
+                            imageUrl = target.url,
+                            initialQuality = defaultQuality,
+                            onDismiss = { activeMediaEditorTarget = null },
+                            onComplete = { webpBytes, caption, isViewOnce ->
+                                activeMediaEditorTarget = null
+                                repository.sendEditedImageMedia(webpBytes, caption, isViewOnce)
+                                Toast.makeText(context, "Photo en cours d'envoi…", Toast.LENGTH_SHORT).show()
                             }
                         )
                     }
                     is MediaEditorTarget.Video -> {
                         VideoEditorScreen(
                             videoUri = target.uri,
+                            initialQuality = defaultQuality,
                             onDismiss = { activeMediaEditorTarget = null },
                             onComplete = { exportedFile, caption, isViewOnce ->
                                 activeMediaEditorTarget = null
                                 repository.sendEditedVideoMedia(exportedFile, caption, isViewOnce)
-                                Toast.makeText(context, "Vidéo éditée en cours d'envoi... 🎬", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, "Vidéo en cours d'envoi…", Toast.LENGTH_SHORT).show()
+                            }
+                        )
+                    }
+                    is MediaEditorTarget.Batch -> {
+                        MultiMediaEditorScreen(
+                            uris = target.uris,
+                            initialQuality = defaultQuality,
+                            onDismiss = { activeMediaEditorTarget = null },
+                            onSendBatch = { drafts, quality ->
+                                activeMediaEditorTarget = null
+                                repository.sendMediaBatch(drafts, quality)
+                                Toast.makeText(context, "${drafts.size} média(s) en cours d'envoi…", Toast.LENGTH_SHORT).show()
                             }
                         )
                     }
@@ -2233,11 +2444,11 @@ private fun ReactionsBadgeRow(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
-                        Text(text = r.emoji, fontSize = 13.sp)
+                        EmojiGlyph(emoji = r.emoji, size = 16.dp)
                         if (r.count > 1) {
                             Text(
                                 text = r.count.toString(),
-                                fontSize = 10.sp,
+                                fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = if (r.includesMe) c.accent else c.textSecondary
                             )
@@ -2417,7 +2628,8 @@ private fun MessageBubble(
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
-                                    .size(34.dp)
+                                    .minimumInteractiveComponentSize()
+                                    .size(36.dp)
                                     .clip(CircleShape)
                                     .background(if (isSelectedEmoji) palette.accentSoft else Color.Transparent)
                                     .clickable {
@@ -2425,7 +2637,7 @@ private fun MessageBubble(
                                         showQuickReactionPicker = false
                                     }
                             ) {
-                                Text(text = emoji, fontSize = 19.sp)
+                                EmojiGlyph(emoji = emoji, size = 21.dp)
                             }
                         }
                         Box(
@@ -2534,7 +2746,7 @@ private fun MessageBubble(
                             color = palette.textMuted
                         )
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text(text = timeFormatted, fontSize = 10.sp, color = palette.textMuted)
+                        Text(text = timeFormatted, fontSize = 11.sp, color = palette.textMuted)
                     }
                 }
             }
@@ -2894,7 +3106,7 @@ private fun MessageBubble(
                                         Spacer(modifier = Modifier.width(8.dp))
                                         Text(text = opt, fontSize = 12.sp, color = palette.textPrimary, modifier = Modifier.weight(1f))
                                         if (otherVote == idx) {
-                                            Text(text = "Partenaire ✓", fontSize = 10.sp, color = palette.textSecondary)
+                                            Text(text = "Partenaire ✓", fontSize = 11.sp, color = palette.textSecondary)
                                         }
                                     }
                                 }
@@ -3233,7 +3445,7 @@ private fun MessageBubble(
                     val urlRanges = ChatTextHelpers.findUrlRanges(content)
                     val searchRanges = ChatTextHelpers.findSearchRanges(content, searchHighlightQuery)
                     buildAnnotatedString {
-                        append(content)
+                        appendWithAppleEmoji(content)
                         urlRanges.forEach { range ->
                             val rawUrl = content.substring(range.first, range.last + 1)
                             addLink(
@@ -3263,6 +3475,7 @@ private fun MessageBubble(
                         }
                     }
                 }
+                val richInline = rememberAppleInline(message.content)
                 // 1 à 3 émojis seuls (sans citation) : affichés en grand sans bulle (comme WhatsApp)
                 val bigEmojiCount = remember(message.content, message.replyToContent) {
                     if (message.replyToContent != null) 0 else ChatTextHelpers.emojiOnlyCount(message.content)
@@ -3289,17 +3502,24 @@ private fun MessageBubble(
                             )
                             s
                         } else 1f
-                        Text(
-                            text = message.content.trim(),
-                            fontSize = when (bigEmojiCount) { 1 -> 52.sp; 2 -> 42.sp; else -> 34.sp },
-                            lineHeight = 60.sp,
+                        val bigEmojis = remember(message.content) {
+                            ChatTextHelpers.splitEmojiGraphemes(message.content)
+                        }
+                        val bigSize = when (bigEmojiCount) { 1 -> 56.dp; 2 -> 46.dp; else -> 38.dp }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
-                                .padding(horizontal = 4.dp)
+                                .padding(horizontal = 4.dp, vertical = 2.dp)
                                 .graphicsLayer {
                                     scaleX = heartBeatScale
                                     scaleY = heartBeatScale
                                 }
-                        )
+                        ) {
+                            bigEmojis.forEach { glyph ->
+                                EmojiGlyph(emoji = glyph, size = bigSize)
+                            }
+                        }
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = palette.surfaceElevated.copy(alpha = 0.88f),
@@ -3345,6 +3565,7 @@ private fun MessageBubble(
                                 }
                                 Text(
                                     text = richText,
+                                    inlineContent = richInline,
                                     fontSize = 14.5.sp,
                                     color = resolvedBubble.text,
                                     lineHeight = 20.sp
@@ -3460,8 +3681,11 @@ private fun InlineReplyQuote(
                     color = titleColor,
                     maxLines = 1
                 )
+                val replyRich = remember(replyContent) { buildAnnotatedString { appendWithAppleEmoji(replyContent) } }
+                val replyInline = rememberAppleInline(replyContent)
                 Text(
-                    text = replyContent,
+                    text = replyRich,
+                    inlineContent = replyInline,
                     fontSize = 12.sp,
                     color = textColor,
                     maxLines = 2
@@ -3500,11 +3724,11 @@ private fun BubbleMetaRow(
             )
         }
         if (isEdited) {
-            Text(text = "modifié", fontSize = 10.sp, color = textColor)
+            Text(text = "modifié", fontSize = 11.sp, color = textColor)
         }
         Text(
             text = timeFormatted,
-            fontSize = 10.5.sp,
+            fontSize = 11.sp,
             color = textColor
         )
         if (isSender) {
@@ -3639,11 +3863,12 @@ fun ImageMessageItem(
                         }
                     }
             ) {
+                var imageAspectRatio by remember(message.id) { mutableFloatStateOf(4f / 3f) }
                 Column {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 180.dp, max = 260.dp)
+                            .aspectRatio(imageAspectRatio)
                             .padding(3.dp)
                             .clip(RoundedCornerShape(15.dp))
                             .background(c.surfaceSunken),
@@ -3655,7 +3880,13 @@ fun ImageMessageItem(
                                 contentDescription = "Photo partagée",
                                 contentScale = androidx.compose.ui.layout.ContentScale.Crop,
                                 onLoading = { loadState = "LOADING" },
-                                onSuccess = { loadState = "SUCCESS" },
+                                onSuccess = { st ->
+                                    loadState = "SUCCESS"
+                                    val s = st.painter.intrinsicSize
+                                    if (s.width > 0f && s.height > 0f) {
+                                        imageAspectRatio = (s.width / s.height).coerceIn(0.75f, 16f / 9f)
+                                    }
+                                },
                                 onError = { loadState = "ERROR" },
                                 modifier = Modifier.fillMaxSize()
                             )
@@ -3852,11 +4083,12 @@ fun VideoMessageItem(
                         }
                     }
             ) {
+                var videoAspectRatio by remember(message.id) { mutableFloatStateOf(4f / 3f) }
                 Column {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(176.dp)
+                            .aspectRatio(videoAspectRatio)
                             .padding(3.dp)
                             .clip(RoundedCornerShape(15.dp))
                             .background(c.surfaceSunken),
@@ -3870,6 +4102,12 @@ fun VideoMessageItem(
                                 model = com.example.mikayala.util.mediaRequest(context, thumbnailUrl, thumbKey),
                                 contentDescription = "Aperçu vidéo",
                                 contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                                onSuccess = { st ->
+                                    val s = st.painter.intrinsicSize
+                                    if (s.width > 0f && s.height > 0f) {
+                                        videoAspectRatio = (s.width / s.height).coerceIn(0.75f, 16f / 9f)
+                                    }
+                                },
                                 modifier = Modifier.fillMaxSize()
                             )
                         }
@@ -3933,7 +4171,16 @@ fun VideoMessageItem(
                                             modifier = Modifier.size(14.dp)
                                         )
                                         Spacer(modifier = Modifier.width(4.dp))
-                                        Text("VIDÉO", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                                        Text(
+                                            text = if (message.duration > 0) {
+                                                "%d:%02d".format(message.duration / 60, message.duration % 60)
+                                            } else {
+                                                "VIDÉO"
+                                            },
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color.White
+                                        )
                                     }
                                 }
                             }
@@ -4046,9 +4293,41 @@ internal fun autoCapitalizeMessageInput(input: String, previousText: String): St
     return base
 }
 
-internal fun autoCapitalizeMessageInput(input: TextFieldValue, previous: TextFieldValue): TextFieldValue {
-    val nextText = autoCapitalizeMessageInput(input.text, previous.text)
-    return if (nextText == input.text) input else input.copy(text = nextText)
+@Composable
+fun ChatBottomArea(
+    panelOpen: Boolean,
+    searching: Boolean,
+    savedKeyboardPx: Int,
+    hasExternalBottomBar: Boolean,
+    onKeyboardHeight: (Int) -> Unit,
+    panel: @Composable () -> Unit
+) {
+    val d = LocalDensity.current
+    val ime = WindowInsets.ime.getBottom(d)
+    val nav = WindowInsets.navigationBars.getBottom(d)
+    val minKeyboard = with(d) { 180.dp.roundToPx() }
+    LaunchedEffect(ime) {
+        delay(250)
+        if (ime > minKeyboard) onKeyboardHeight(ime)
+    }
+    val panelPx = if (savedKeyboardPx > minKeyboard) savedKeyboardPx else with(d) { 300.dp.roundToPx() }
+    val total = when {
+        panelOpen && searching && ime > nav -> ime + with(d) { 240.dp.roundToPx() }
+        panelOpen -> maxOf(ime, panelPx)
+        hasExternalBottomBar && ime <= nav -> 0
+        else -> maxOf(ime, nav)
+    }
+    Box(Modifier.fillMaxWidth().height(with(d) { total.toDp() })) {
+        if (panelOpen) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .padding(bottom = with(d) { (if (searching) maxOf(ime, nav) else nav).toDp() })
+            ) {
+                panel()
+            }
+        }
+    }
 }
 
 @Composable
@@ -4149,7 +4428,7 @@ fun WheelOfFortuneMessageItem(
                     android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
                         color = android.graphics.Color.WHITE
                         textAlign = android.graphics.Paint.Align.CENTER
-                        textSize = with(wheelDensity) { 10.sp.toPx() }
+                        textSize = with(wheelDensity) { 11.sp.toPx() }
                         typeface = android.graphics.Typeface.DEFAULT_BOLD
                     }
                 }
@@ -4370,7 +4649,12 @@ private fun CallEventRow(content: String, isMine: Boolean, timeFormatted: String
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
             ) {
-                Text(text = if (isVideo) "📹" else "📞", fontSize = 14.sp)
+                Icon(
+                    imageVector = if (isVideo) AppleSvgIcons.Video else AppleSvgIcons.Phone,
+                    contentDescription = null,
+                    tint = if (isAlert) palette.danger else palette.textSecondary,
+                    modifier = Modifier.size(16.dp)
+                )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
                     text = label,
@@ -4380,6 +4664,119 @@ private fun CallEventRow(content: String, isMine: Boolean, timeFormatted: String
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(text = timeFormatted, fontSize = 11.sp, color = palette.textSecondary)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatVoiceMiniPlayer(
+    messages: List<MessageEntity>,
+    repository: MikayalaRepository
+) {
+    val voicePlayerState by VoicePlayer.state.collectAsStateWithLifecycle()
+    val palette = MikayalaColors
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+
+    AnimatedVisibility(visible = voicePlayerState.id != null) {
+        val activeDur = voicePlayerState.durationMs.coerceAtLeast(1L)
+        val progress = (voicePlayerState.positionMs.toFloat() / activeDur.toFloat()).coerceIn(0f, 1f)
+        Surface(
+            color = palette.surfaceElevated,
+            border = BorderStroke(0.5.dp, palette.border),
+            shadowElevation = 2.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(
+                        onClick = {
+                            if (voicePlayerState.isPlaying) {
+                                VoicePlayer.pause()
+                            } else {
+                                val msg = messages.firstOrNull { it.id == voicePlayerState.id }
+                                val ref = msg?.mediaUrl ?: msg?.storagePath
+                                if (msg != null && !ref.isNullOrBlank()) {
+                                    coroutineScope.launch {
+                                        val file = com.example.mikayala.util.VoiceFiles.ensureLocalFile(context, msg.id, ref)
+                                        if (file != null) VoicePlayer.toggle(context, msg.id, file)
+                                    }
+                                }
+                            }
+                        },
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (voicePlayerState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = if (voicePlayerState.isPlaying) "Pause" else "Lecture",
+                            tint = palette.accent
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Note vocale",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.textPrimary
+                        )
+                        Text(
+                            text = "${formatShortDuration(voicePlayerState.positionMs)} / ${formatShortDuration(voicePlayerState.durationMs)}",
+                            fontSize = 11.sp,
+                            color = palette.textSecondary
+                        )
+                    }
+                    Surface(
+                        onClick = {
+                            val nextSpeed = when (voicePlayerState.speed) {
+                                1f -> 1.5f
+                                1.5f -> 2f
+                                else -> 1f
+                            }
+                            VoicePlayer.setSpeed(nextSpeed)
+                            repository.setVoicePlaybackSpeed(nextSpeed)
+                        },
+                        shape = CircleShape,
+                        color = palette.accentSoft,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .padding(horizontal = 4.dp)
+                    ) {
+                        Text(
+                            text = when (voicePlayerState.speed) {
+                                1.5f -> "1,5×"
+                                2f -> "2×"
+                                else -> "1×"
+                            },
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = palette.accent,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = { VoicePlayer.stop() },
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(
+                            imageVector = AppleSvgIcons.Close,
+                            contentDescription = "Arrêter la lecture",
+                            tint = palette.textSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+                LinearProgressIndicator(
+                    progress = { progress },
+                    color = palette.accent,
+                    trackColor = palette.border,
+                    modifier = Modifier.fillMaxWidth().height(2.dp)
+                )
             }
         }
     }

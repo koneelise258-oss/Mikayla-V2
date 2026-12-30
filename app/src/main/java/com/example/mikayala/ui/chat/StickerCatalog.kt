@@ -11,6 +11,7 @@ import android.graphics.PorterDuffXfermode
 import android.graphics.RectF
 import android.net.Uri
 import android.os.Build
+import android.provider.DocumentsContract
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -29,10 +30,8 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -41,16 +40,21 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -69,9 +73,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.example.mikayala.theme.MikayalaColors
 import com.example.mikayala.util.ImageDecode
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -149,7 +157,14 @@ enum class StickerShape(val label: String) {
     HEART("Cœur")
 }
 
+sealed interface RecentStickerEntry {
+    data class BuiltIn(val def: StickerDef) : RecentStickerEntry
+    data class CustomFile(val file: File) : RecentStickerEntry
+}
+
 object StickerCatalog {
+    data class ImportResult(val added: Int, val duplicates: Int, val ignored: Int)
+
     val categories = listOf(
         "Récents", "Mes stickers", "Amour", "Tendresse", "Humour", "Bonjour/Nuit", "Réconciliation", "Fête"
     )
@@ -222,7 +237,112 @@ object StickerCatalog {
         val prefs = context.getSharedPreferences("mikayala_prefs", Context.MODE_PRIVATE)
         val updated = (listOf(stickerId) + getRecents(context).filter { it != stickerId }).take(12)
         prefs.edit().putString("recent_stickers_v1", updated.joinToString(",")).apply()
+        recordRecentOrderToken(context, "b:$stickerId")
     }
+
+    /** Préférence séparée pour les stickers photo et WhatsApp (les fichiers supprimés sont ignorés). */
+    fun getRecentPhotoStickers(context: Context): List<File> {
+        val prefs = context.getSharedPreferences("mikayala_prefs", Context.MODE_PRIVATE)
+        val raw = prefs.getString("recent_photo_stickers_v1", "") ?: ""
+        val valid = raw.split('\n').filter { it.isNotBlank() }.map { File(it) }
+            .filter { it.exists() && it.length() > 0L }.take(24)
+        return valid
+    }
+
+    fun recordRecentPhotoSticker(context: Context, file: File) {
+        if (!file.exists()) return
+        val path = file.absolutePath
+        val prefs = context.getSharedPreferences("mikayala_prefs", Context.MODE_PRIVATE)
+        val existing = getRecentPhotoStickers(context).map { it.absolutePath }.filter { it != path }
+        val updated = (listOf(path) + existing).take(24)
+        prefs.edit().putString("recent_photo_stickers_v1", updated.joinToString("\n")).apply()
+        recordRecentOrderToken(context, "f:$path")
+    }
+
+    private fun recordRecentOrderToken(context: Context, token: String) {
+        val prefs = context.getSharedPreferences("mikayala_prefs", Context.MODE_PRIVATE)
+        val cur = (prefs.getString("recent_stickers_order_v1", "") ?: "")
+            .split('\n').filter { it.isNotBlank() && it != token }
+        prefs.edit().putString("recent_stickers_order_v1", (listOf(token) + cur).take(30).joinToString("\n")).apply()
+    }
+
+    fun getAllRecents(context: Context): List<RecentStickerEntry> {
+        val prefs = context.getSharedPreferences("mikayala_prefs", Context.MODE_PRIVATE)
+        val tokens = (prefs.getString("recent_stickers_order_v1", "") ?: "")
+            .split('\n').filter { it.isNotBlank() }
+        val entries = mutableListOf<RecentStickerEntry>()
+        val seenTokens = HashSet<String>()
+        for (t in tokens) {
+            if (!seenTokens.add(t)) continue
+            when {
+                t.startsWith("b:") -> byId[t.removePrefix("b:")]?.let { entries += RecentStickerEntry.BuiltIn(it) }
+                t.startsWith("f:") -> {
+                    val f = File(t.removePrefix("f:"))
+                    if (f.exists() && f.length() > 0L) entries += RecentStickerEntry.CustomFile(f)
+                }
+            }
+        }
+        // Fallback si des récents existaient avant recent_stickers_order_v1
+        for (f in getRecentPhotoStickers(context)) {
+            if (seenTokens.add("f:${f.absolutePath}")) entries += RecentStickerEntry.CustomFile(f)
+        }
+        for (id in getRecents(context)) {
+            if (seenTokens.add("b:$id")) byId[id]?.let { entries += RecentStickerEntry.BuiltIn(it) }
+        }
+        return entries.take(30)
+    }
+
+    fun whatsAppStickersUri(): Uri = DocumentsContract.buildDocumentUri(
+        "com.android.externalstorage.documents",
+        "primary:Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Stickers"
+    )
+
+    suspend fun importFolder(context: Context, tree: Uri, onProgress: (Int, Int) -> Unit): ImportResult =
+        withContext(Dispatchers.IO) {
+            val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+            val uris = mutableListOf<Uri>()
+            context.contentResolver.query(
+                children,
+                arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+                null, null, null
+            )?.use { cur ->
+                while (cur.moveToNext()) {
+                    if (cur.getString(1).orEmpty().endsWith(".webp", true)) {
+                        uris += DocumentsContract.buildDocumentUriUsingTree(tree, cur.getString(0))
+                    }
+                }
+            }
+            importUris(context, uris, onProgress)
+        }
+
+    suspend fun importUris(context: Context, uris: List<Uri>, onProgress: (Int, Int) -> Unit): ImportResult =
+        withContext(Dispatchers.IO) {
+            fun hash(b: ByteArray) = java.security.MessageDigest.getInstance("SHA-256").digest(b)
+                .joinToString("") { "%02x".format(it) }
+            val known = listMyStickers(context).mapTo(HashSet()) { hash(it.readBytes()) }
+            var added = 0
+            var dup = 0
+            var bad = 0
+            uris.forEachIndexed { i, uri ->
+                ensureActive()
+                val bytes = runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
+                val isWebp = bytes != null && bytes.size in 13..1_500_000 &&
+                    String(bytes, 0, 4, Charsets.US_ASCII) == "RIFF" && String(bytes, 8, 4, Charsets.US_ASCII) == "WEBP"
+                if (!isWebp) {
+                    bad++
+                } else {
+                    val h = hash(bytes!!)
+                    if (!known.add(h)) {
+                        dup++
+                    } else {
+                        File(stickersDir(context), "wa_${h.take(24)}.webp").writeBytes(bytes)
+                        added++
+                    }
+                }
+                if (i % 10 == 0 || i == uris.lastIndex) onProgress(i + 1, uris.size)
+            }
+            ImportResult(added, dup, bad)
+        }
 
     /** Crée un sticker WebP transparent de 512x512 avec forme choisie et contour blanc. */
     suspend fun createPhotoSticker(context: Context, uri: Uri, shape: StickerShape): File? =
@@ -346,10 +466,9 @@ fun StickerCardVisual(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
-            Text(
-                text = sticker.emoji,
-                fontSize = if (compact) 30.sp else 54.sp,
-                textAlign = TextAlign.Center
+            com.example.mikayala.ui.components.EmojiGlyph(
+                emoji = sticker.emoji,
+                size = if (compact) 32.dp else 56.dp
             )
             if (sticker.text.isNotBlank()) {
                 Spacer(Modifier.height(if (compact) 2.dp else 4.dp))
@@ -367,6 +486,14 @@ fun StickerCardVisual(
     }
 }
 
+private fun formatImportSummary(res: StickerCatalog.ImportResult): String {
+    val parts = mutableListOf<String>()
+    parts += if (res.added <= 1) "${res.added} ajouté" else "${res.added} ajoutés"
+    if (res.duplicates > 0) parts += "${res.duplicates} déjà présent" + if (res.duplicates > 1) "s" else ""
+    if (res.ignored > 0) parts += "${res.ignored} ignoré" + if (res.ignored > 1) "s" else ""
+    return parts.joinToString(", ")
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun StickerPickerPanel(
@@ -379,17 +506,82 @@ fun StickerPickerPanel(
     val c = MikayalaColors
 
     var selectedCategory by remember { mutableStateOf("Amour") }
-    var myStickers by remember { mutableStateOf(StickerCatalog.listMyStickers(context)) }
-    var recents by remember { mutableStateOf(StickerCatalog.getRecents(context)) }
+    var myStickers by remember { mutableStateOf<List<File>>(emptyList()) }
+    var recents by remember { mutableStateOf<List<RecentStickerEntry>>(emptyList()) }
+    var reloadKey by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(reloadKey) {
+        val loadedFiles = withContext(Dispatchers.IO) { StickerCatalog.listMyStickers(context) }
+        val loadedRecents = withContext(Dispatchers.IO) { StickerCatalog.getAllRecents(context) }
+        myStickers = loadedFiles
+        recents = loadedRecents
+    }
+
     var pendingPhotoUri by remember { mutableStateOf<Uri?>(null) }
     var selectedShape by remember { mutableStateOf(StickerShape.ROUNDED) }
     var stickerToDelete by remember { mutableStateOf<File?>(null) }
     var creatingSticker by remember { mutableStateOf(false) }
 
+    var showWhatsAppGuide by remember { mutableStateOf(false) }
+    var showFallbackFilesDialog by remember { mutableStateOf(false) }
+    var importJob by remember { mutableStateOf<Job?>(null) }
+    var importProgress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    var importSummary by remember { mutableStateOf<String?>(null) }
+
     val picker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) pendingPhotoUri = uri
+    }
+
+    val docsFallbackLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        importSummary = null
+        importProgress = 0 to uris.size
+        importJob = scope.launch {
+            try {
+                val res = StickerCatalog.importUris(context, uris) { done, total ->
+                    importProgress = done to total
+                }
+                reloadKey++
+                importSummary = formatImportSummary(res)
+            } catch (_: CancellationException) {
+                reloadKey++
+                importSummary = "Import annulé"
+            } finally {
+                importProgress = null
+                importJob = null
+            }
+        }
+    }
+
+    val whatsAppTreeLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { tree ->
+        if (tree == null) return@rememberLauncherForActivityResult
+        importSummary = null
+        importProgress = 0 to 1
+        importJob = scope.launch {
+            try {
+                val res = StickerCatalog.importFolder(context, tree) { done, total ->
+                    importProgress = done to total
+                }
+                reloadKey++
+                if (res.added == 0 && res.duplicates == 0) {
+                    showFallbackFilesDialog = true
+                } else {
+                    importSummary = formatImportSummary(res)
+                }
+            } catch (_: CancellationException) {
+                reloadKey++
+                importSummary = "Import annulé"
+            } finally {
+                importProgress = null
+                importJob = null
+            }
+        }
     }
 
     Column(
@@ -421,6 +613,55 @@ fun StickerPickerPanel(
             }
         }
 
+        importProgress?.let { (done, total) ->
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(c.surfaceElevated)
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (total > 1) "Importation… $done / $total" else "Lecture du dossier…",
+                        fontSize = 12.sp,
+                        color = c.textPrimary
+                    )
+                    TextButton(onClick = { importJob?.cancel() }) {
+                        Text("Annuler", fontSize = 12.sp, color = c.danger)
+                    }
+                }
+                if (total > 1) {
+                    LinearProgressIndicator(
+                        progress = { (done.toFloat() / total.coerceAtLeast(1)).coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth(),
+                        color = c.accent
+                    )
+                } else {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = c.accent)
+                }
+            }
+        }
+
+        importSummary?.let { summary ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(c.accentSoft)
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(summary, fontSize = 12.sp, color = c.accent, fontWeight = FontWeight.Medium)
+                TextButton(onClick = { importSummary = null }) {
+                    Text("OK", fontSize = 12.sp, color = c.accent)
+                }
+            }
+        }
+
         when (selectedCategory) {
             "Mes stickers" -> {
                 LazyVerticalGrid(
@@ -430,7 +671,7 @@ fun StickerPickerPanel(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    item {
+                    item(key = "create_sticker_tile") {
                         Surface(
                             onClick = {
                                 picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
@@ -443,7 +684,7 @@ fun StickerPickerPanel(
                                 .aspectRatio(1f)
                         ) {
                             Column(
-                                modifier = Modifier.fillMaxSize(),
+                                modifier = Modifier.fillMaxSize().padding(4.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.Center
                             ) {
@@ -452,19 +693,53 @@ fun StickerPickerPanel(
                             }
                         }
                     }
+                    item(key = "import_whatsapp_tile") {
+                        Surface(
+                            onClick = { showWhatsAppGuide = true },
+                            shape = RoundedCornerShape(18.dp),
+                            color = c.surfaceElevated,
+                            border = BorderStroke(1.dp, c.secondary.copy(alpha = 0.55f)),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .aspectRatio(1f)
+                        ) {
+                            Column(
+                                modifier = Modifier.fillMaxSize().padding(4.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
+                            ) {
+                                Icon(Icons.Rounded.FileDownload, contentDescription = "Importer WhatsApp", tint = c.secondary)
+                                Text(
+                                    "Importer WhatsApp",
+                                    fontSize = 11.sp,
+                                    lineHeight = 13.sp,
+                                    color = c.secondary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        }
+                    }
                     items(myStickers, key = { it.absolutePath }) { file ->
+                        val req = remember(file.absolutePath) {
+                            ImageRequest.Builder(context).data(file).size(256).build()
+                        }
                         Box(
                             modifier = Modifier
                                 .aspectRatio(1f)
                                 .clip(RoundedCornerShape(14.dp))
                                 .combinedClickable(
-                                    onClick = { onSendPhotoSticker(file) },
+                                    onClick = {
+                                        StickerCatalog.recordRecentPhotoSticker(context, file)
+                                        recents = StickerCatalog.getAllRecents(context)
+                                        onSendPhotoSticker(file)
+                                    },
                                     onLongClick = { stickerToDelete = file }
                                 ),
                             contentAlignment = Alignment.Center
                         ) {
                             AsyncImage(
-                                model = file,
+                                model = req,
                                 contentDescription = "Mon sticker",
                                 contentScale = ContentScale.Fit,
                                 modifier = Modifier.fillMaxSize().padding(4.dp)
@@ -474,8 +749,7 @@ fun StickerPickerPanel(
                 }
             }
             "Récents" -> {
-                val list = recents.mapNotNull { StickerCatalog.findById(it) }
-                if (list.isEmpty()) {
+                if (recents.isEmpty()) {
                     Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                         Text("Vos stickers récents apparaîtront ici", fontSize = 12.sp, color = c.textMuted)
                     }
@@ -487,18 +761,58 @@ fun StickerPickerPanel(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        items(list, key = { it.id }) { stk ->
-                            StickerCardVisual(
-                                sticker = stk,
-                                compact = true,
-                                modifier = Modifier
-                                    .aspectRatio(1f)
-                                    .combinedClickable(onClick = {
-                                        StickerCatalog.recordRecent(context, stk.id)
-                                        recents = StickerCatalog.getRecents(context)
-                                        onSendBuiltInSticker(stk)
-                                    })
-                            )
+                        items(
+                            recents,
+                            key = {
+                                when (it) {
+                                    is RecentStickerEntry.BuiltIn -> "b:${it.def.id}"
+                                    is RecentStickerEntry.CustomFile -> "f:${it.file.absolutePath}"
+                                }
+                            }
+                        ) { entry ->
+                            when (entry) {
+                                is RecentStickerEntry.BuiltIn -> {
+                                    val stk = entry.def
+                                    StickerCardVisual(
+                                        sticker = stk,
+                                        compact = true,
+                                        modifier = Modifier
+                                            .aspectRatio(1f)
+                                            .combinedClickable(onClick = {
+                                                StickerCatalog.recordRecent(context, stk.id)
+                                                recents = StickerCatalog.getAllRecents(context)
+                                                onSendBuiltInSticker(stk)
+                                            })
+                                    )
+                                }
+                                is RecentStickerEntry.CustomFile -> {
+                                    val file = entry.file
+                                    val req = remember(file.absolutePath) {
+                                        ImageRequest.Builder(context).data(file).size(256).build()
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .aspectRatio(1f)
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .combinedClickable(
+                                                onClick = {
+                                                    StickerCatalog.recordRecentPhotoSticker(context, file)
+                                                    recents = StickerCatalog.getAllRecents(context)
+                                                    onSendPhotoSticker(file)
+                                                },
+                                                onLongClick = { stickerToDelete = file }
+                                            ),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        AsyncImage(
+                                            model = req,
+                                            contentDescription = "Sticker récent",
+                                            contentScale = ContentScale.Fit,
+                                            modifier = Modifier.fillMaxSize().padding(4.dp)
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -522,7 +836,7 @@ fun StickerPickerPanel(
                                 .aspectRatio(1f)
                                 .combinedClickable(onClick = {
                                     StickerCatalog.recordRecent(context, stk.id)
-                                    recents = StickerCatalog.getRecents(context)
+                                    recents = StickerCatalog.getAllRecents(context)
                                     onSendBuiltInSticker(stk)
                                 })
                         )
@@ -530,6 +844,41 @@ fun StickerPickerPanel(
                 }
             }
         }
+    }
+
+    if (showWhatsAppGuide) {
+        AlertDialog(
+            onDismissRequest = { showWhatsAppGuide = false },
+            title = { Text("Importer depuis WhatsApp") },
+            text = { Text("Appuie sur \"Utiliser ce dossier\" pour importer tous tes stickers.") },
+            confirmButton = {
+                Button(onClick = {
+                    showWhatsAppGuide = false
+                    runCatching { whatsAppTreeLauncher.launch(StickerCatalog.whatsAppStickersUri()) }
+                        .onFailure { showFallbackFilesDialog = true }
+                }) { Text("Continuer") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showWhatsAppGuide = false }) { Text("Annuler") }
+            }
+        )
+    }
+
+    if (showFallbackFilesDialog) {
+        AlertDialog(
+            onDismissRequest = { showFallbackFilesDialog = false },
+            title = { Text("Aucun sticker trouvé ici") },
+            text = { Text("Ce dossier est vide ou inaccessible. Tu peux sélectionner directement tes fichiers WebP.") },
+            confirmButton = {
+                Button(onClick = {
+                    showFallbackFilesDialog = false
+                    docsFallbackLauncher.launch(arrayOf("image/webp"))
+                }) { Text("Choisir des fichiers") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showFallbackFilesDialog = false }) { Text("Annuler") }
+            }
+        )
     }
 
     pendingPhotoUri?.let { uri ->
@@ -573,7 +922,8 @@ fun StickerPickerPanel(
                             creatingSticker = false
                             pendingPhotoUri = null
                             if (file != null) {
-                                myStickers = StickerCatalog.listMyStickers(context)
+                                StickerCatalog.recordRecentPhotoSticker(context, file)
+                                reloadKey++
                                 onSendPhotoSticker(file)
                             }
                         }
@@ -596,7 +946,7 @@ fun StickerPickerPanel(
             confirmButton = {
                 Button(onClick = {
                     runCatching { file.delete() }
-                    myStickers = StickerCatalog.listMyStickers(context)
+                    reloadKey++
                     stickerToDelete = null
                 }) { Text("Supprimer") }
             },
@@ -606,3 +956,4 @@ fun StickerPickerPanel(
         )
     }
 }
+

@@ -20,6 +20,8 @@ import java.util.UUID
 
 private val localGamesJson = kotlinx.serialization.json.Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
+data class VaultUpload(val done: Int, val total: Int, val failed: Int = 0)
+
 class MikayalaRepository(private val context: Context) {
 
     private val repositoryScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
@@ -55,33 +57,102 @@ class MikayalaRepository(private val context: Context) {
     )
 
     private fun notifyPartnerAfterInsert(rawType: String, previewText: String, messageId: String = "") {
-        // Avant : un document ou un coup de jeu renvoyé après coupure partait avec son type brut,
-        // refusé par send-fcm (HTTP 400) → aucune notification.
+        repositoryScope.launch { pushPartner(rawType, previewText, messageId) }
+    }
+
+    private suspend fun pushPartner(rawType: String, previewText: String, messageId: String): Boolean {
         val type = if (rawType in PUSH_TYPES) rawType else "chat_message"
-        // Aperçu de notification chiffré lui aussi : le serveur de notifications ne lit rien
-        val previewText = if (type == "chat_message") com.example.mikayala.util.E2ECrypto.encrypt(previewText) ?: previewText else previewText
+        val preview = if (type == "chat_message")
+            com.example.mikayala.util.E2ECrypto.encrypt(previewText) ?: previewText else previewText
         val couple = _coupleSpace.value
         val (myUserId, partnerId) = resolveCoupleMembers()
-        if (couple.id.isNotBlank() && partnerId.isNotBlank() && myUserId != partnerId) {
-            // Le destinataire choisit localement le camouflage ; l'expéditeur n'impose rien.
-            val hidePreview = false
-            val myName = _userSettings.value.displayName.ifBlank { "Mon Amour" }
-            repositoryScope.launch {
-                supabaseService.sendFcmPush(
-                    coupleId = couple.id,
-                    recipientId = partnerId,
-                    type = type,
-                    title = "Mikayla",
-                    body = previewText,
-                    extraData = mapOf(
-                        "messageId" to messageId,
-                        "coupleId" to couple.id,
-                        "senderName" to myName
-                    ),
-                    hidePreview = hidePreview
-                )
+        if (couple.id.isBlank() || partnerId.isBlank() || myUserId == partnerId) return false
+        val myName = _userSettings.value.displayName.ifBlank { "Mon Amour" }
+        val extra = mutableMapOf("messageId" to messageId, "coupleId" to couple.id, "senderName" to myName)
+        if (isSilentMessage(messageId)) extra["silent"] = "1"
+        val ok = supabaseService.sendFcmPush(
+            coupleId = couple.id,
+            recipientId = partnerId,
+            type = type,
+            title = "Mikayla",
+            body = preview,
+            extraData = extra,
+            hidePreview = false
+        )
+        if (ok) forgetSilentMessage(messageId)
+        return ok
+    }
+
+    // « Envoyer sans son » (lot 7) : mémorisé pour être respecté aussi lors d'un renvoi
+    private val silentLock = Any()
+    private fun silentIds(): Set<String> = prefs.getStringSet("silent_message_ids", emptySet()).orEmpty()
+    private fun isSilentMessage(id: String) = id.isNotBlank() && id in silentIds()
+    private fun rememberSilentMessage(id: String) = synchronized(silentLock) {
+        prefs.edit().putStringSet("silent_message_ids", HashSet(silentIds()).apply { add(id) }).apply()
+    }
+    private fun forgetSilentMessage(id: String) = synchronized(silentLock) {
+        if (id in silentIds()) prefs.edit().putStringSet("silent_message_ids", HashSet(silentIds()).apply { remove(id) }).apply()
+    }
+
+    /** Enregistre un message texte sur le téléphone, sans dépendre du réseau. null = couple non identifié. */
+    fun queueTextMessage(text: String, silent: Boolean = false): String? {
+        val content = text.trim()
+        if (content.isEmpty()) return null
+        val couple = _coupleSpace.value
+        val (me, partner) = resolveCoupleMembers()
+        if (!couple.isPaired || couple.id.isBlank() || me.isBlank() || partner.isBlank()) return null
+        val id = UUID.randomUUID().toString()
+        if (silent) rememberSilentMessage(id)
+        val msg = MessageEntity(
+            id = id,
+            coupleId = couple.id,
+            senderId = me,
+            receiverId = partner,
+            content = content,
+            type = "text",
+            createdAt = System.currentTimeMillis(),
+            status = "pending"
+        )
+        _messages.update { it + msg }
+        writeMessagesCacheNow()
+        return id
+    }
+
+    /** Envoie un message en attente. true = il est sur le serveur (ou n'existe plus). */
+    suspend fun deliverQueuedMessage(id: String): Boolean {
+        val msg = _messages.value.firstOrNull { it.id == id } ?: return true
+        if (msg.status != "pending" && msg.status != "failed") return true
+        if (isOutgoingInFlight(id)) return false
+        if (outgoingInFlight.putIfAbsent(id, System.currentTimeMillis()) != null) return false
+        return try {
+            if (!supabaseService.awaitSessionReady()) return false
+            val ok = supabaseService.postMessageEntity(msg)
+            if (ok) {
+                _messages.update { cur ->
+                    cur.map {
+                        if (it.id == id && (it.status == "pending" || it.status == "failed")) it.copy(status = "sent") else it
+                    }
+                }
+                writeMessagesCacheNow()
+                pushPartner("chat_message", pushPreviewFor("text", msg.content), id)
             }
+            ok
+        } finally {
+            endOutgoing(id)
         }
+    }
+
+    private val callTick = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
+
+    /** Attend un changement d'appel, ou la prochaine vérification de secours. */
+    suspend fun awaitCallChange() {
+        val fallback = if (supabaseService.isCallsRealtimeReliable()) 15_000L else 3_000L
+        kotlinx.coroutines.withTimeoutOrNull(fallback) { callTick.receive() }
+    }
+
+    /** À appeler quand l'application revient au premier plan : vérification immédiate. */
+    fun checkCallsNow() {
+        callTick.trySend(Unit)
     }
 
     // --- StateFlows ---
@@ -128,6 +199,9 @@ class MikayalaRepository(private val context: Context) {
 
     private val _vaultItems = MutableStateFlow<List<VaultItemEntity>>(emptyList())
     val allVaultItems: StateFlow<List<VaultItemEntity>> = _vaultItems.asStateFlow()
+
+    private val _vaultUpload = MutableStateFlow<VaultUpload?>(null)
+    val vaultUpload: StateFlow<VaultUpload?> = _vaultUpload.asStateFlow()
 
     private val _userSettings = MutableStateFlow(UserSettingsEntity())
     val userSettings: StateFlow<UserSettingsEntity> = _userSettings.asStateFlow()
@@ -255,6 +329,9 @@ class MikayalaRepository(private val context: Context) {
         restoreAndPersistLocalGames()
         repositoryScope.launch {
             _userSettings.collect { com.example.mikayala.data.UiPreferencesStore.save(prefs, it) }
+        }
+        repositoryScope.launch {
+            try { com.example.mikayala.util.ScheduledMessages.rescheduleAll(context) } catch (_: Exception) {}
         }
         val storedUserId = prefs.getString("user_id", "") ?: ""
         val storedToken = prefs.getString("access_token", "") ?: ""
@@ -622,17 +699,42 @@ class MikayalaRepository(private val context: Context) {
         }
     }
 
-    fun sendPhotoSticker(file: File) {
+    fun sendPhotoSticker(file: File, replyToId: String? = null, replyToContent: String? = null) =
+        sendStickerUri(Uri.fromFile(file), mimeForPath(file.name, "sticker"), replyToId, replyToContent)
+
+    /** keepAlive : garde l'autorisation du clavier vivante pendant la copie. */
+    fun sendStickerUri(
+        uri: Uri,
+        mime: String,
+        replyToId: String? = null,
+        replyToContent: String? = null,
+        keepAlive: Any? = null
+    ) {
         val couple = _coupleSpace.value
         val (myUserId, partnerId) = resolveCoupleMembers()
         if (!couple.isPaired || couple.id.isBlank() || myUserId.isBlank() || partnerId.isBlank()) return
-        if (!file.exists() || file.length() <= 0L) return
         val coupleId = couple.id
+        val ext = when (mime.lowercase()) {
+            "image/gif" -> "gif"
+            "image/png" -> "png"
+            "image/jpeg", "image/jpg" -> "jpg"
+            else -> "webp"
+        }
 
         repositoryScope.launch(Dispatchers.IO) {
             val messageId = UUID.randomUUID().toString()
-            val storagePath = "$coupleId/photos/$messageId.webp"
-            val localFile = copyUriToOutgoingFile(messageId, Uri.fromFile(file), "webp") ?: file
+            val storagePath = "$coupleId/photos/$messageId.$ext"
+            val localFile = try {
+                copyUriToOutgoingFile(messageId, uri, ext)
+            } finally {
+                // Garde keepAlive référencé jusqu'à la fin de la copie
+                @Suppress("UNUSED_EXPRESSION")
+                keepAlive
+            }
+            if (localFile == null || !localFile.exists() || localFile.length() <= 0L) {
+                _actionErrors.tryEmit("Sticker illisible")
+                return@launch
+            }
             val localCopy = localFile.absolutePath
             val pendingMsg = MessageEntity(
                 id = messageId,
@@ -643,6 +745,8 @@ class MikayalaRepository(private val context: Context) {
                 type = "sticker",
                 mediaUrl = localCopy,
                 storagePath = storagePath,
+                replyToId = replyToId,
+                replyToContent = replyToContent,
                 createdAt = System.currentTimeMillis(),
                 status = "pending"
             )
@@ -658,7 +762,7 @@ class MikayalaRepository(private val context: Context) {
                             type = "sticker",
                             content = "photo|💟",
                             storagePath = storagePath,
-                            extension = "webp",
+                            extension = ext,
                             duration = 0,
                             createdAt = pendingMsg.createdAt
                         ),
@@ -671,6 +775,17 @@ class MikayalaRepository(private val context: Context) {
             }
             uploadPreparedMedia(pendingMsg)
         }
+    }
+
+    private fun mimeForPath(path: String, type: String): String = when {
+        path.endsWith(".webp", true) -> "image/webp"
+        path.endsWith(".gif", true) -> "image/gif"
+        path.endsWith(".png", true) -> "image/png"
+        path.endsWith(".jpg", true) || path.endsWith(".jpeg", true) -> "image/jpeg"
+        type == "audio" -> "audio/mp4"
+        type == "video" -> "video/mp4"
+        type == "image" || type == "sticker" -> "image/webp"
+        else -> "application/octet-stream"
     }
 
     // --- Auth Session & Preferences Helpers ---
@@ -1583,7 +1698,8 @@ class MikayalaRepository(private val context: Context) {
         isViewOnce: Boolean = false,
         replyToId: String? = null,
         replyToSender: String? = null,
-        replyToContent: String? = null
+        replyToContent: String? = null,
+        silent: Boolean = false
     ) {
         val couple = _coupleSpace.value
         val (myUserId, partnerId) = resolveCoupleMembers()
@@ -1594,6 +1710,7 @@ class MikayalaRepository(private val context: Context) {
 
         val coupleId = couple.id
         val messageUuid = UUID.randomUUID().toString()
+        if (silent) rememberSilentMessage(messageUuid)
         val hasNetwork = isNetworkAvailable()
         val hasP2P = isP2PConnected()
 
@@ -1838,6 +1955,7 @@ class MikayalaRepository(private val context: Context) {
             }
             val messageId = UUID.randomUUID().toString()
             val storagePath = "$coupleId/video/$messageId.mp4"
+            val durationSeconds = extractVideoDurationSeconds(videoFile.absolutePath)
             val contentText = when {
                 isViewOnce -> "Vidéo éphémère 🎬"
                 caption.isNotBlank() -> caption
@@ -1852,6 +1970,7 @@ class MikayalaRepository(private val context: Context) {
                 type = "video",
                 mediaUrl = videoFile.absolutePath,
                 storagePath = storagePath,
+                duration = durationSeconds,
                 isViewOnce = isViewOnce,
                 createdAt = System.currentTimeMillis(),
                 status = "pending"
@@ -1936,9 +2055,45 @@ class MikayalaRepository(private val context: Context) {
         }
     }
 
-    private fun prepareImageMedia(uri: Uri, coupleId: String, myUserId: String, partnerId: String, isViewOnce: Boolean): MessageEntity? {
-        val maxSide = if (_userSettings.value.photoUploadQuality != "standard") 2560 else 1600
-        val originalBitmap = com.example.mikayala.util.ImageDecode.decodeOriented(context, uri, maxSide)
+    private fun extractVideoDurationSeconds(path: String): Int {
+        val r = android.media.MediaMetadataRetriever()
+        return try {
+            r.setDataSource(path)
+            ((r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L) / 1000L)
+                .toInt()
+                .coerceAtLeast(0)
+        } catch (_: Exception) {
+            0
+        } finally {
+            runCatching { r.release() }
+        }
+    }
+
+    private fun extractVideoDurationSeconds(uri: Uri): Long {
+        val r = android.media.MediaMetadataRetriever()
+        return try {
+            r.setDataSource(context, uri)
+            r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+        } catch (_: Exception) {
+            0L
+        } finally {
+            runCatching { r.release() }
+        }
+    }
+
+    private fun prepareImageMedia(
+        uri: Uri,
+        coupleId: String,
+        myUserId: String,
+        partnerId: String,
+        isViewOnce: Boolean,
+        maxSideOverride: Int? = null,
+        qualityOverride: Int? = null,
+        caption: String = ""
+    ): MessageEntity? {
+        val defaultMaxSide = if (_userSettings.value.photoUploadQuality != "standard") 2560 else 1600
+        val targetMaxSide = maxSideOverride ?: defaultMaxSide
+        val originalBitmap = com.example.mikayala.util.ImageDecode.decodeOriented(context, uri, targetMaxSide)
         if (originalBitmap == null) {
             Log.e("MikayalaRepository", "[MIKAYALA_MEDIA] Failed to decode image from uri: $uri")
             _actionErrors.tryEmit("Photo illisible.")
@@ -1951,7 +2106,23 @@ class MikayalaRepository(private val context: Context) {
             @Suppress("DEPRECATION")
             Bitmap.CompressFormat.WEBP
         }
-        val (toSend, quality) = preparePhotoForUpload(originalBitmap)
+        val (toSend, quality) = if (maxSideOverride != null && qualityOverride != null) {
+            val longest = maxOf(originalBitmap.width, originalBitmap.height)
+            if (longest <= targetMaxSide) {
+                originalBitmap to qualityOverride
+            } else {
+                val ratio = targetMaxSide.toFloat() / longest
+                val scaled = Bitmap.createScaledBitmap(
+                    originalBitmap,
+                    (originalBitmap.width * ratio).toInt().coerceAtLeast(1),
+                    (originalBitmap.height * ratio).toInt().coerceAtLeast(1),
+                    true
+                )
+                scaled to qualityOverride
+            }
+        } else {
+            preparePhotoForUpload(originalBitmap)
+        }
         toSend.compress(compressFormat, quality, stream)
         val bytes = stream.toByteArray()
         if (toSend !== originalBitmap) toSend.recycle()
@@ -1968,7 +2139,11 @@ class MikayalaRepository(private val context: Context) {
         }
         val messageId = UUID.randomUUID().toString()
         val storagePath = "$coupleId/photos/$messageId.webp"
-        val contentText = if (isViewOnce) "Photo éphémère 📸" else "Photo partagée 🖼️"
+        val contentText = when {
+            isViewOnce -> "Photo éphémère 📸"
+            caption.isNotBlank() -> caption
+            else -> "Photo partagée 🖼️"
+        }
         val localCopy = saveOutgoingCopy(messageId, bytes, "webp") ?: return null
         val pendingMsg = MessageEntity(
             id = messageId,
@@ -1987,7 +2162,88 @@ class MikayalaRepository(private val context: Context) {
         return pendingMsg
     }
 
-    private fun prepareVideoMedia(uri: Uri, coupleId: String, myUserId: String, partnerId: String, isViewOnce: Boolean = false): MessageEntity? {
+    private fun prepareEditedImageFile(
+        editedFile: File,
+        coupleId: String,
+        myUserId: String,
+        partnerId: String,
+        caption: String
+    ): MessageEntity? {
+        if (!editedFile.exists() || editedFile.length() <= 0L) return null
+        if (editedFile.length() > MAX_MEDIA_BYTES) {
+            _actionErrors.tryEmit("Photo trop lourde : limite de 50 Mo.")
+            return null
+        }
+        val bytes = editedFile.readBytes()
+        runCatching { editedFile.delete() }
+        val messageId = UUID.randomUUID().toString()
+        val storagePath = "$coupleId/photos/$messageId.webp"
+        val contentText = if (caption.isNotBlank()) caption else "Photo partagée 🖼️"
+        val localCopy = saveOutgoingCopy(messageId, bytes, "webp") ?: return null
+        val pendingMsg = MessageEntity(
+            id = messageId,
+            coupleId = coupleId,
+            senderId = myUserId,
+            receiverId = partnerId,
+            content = contentText,
+            type = "image",
+            mediaUrl = localCopy,
+            storagePath = storagePath,
+            isViewOnce = false,
+            createdAt = System.currentTimeMillis(),
+            status = "pending"
+        )
+        beginOutgoing(pendingMsg)
+        return pendingMsg
+    }
+
+    private fun prepareEditedVideoFile(
+        editedFile: File,
+        coupleId: String,
+        myUserId: String,
+        partnerId: String,
+        caption: String
+    ): MessageEntity? {
+        if (!editedFile.exists() || editedFile.length() <= 0L) return null
+        if (editedFile.length() > MAX_MEDIA_BYTES) {
+            _actionErrors.tryEmit("Vidéo trop lourde : limite de 50 Mo.")
+            return null
+        }
+        val messageId = UUID.randomUUID().toString()
+        val storagePath = "$coupleId/video/$messageId.mp4"
+        val dir = File(context.filesDir, "pending_media").apply { mkdirs() }
+        val dest = File(dir, "$messageId.mp4")
+        editedFile.copyTo(dest, overwrite = true)
+        runCatching { editedFile.delete() }
+        val duration = extractVideoDurationSeconds(dest.absolutePath)
+        val contentText = if (caption.isNotBlank()) caption else "Vidéo partagée 🎬"
+        val pendingMsg = MessageEntity(
+            id = messageId,
+            coupleId = coupleId,
+            senderId = myUserId,
+            receiverId = partnerId,
+            content = contentText,
+            type = "video",
+            mediaUrl = dest.absolutePath,
+            storagePath = storagePath,
+            duration = duration,
+            isViewOnce = false,
+            createdAt = System.currentTimeMillis(),
+            status = "pending"
+        )
+        beginOutgoing(pendingMsg)
+        return pendingMsg
+    }
+
+    private suspend fun prepareVideoMedia(
+        uri: Uri,
+        coupleId: String,
+        myUserId: String,
+        partnerId: String,
+        isViewOnce: Boolean = false,
+        quality: com.example.mikayala.ui.media.SendQuality = com.example.mikayala.ui.media.SendQuality.HD,
+        caption: String = ""
+    ): MessageEntity? {
         val mimeType = (context.contentResolver.getType(uri) ?: "video/mp4").lowercase()
         val isSupported = mimeType == "video/mp4" || mimeType == "video/quicktime" ||
             mimeType.startsWith("video/") && !mimeType.contains("mkv") && !mimeType.contains("matroska") && !mimeType.contains("3gp")
@@ -1997,6 +2253,75 @@ class MikayalaRepository(private val context: Context) {
             return null
         }
         val knownSize = queryContentSize(uri)
+        val isMp4 = mimeType == "video/mp4" || mimeType.isBlank()
+        val needsTranscode = quality != com.example.mikayala.ui.media.SendQuality.HD ||
+            !isMp4 ||
+            knownSize <= 0L ||
+            knownSize > MAX_MEDIA_BYTES
+
+        if (needsTranscode) {
+            val r = android.media.MediaMetadataRetriever()
+            var durMs = 0L
+            var dispW = 1280
+            var dispH = 720
+            try {
+                r.setDataSource(context, uri)
+                durMs = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                val rawW = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 1280
+                val rawH = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 720
+                val rot = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+                dispW = if (rot == 90 || rot == 270) rawH else rawW
+                dispH = if (rot == 90 || rot == 270) rawW else rawH
+            } catch (_: Exception) {
+            } finally {
+                runCatching { r.release() }
+            }
+            if (durMs > 0L) {
+                val transcoded = com.example.mikayala.ui.media.video.VideoTranscoder.export(
+                    context = context,
+                    input = uri,
+                    startMs = 0L,
+                    endMs = durMs,
+                    mute = false,
+                    crop = null,
+                    width = dispW,
+                    height = dispH,
+                    quality = quality,
+                    onProgress = {}
+                )
+                if (transcoded != null && transcoded.exists() && transcoded.length() in 1L..MAX_MEDIA_BYTES) {
+                    val msgId = UUID.randomUUID().toString()
+                    val storagePath = "$coupleId/video/$msgId.mp4"
+                    val dir = File(context.filesDir, "pending_media").apply { mkdirs() }
+                    val dest = File(dir, "$msgId.mp4")
+                    transcoded.copyTo(dest, overwrite = true)
+                    runCatching { transcoded.delete() }
+                    val duration = extractVideoDurationSeconds(dest.absolutePath)
+                    val contentText = when {
+                        isViewOnce -> "Vidéo éphémère 🎬"
+                        caption.isNotBlank() -> caption
+                        else -> "Vidéo partagée 🎬"
+                    }
+                    val pendingMsg = MessageEntity(
+                        id = msgId,
+                        coupleId = coupleId,
+                        senderId = myUserId,
+                        receiverId = partnerId,
+                        content = contentText,
+                        type = "video",
+                        mediaUrl = dest.absolutePath,
+                        storagePath = storagePath,
+                        duration = duration,
+                        isViewOnce = isViewOnce,
+                        createdAt = System.currentTimeMillis(),
+                        status = "pending"
+                    )
+                    beginOutgoing(pendingMsg)
+                    return pendingMsg
+                }
+            }
+        }
+
         if (knownSize > MAX_MEDIA_BYTES) {
             _actionErrors.tryEmit("Vidéo trop lourde : limite de 50 Mo.")
             return null
@@ -2013,15 +2338,22 @@ class MikayalaRepository(private val context: Context) {
             _actionErrors.tryEmit("Vidéo illisible.")
             return null
         }
+        val duration = extractVideoDurationSeconds(localFile.absolutePath)
+        val contentText = when {
+            isViewOnce -> "Vidéo éphémère 🎬"
+            caption.isNotBlank() -> caption
+            else -> "Vidéo partagée 🎬"
+        }
         val pendingMsg = MessageEntity(
             id = messageId,
             coupleId = coupleId,
             senderId = myUserId,
             receiverId = partnerId,
-            content = if (isViewOnce) "Vidéo éphémère 🎬" else "Vidéo partagée 🎬",
+            content = contentText,
             type = "video",
             mediaUrl = localFile.absolutePath,
             storagePath = storagePath,
+            duration = duration,
             isViewOnce = isViewOnce,
             createdAt = System.currentTimeMillis(),
             status = "pending"
@@ -2069,12 +2401,7 @@ class MikayalaRepository(private val context: Context) {
             if (pendingMsg.type == "video" && !pendingMsg.isViewOnce) {
                 uploadVideoThumbnailIfPossible(coupleId, messageId, localFile.absolutePath)
             }
-            val mime = when {
-                storagePath.endsWith(".webp", true) -> "image/webp"
-                pendingMsg.type == "video" -> "video/mp4"
-                pendingMsg.type == "audio" -> "audio/mp4"
-                else -> "image/webp"
-            }
+            val mime = mimeForPath(storagePath, pendingMsg.type)
             val bytes = localFile.readBytes()
             Log.d("MikayalaRepository", "[MIKAYALA_MEDIA] messageId=$messageId type=${pendingMsg.type} storagePath=$storagePath UPLOAD START")
 
@@ -2117,28 +2444,70 @@ class MikayalaRepository(private val context: Context) {
     }
 
     /** Envoi groupé en deux temps : tous les médias apparaissent tout de suite, puis partent un par un. */
-    fun sendMediaBatch(uris: List<Uri>) {
-        if (uris.isEmpty()) return
+    fun sendMediaBatch(
+        drafts: List<com.example.mikayala.ui.media.OutgoingDraft>,
+        quality: com.example.mikayala.ui.media.SendQuality = com.example.mikayala.ui.media.SendQuality.HD
+    ) {
+        if (drafts.isEmpty()) return
         val couple = _coupleSpace.value
         val (myUserId, partnerId) = resolveCoupleMembers()
         if (!couple.isPaired || couple.id.isBlank() || myUserId.isBlank() || partnerId.isBlank()) return
         val coupleId = couple.id
 
         repositoryScope.launch(Dispatchers.IO) {
-            val prepared = ArrayList<MessageEntity>(uris.size)
-            for (uri in uris) {
-                val mime = try { context.contentResolver.getType(uri).orEmpty() } catch (_: Exception) { "" }
-                val msg = if (mime.startsWith("video")) {
-                    prepareVideoMedia(uri, coupleId, myUserId, partnerId)
+            val prepared = ArrayList<MessageEntity>(drafts.size)
+            for (draft in drafts) {
+                val msg = if (draft.isVideo) {
+                    val edited = draft.editedFile
+                    if (edited != null && edited.exists() && edited.length() > 0L) {
+                        prepareEditedVideoFile(edited, coupleId, myUserId, partnerId, draft.caption)
+                    } else {
+                        prepareVideoMedia(
+                            uri = draft.uri,
+                            coupleId = coupleId,
+                            myUserId = myUserId,
+                            partnerId = partnerId,
+                            isViewOnce = false,
+                            quality = quality,
+                            caption = draft.caption
+                        )
+                    }
                 } else {
-                    prepareImageMedia(uri, coupleId, myUserId, partnerId, isViewOnce = false)
+                    val edited = draft.editedFile
+                    if (edited != null && edited.exists() && edited.length() > 0L) {
+                        prepareEditedImageFile(edited, coupleId, myUserId, partnerId, draft.caption)
+                    } else {
+                        prepareImageMedia(
+                            uri = draft.uri,
+                            coupleId = coupleId,
+                            myUserId = myUserId,
+                            partnerId = partnerId,
+                            isViewOnce = false,
+                            maxSideOverride = quality.photoMaxSide,
+                            qualityOverride = quality.photoQuality,
+                            caption = draft.caption
+                        )
+                    }
                 }
                 if (msg != null) prepared.add(msg)
             }
+            saveLocalMessagesCache()
             for (msg in prepared) {
                 uploadPreparedMedia(msg)
             }
+            saveLocalMessagesCache()
         }
+    }
+
+    /** Compatibilité : envoi direct par URIs selon la qualité configurée. */
+    fun sendMediaBatch(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        val drafts = uris.map { uri ->
+            val mime = try { context.contentResolver.getType(uri).orEmpty() } catch (_: Exception) { "" }
+            com.example.mikayala.ui.media.OutgoingDraft(uri = uri, isVideo = mime.startsWith("video"))
+        }
+        val quality = com.example.mikayala.ui.media.SendQuality.fromPref(_userSettings.value.photoUploadQuality)
+        sendMediaBatch(drafts, quality)
     }
 
     fun sendImageMedia(uri: Uri, isViewOnce: Boolean = false) {
@@ -2569,22 +2938,47 @@ class MikayalaRepository(private val context: Context) {
 
     /** Enregistre un message du chat dans le coffre. true seulement après confirmation du serveur. */
     suspend fun saveMessageToVault(message: MessageEntity): Boolean {
-        // Conserve le média (photo, vidéo, vocal) : référence au fichier privé, re-signée à l'affichage
+        if (message.isViewOnce || message.isDeletedForEveryone) return false
+        val couple = _coupleSpace.value
+        if (!couple.isPaired || couple.id.isBlank()) return false
         val type = when (message.type) {
-            "audio" -> "audio"
-            "image" -> "photo"
+            "audio", "voice" -> "audio"
+            "image", "photo", "sticker" -> if (message.storagePath.isNullOrBlank()) "note" else "photo"
             "video" -> "video"
             else -> "note"
         }
-        val mediaRef = message.storagePath?.takeIf { it.isNotBlank() }?.let { "msgmedia:$it" }
-            ?: message.mediaUrl?.takeIf { it.startsWith("http") }.orEmpty()
+        var mediaRef = ""
+        var thumbRef = ""
+        // Identifiants fixes : ajouter deux fois le même message ne crée pas de doublon
+        fun stable(kind: String) = UUID.nameUUIDFromBytes("$kind:${message.id}".toByteArray()).toString()
+        if (type != "note") {
+            val source = message.storagePath?.takeIf { it.isNotBlank() } ?: return false
+            if (message.status == "pending" || message.status == "failed") return false // fichier pas encore envoyé
+            // Copie propre au coffre : elle ne dépend plus du message d'origine
+            val target = "${couple.id}/vault/${stable("vault")}.${source.substringAfterLast('.', "webp").lowercase()}"
+            mediaRef = "msgmedia:" + if (supabaseService.copyMessageMedia(source, target)) target else source
+            if (type == "video") {
+                val from = com.example.mikayala.util.ImageDecode.videoThumbnailPath(couple.id, message.id)
+                val to = "${couple.id}/vault/${stable("thumb")}.webp"
+                if (supabaseService.copyMessageMedia(from, to)) thumbRef = "msgmedia:$to"
+            }
+        }
         val title = when (type) {
             "audio" -> "Message vocal"
             "photo" -> "Photo du chat"
             "video" -> "Vidéo du chat"
             else -> "Message du chat"
         }
-        return addVaultItem(title, type, "sauvegardes", message.content, mediaRef = mediaRef)
+        return addVaultItem(
+            title = title,
+            type = type,
+            category = "sauvegardes",
+            caption = message.content,
+            mediaRef = mediaRef,
+            id = stable("item"),
+            thumbnailRef = thumbRef,
+            duration = message.duration
+        )
     }
 
     /** URL affichable d'un média du coffre (les références « msgmedia: » ou « supa-msgmedia: » sont des fichiers privés signés). */
@@ -2599,6 +2993,64 @@ class MikayalaRepository(private val context: Context) {
         val path = ref.removePrefix("msgmedia:")
         mediaUrlCache[path]?.takeIf { com.example.mikayala.util.SignedUrls.isUsable(it) }?.let { return it }
         return supabaseService.getSignedMessageMediaUrl(path)?.also { mediaUrlCache[path] = it }
+    }
+
+    /** Dans repositoryScope : l'envoi continue si je quitte l'écran du coffre. */
+    fun addVaultMedia(uris: List<Uri>, category: String) {
+        if (uris.isEmpty() || _vaultUpload.value != null) return
+        _vaultUpload.value = VaultUpload(0, uris.size)
+        repositoryScope.launch(Dispatchers.IO) {
+            var failed = 0
+            try {
+                uris.forEachIndexed { i, uri ->
+                    val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull().orEmpty()
+                    val ok = if (mime.startsWith("video")) addVaultVideo(uri, mime, category) else addVaultPhoto(uri, "", "", category)
+                    if (!ok) failed++
+                    _vaultUpload.value = VaultUpload(i + 1, uris.size, failed)
+                }
+            } finally {
+                _vaultUpload.value = null
+            }
+            if (failed > 0) _actionErrors.tryEmit("$failed élément(s) non ajouté(s) au coffre")
+        }
+    }
+
+    private suspend fun addVaultVideo(uri: Uri, mime: String, category: String): Boolean {
+        val couple = _coupleSpace.value
+        if (!couple.isPaired || couple.id.isBlank()) return false
+        val id = UUID.randomUUID().toString()
+        val ext = if (mime.contains("webm")) "webm" else "mp4"
+        var local: File? = null
+        return try {
+            local = copyUriToOutgoingFile(id, uri, ext) ?: return false
+            val path = "${couple.id}/vault/$id.$ext"
+            supabaseService.uploadMessageMedia(couple.id, path, local.readBytes(), if (ext == "webm") "video/webm" else "video/mp4") ?: return false
+            var thumbRef = ""
+            com.example.mikayala.util.ImageDecode.videoThumbnailFromFile(local.absolutePath)?.let { bytes ->
+                val t = "${couple.id}/vault/${UUID.randomUUID()}.webp"
+                if (supabaseService.uploadMessageMedia(couple.id, t, bytes, "image/webp") != null) thumbRef = "msgmedia:$t"
+            }
+            val seconds = extractVideoDurationSeconds(local.absolutePath)
+            val ok = addVaultItem("Vidéo", "video", category, "", mediaRef = "msgmedia:$path", thumbnailRef = thumbRef, duration = seconds)
+            if (!ok) {
+                supabaseService.deleteMessageMedia(path)
+                if (thumbRef.isNotBlank()) supabaseService.deleteMessageMedia(thumbRef.removePrefix("msgmedia:"))
+            }
+            ok
+        } catch (e: IllegalArgumentException) {
+            _actionErrors.tryEmit("Vidéo trop lourde : limite de 50 Mo.")
+            false
+        } catch (_: OutOfMemoryError) {
+            _actionErrors.tryEmit("Mémoire insuffisante pour cette vidéo.")
+            false
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e("MikayalaRepository", "addVaultVideo : ${e.message}")
+            false
+        } finally {
+            local?.delete()
+        }
     }
 
     /** Ajoute une photo au coffre : envoi dans le stockage privé du couple, puis création de l'élément. */
@@ -2628,22 +3080,35 @@ class MikayalaRepository(private val context: Context) {
     }
 
     // --- Shared Vault Actions ---
-    suspend fun addVaultItem(title: String, type: String, category: String, caption: String, isViewOnce: Boolean = false, mediaRef: String = ""): Boolean {
+    suspend fun addVaultItem(
+        title: String,
+        type: String,
+        category: String,
+        caption: String,
+        isViewOnce: Boolean = false,
+        mediaRef: String = "",
+        id: String = UUID.randomUUID().toString(),
+        thumbnailRef: String = "",
+        duration: Int = 0
+    ): Boolean {
         val couple = _coupleSpace.value
         val myUserId = getCurrentUserId()
         val coupleId = couple.id
         if (!couple.isPaired || coupleId.isEmpty() || myUserId.isEmpty()) return false
 
-        val id = UUID.randomUUID().toString()
+        val wireTitle = if (title.isBlank()) title else (com.example.mikayala.util.E2ECrypto.encrypt(title) ?: title)
+        val wireCaption = if (caption.isBlank()) caption else (com.example.mikayala.util.E2ECrypto.encrypt(caption) ?: caption)
         val ok = supabaseService.insertVaultItem(
             id = id,
             coupleId = coupleId,
             senderId = myUserId,
-            title = title,
+            title = wireTitle,
             type = type,
             category = category,
-            caption = caption,
-            mediaUrl = mediaRef
+            caption = wireCaption,
+            mediaUrl = mediaRef,
+            thumbnailRef = thumbnailRef,
+            duration = duration
         )
         if (!ok) return false
         val newItem = VaultItemEntity(
@@ -2655,6 +3120,8 @@ class MikayalaRepository(private val context: Context) {
             caption = caption,
             isViewOnce = isViewOnce,
             mediaUrl = mediaRef,
+            thumbnailUrl = thumbnailRef,
+            duration = duration,
             addedBy = myUserId,
             dateAdded = System.currentTimeMillis()
         )
@@ -2665,19 +3132,20 @@ class MikayalaRepository(private val context: Context) {
 
     /** Supprime un élément du coffre ; il ne disparaît que si le serveur confirme. */
     suspend fun deleteVaultItem(id: String): Boolean {
-        val couple = _coupleSpace.value
         val item = _vaultItems.value.firstOrNull { it.id == id }
         val ok = supabaseService.deleteVaultItem(id)
         if (!ok) return false
         _vaultItems.update { cur -> cur.filterNot { it.id == id } }
-        val rawRef = item?.mediaUrl.orEmpty()
-        val path = when {
+        fun storagePathOf(rawRef: String): String? = when {
             rawRef.startsWith("supa-msgmedia:") -> rawRef.removePrefix("supa-msgmedia:")
             rawRef.startsWith("msgmedia:") -> rawRef.removePrefix("msgmedia:")
             else -> null
         }
+        val path = storagePathOf(item?.mediaUrl.orEmpty())
+        val thumbPath = storagePathOf(item?.thumbnailUrl.orEmpty())
         saveLocalVaultCache()
         if (path != null && path.contains("/vault/")) supabaseService.deleteMessageMedia(path)
+        if (thumbPath != null && thumbPath.contains("/vault/")) supabaseService.deleteMessageMedia(thumbPath)
         return true
     }
 
@@ -2697,6 +3165,7 @@ class MikayalaRepository(private val context: Context) {
                 arr.put(JSONObject().apply {
                     put("id", v.id); put("couple_id", v.coupleId); put("title", v.title); put("type", v.type)
                     put("category", v.category); put("caption", v.caption); put("media_url", v.mediaUrl)
+                    put("thumbnail_url", v.thumbnailUrl); put("duration", v.duration)
                     put("added_by", v.addedBy); put("date_added", v.dateAdded)
                 })
             }
@@ -2712,10 +3181,17 @@ class MikayalaRepository(private val context: Context) {
             _vaultItems.value = (0 until arr.length()).mapNotNull { i ->
                 val o = arr.optJSONObject(i) ?: return@mapNotNull null
                 VaultItemEntity(
-                    id = o.optString("id"), coupleId = o.optString("couple_id"), title = o.optString("title"),
-                    type = o.optString("type", "note"), category = o.optString("category", "intime"),
-                    caption = o.optString("caption"), mediaUrl = o.optString("media_url"),
-                    addedBy = o.optString("added_by"), dateAdded = o.optLong("date_added", System.currentTimeMillis())
+                    id = o.optString("id"),
+                    coupleId = o.optString("couple_id"),
+                    title = o.optString("title"),
+                    type = o.optString("type", "note"),
+                    category = o.optString("category", "intime"),
+                    caption = o.optString("caption"),
+                    mediaUrl = o.optString("media_url"),
+                    thumbnailUrl = o.optString("thumbnail_url", "").takeIf { it != "null" } ?: "",
+                    duration = o.optInt("duration", 0),
+                    addedBy = o.optString("added_by"),
+                    dateAdded = o.optLong("date_added", System.currentTimeMillis())
                 )
             }
         } catch (e: Exception) {
@@ -3146,10 +3622,9 @@ class MikayalaRepository(private val context: Context) {
     private fun scheduleCycleReminder() {
         val c = _cycleInfo.value
         if (!c.isConfigured || c.cycleLengthDays <= 0) return
-        val day = 86_400_000L
-        var next = c.lastPeriodStartDate
-        val now = System.currentTimeMillis()
-        while (next - 2 * day <= now) next += c.cycleLengthDays * day
+        val today = com.example.mikayala.util.CycleMath.today(c)
+        if (today.lateDays > 0 || today.daysToPeriod < 2) return
+        val next = c.lastPeriodStartDate + c.cycleLengthDays.coerceIn(18, 60) * 86_400_000L
         com.example.mikayala.util.CycleAndCalendarScheduler.scheduleCycleTwoDaysBefore(context, next)
     }
 
@@ -3208,6 +3683,34 @@ class MikayalaRepository(private val context: Context) {
         )
         if (ok) com.example.mikayala.util.PartnerNotesStore.addSent(context, note)
         return ok
+    }
+
+    @Volatile private var lastVibrationAt = 0L
+
+    /** pattern : "2", "3", "4" ou "long". Retourne un message d'erreur, ou null si c'est envoyé. */
+    suspend fun vibratePartner(pattern: String): String? {
+        if (pattern !in setOf("2", "3", "4", "long")) return "Choix invalide"
+        val wait = (if (pattern == "long") 60_000L else 10_000L) - (System.currentTimeMillis() - lastVibrationAt)
+        if (lastVibrationAt > 0 && wait > 0) return "Attends ${wait / 1000 + 1} s avant de recommencer"
+        val couple = _coupleSpace.value
+        val (myUserId, partner) = resolveCoupleMembers()
+        if (!couple.isPaired || couple.id.isBlank() || partner.isBlank() || myUserId == partner) {
+            return "Vous n'êtes pas liés"
+        }
+        val name = _userSettings.value.displayName.ifBlank { "Mon Amour" }
+        val text = "Je pense à toi 💜"
+        val ok = supabaseService.sendFcmPush(
+            coupleId = couple.id,
+            recipientId = partner,
+            type = "love_bomb",
+            title = name,
+            body = text,
+            // noteText : une ancienne version de l'application affichera simplement un petit mot
+            extraData = mapOf("partnerName" to name, "noteText" to text, "vibePattern" to pattern),
+            hidePreview = false
+        )
+        if (ok) lastVibrationAt = System.currentTimeMillis()
+        return if (ok) null else "Envoi impossible : vérifie Internet"
     }
 
     /** Mise à jour directe d'une préférence (pages Paramètres) : enregistrée automatiquement. */
@@ -3375,7 +3878,54 @@ class MikayalaRepository(private val context: Context) {
     }
 
     private fun pushCycle() {
-        pushCoupleItem("cycle", "cycle", localGamesJson.encodeToString(MenstrualCycleInfo.serializer(), _cycleInfo.value))
+        val c = _cycleInfo.value
+        val me = resolveCoupleMembers().first
+        if (me.isBlank() || c.ownerId != me) return // seule la personne concernée publie
+        fun json(i: MenstrualCycleInfo) = localGamesJson.encodeToString(MenstrualCycleInfo.serializer(), i)
+        val withoutLogs = c.copy(dailyLogs = emptyMap())
+        val encrypted = com.example.mikayala.util.E2ECrypto.encrypt(json(if (c.shareMode == "all") c else withoutLogs))
+        // Sans chiffrement disponible, les symptômes et les notes ne partent jamais
+        val payload = if (encrypted != null) org.json.JSONObject().put("e2e", encrypted).toString() else json(withoutLogs)
+        pushCoupleItem("cycle", "cycle", payload)
+    }
+
+    fun isCyclePartnerView(): Boolean {
+        val me = resolveCoupleMembers().first
+        val owner = _cycleInfo.value.ownerId
+        if (owner.isNotBlank() && me.isNotBlank()) return owner != me
+        return prefs.getBoolean("cycle_is_partner_view", false)
+    }
+
+    fun setCyclePartnerView(partnerView: Boolean) {
+        prefs.edit().putBoolean("cycle_is_partner_view", partnerView).apply()
+    }
+
+    fun setCycleOwnerToMe() {
+        val me = resolveCoupleMembers().first
+        prefs.edit().putBoolean("cycle_is_partner_view", false).apply()
+        if (me.isBlank()) return
+        _cycleInfo.value = _cycleInfo.value.copy(ownerId = me)
+        pushCycle() // remplace sur le serveur l'ancienne version non chiffrée
+    }
+
+    fun setCycleShareMode(mode: String) {
+        _cycleInfo.value = _cycleInfo.value.copy(shareMode = if (mode == "all") "all" else "phase")
+        pushCycle()
+    }
+
+    fun startPeriod(dateMs: Long) {
+        val c = _cycleInfo.value
+        val starts = (c.periodStarts + c.lastPeriodStartDate.takeIf { c.isConfigured } + dateMs)
+            .filterNotNull()
+            .distinctBy(com.example.mikayala.util.CycleMath::epochDay)
+            .sorted()
+            .takeLast(24)
+        _cycleInfo.value = c.copy(periodStarts = starts)
+        updateFloCycleSettings(
+            starts.last(),
+            com.example.mikayala.util.CycleMath.averageLength(starts) ?: c.cycleLengthDays,
+            c.periodDurationDays
+        )
     }
 
     private suspend fun flushPendingCoupleItems(coupleId: String) {
@@ -3483,19 +4033,32 @@ class MikayalaRepository(private val context: Context) {
                     "milestone" -> _milestones.upsertOrRemove(id, deleted, { it.id }) { localGamesJson.decodeFromString(LoveMilestoneEntity.serializer(), payload) }
                     "capsule" -> _loveCapsules.upsertOrRemove(id, deleted, { it.id }) { localGamesJson.decodeFromString(LoveCapsuleEntity.serializer(), payload) }
                     "cycle" -> if (!deleted) {
-                        val remote = localGamesJson.decodeFromString(MenstrualCycleInfo.serializer(), payload)
-                        _cycleInfo.value = remote
-                        // Phase recalculée pour aujourd'hui (le partenaire l'a enregistrée un autre jour)
-                        if (remote.isConfigured && remote.cycleLengthDays > 0) {
-                            val days = ((System.currentTimeMillis() - remote.lastPeriodStartDate) / 86400000L).toInt().coerceAtLeast(0)
-                            val cycleDay = (days % remote.cycleLengthDays) + 1
-                            val (phase, advice) = calculateCyclePhaseAndAdvice(cycleDay, remote.periodDurationDays, remote.cycleLengthDays)
-                            _cycleInfo.value = remote.copy(
-                                currentPhase = phase,
-                                partnerCareAdvice = advice,
-                                daysUntilNextPeriod = (remote.cycleLengthDays - cycleDay).coerceAtLeast(0)
-                            )
-                            scheduleCycleReminder()
+                        val raw = org.json.JSONObject(payload).optString("e2e")
+                        val clear = if (raw.isBlank()) payload else com.example.mikayala.util.E2ECrypto.decrypt(raw)
+                        if (clear != null) {
+                            val received = localGamesJson.decodeFromString(MenstrualCycleInfo.serializer(), clear)
+                            val local = _cycleInfo.value
+                            val me = resolveCoupleMembers().first
+                            // Mon cycle : ce téléphone fait foi. Ne jamais effacer mes notes avec la version partagée.
+                            val keepMine = local.ownerId.isNotBlank() && local.ownerId == me && local.isConfigured
+                            if (!keepMine) {
+                                val remote = if (received.isConfigured && received.cycleLengthDays > 0) {
+                                    val today = com.example.mikayala.util.CycleMath.today(received)
+                                    val (phase, advice) = calculateCyclePhaseAndAdvice(today, received.periodDurationDays, received.cycleLengthDays)
+                                    received.copy(
+                                        currentPhase = phase,
+                                        partnerCareAdvice = advice,
+                                        daysUntilNextPeriod = today.daysToPeriod
+                                    )
+                                } else {
+                                    received
+                                }
+                                _cycleInfo.value = remote
+                                if (remote.ownerId.isNotBlank() && me.isNotBlank() && remote.ownerId != me) {
+                                    prefs.edit().putBoolean("cycle_is_partner_view", true).apply()
+                                }
+                                if (remote.isConfigured && remote.cycleLengthDays > 0) scheduleCycleReminder()
+                            }
                         }
                     }
                     "love_time" -> if (!deleted) {
@@ -3660,30 +4223,42 @@ class MikayalaRepository(private val context: Context) {
 
     // --- Flo-style Cycle & Care Actions ---
     fun updateFloCycleSettings(startDate: Long, cycleLength: Int, periodDuration: Int) {
-        val now = System.currentTimeMillis()
-        val daysSinceStart = ((now - startDate) / 86400000L).toInt().coerceAtLeast(0)
-        val cycleDay = (daysSinceStart % cycleLength) + 1
-        val daysUntilNext = (cycleLength - cycleDay).coerceAtLeast(0)
-
-        val (phase, advice) = calculateCyclePhaseAndAdvice(cycleDay, periodDuration, cycleLength)
-
-        _cycleInfo.value = _cycleInfo.value.copy(
+        val current = _cycleInfo.value
+        val me = resolveCoupleMembers().first
+        val safeLength = cycleLength.coerceIn(18, 60)
+        val safePeriod = periodDuration.coerceIn(2, 12)
+        val starts = (current.periodStarts + startDate)
+            .distinctBy(com.example.mikayala.util.CycleMath::epochDay)
+            .sorted()
+            .takeLast(24)
+        val preview = current.copy(
             lastPeriodStartDate = startDate,
-            cycleLengthDays = cycleLength,
-            periodDurationDays = periodDuration,
-            currentPhase = phase,
-            daysUntilNextPeriod = daysUntilNext,
-            partnerCareAdvice = advice,
-            isConfigured = true
+            cycleLengthDays = safeLength,
+            periodDurationDays = safePeriod,
+            periodStarts = starts
         )
+        val today = com.example.mikayala.util.CycleMath.today(preview)
+        val (phase, advice) = calculateCyclePhaseAndAdvice(today, safePeriod, safeLength)
+
+        _cycleInfo.value = preview.copy(
+            currentPhase = phase,
+            daysUntilNextPeriod = today.daysToPeriod,
+            partnerCareAdvice = advice,
+            isConfigured = true,
+            ownerId = current.ownerId.ifBlank { me }
+        )
+        prefs.edit().putBoolean("cycle_is_partner_view", false).apply()
         scheduleCycleReminder()
         pushCycle()
     }
 
     fun saveCycleDailyLog(log: CycleDailyLogEntity) {
-        val currentLogs = _cycleInfo.value.dailyLogs.toMutableMap()
+        val me = resolveCoupleMembers().first
+        val current = _cycleInfo.value
+        if (current.ownerId.isNotBlank() && me.isNotBlank() && current.ownerId != me) return
+        val currentLogs = current.dailyLogs.toMutableMap()
         currentLogs[log.dateKey] = log
-        _cycleInfo.value = _cycleInfo.value.copy(dailyLogs = currentLogs)
+        _cycleInfo.value = current.copy(dailyLogs = currentLogs)
         pushCycle()
     }
 
@@ -3695,48 +4270,46 @@ class MikayalaRepository(private val context: Context) {
         pushCycle()
     }
 
-    private fun calculateCyclePhaseAndAdvice(cycleDay: Int, periodDuration: Int, cycleLength: Int): Pair<String, String> {
-        val ovulationDay = cycleLength - 14
-        val fertileStart = ovulationDay - 5
-        val fertileEnd = ovulationDay + 1
-
-        return when {
-            cycleDay in 1..periodDuration -> {
-                Pair(
-                    "Règles (Jour $cycleDay/$periodDuration) 🩸",
-                    "Besoins : douceur, bouillotte chaude, tisane réconfortante et câlins tendres sans pression. Évite le stress !"
-                )
-            }
-            cycleDay in (periodDuration + 1) until fertileStart -> {
-                Pair(
-                    "Phase Folliculaire (Jour $cycleDay) 🌱",
-                    "Regain d'énergie et de positivité ! Idéal pour organiser des sorties, de nouvelles activités ou des projets à deux."
-                )
-            }
-            cycleDay in fertileStart..fertileEnd -> {
-                if (cycleDay == ovulationDay) {
+    private fun calculateCyclePhaseAndAdvice(
+        today: com.example.mikayala.util.CycleDay,
+        periodDuration: Int,
+        cycleLength: Int
+    ): Pair<String, String> {
+        return when (today.phase) {
+            com.example.mikayala.util.CyclePhase.PERIOD -> Pair(
+                "Règles (Jour ${today.day}/$periodDuration)",
+                "Besoins : douceur, bouillotte chaude, tisane réconfortante et câlins tendres sans pression. Évite le stress."
+            )
+            com.example.mikayala.util.CyclePhase.OVULATION -> Pair(
+                "Ovulation estimée (Jour ${today.day})",
+                "Énergie et rayonnement au sommet. Moment idéal pour se retrouver à deux."
+            )
+            com.example.mikayala.util.CyclePhase.FERTILE -> Pair(
+                "Fenêtre fertile (Jour ${today.day})",
+                "Sensibilité et énergie romantiques accrues. Sorties et mots doux particulièrement appréciés."
+            )
+            com.example.mikayala.util.CyclePhase.LATE -> Pair(
+                "Règles attendues depuis ${today.lateDays} jour" + if (today.lateDays > 1) "s" else "",
+                "Cycle plus long que la moyenne : écoute attentive, détente et patience sans pression."
+            )
+            com.example.mikayala.util.CyclePhase.OTHER -> {
+                val ovu = com.example.mikayala.util.CycleMath.ovulationDay(cycleLength)
+                if (today.day < ovu) {
                     Pair(
-                        "Pic d'Ovulation (Jour $cycleDay) ✨",
-                        "Fertilité maximale ! Libido et rayonnement au sommet. Moment de grande séduction et d'intimité intense."
+                        "Phase calme · folliculaire (Jour ${today.day})",
+                        "Regain d'énergie et de positivité : idéal pour organiser des sorties, des activités ou des projets à deux."
+                    )
+                } else if (today.day > cycleLength - 4) {
+                    Pair(
+                        "Phase calme · pré-menstruelle (Jour ${today.day})",
+                        "Possible fatigue ou sensibilité : écoute active, chocolat chaud, massage et patience bienveillante."
                     )
                 } else {
                     Pair(
-                        "Fenêtre Fertile (Jour $cycleDay) 🌸",
-                        "Sensibilité et énergie romantiques accrues. Sorties aux chandelles et mots doux particulièrement appréciés !"
+                        "Phase calme · lutéale (Jour ${today.day})",
+                        "Énergie stable qui ralentit doucement. Soirée cocooning à la maison, film et bon repas."
                     )
                 }
-            }
-            cycleDay in (fertileEnd + 1)..(cycleLength - 4) -> {
-                Pair(
-                    "Phase Lutéale (Jour $cycleDay) 🌿",
-                    "Énergie stable qui commence à ralentir. Favorisez des soirées cocooning à la maison, bon film et bons petits plats."
-                )
-            }
-            else -> {
-                Pair(
-                    "Phase SPM / Pré-menstruelle (Jour $cycleDay) 🌙",
-                    "Possible irritabilité ou fatigue. Écoute active, petits chocolats, massages des pieds et patience bienveillante recommandés."
-                )
             }
         }
     }
@@ -4479,6 +5052,7 @@ class MikayalaRepository(private val context: Context) {
 
         // 3. Temps réel : (ré)abonnement seulement s'il n'est ni actif ni en cours
         connectRealtime()
+        supabaseService.subscribeToCallsRealtime(coupleId) { callTick.trySend(Unit) }
 
         // 4. Coffre partagé (+ réglage « messages éphémères » du couple)
         if (now - lastVaultSyncAt > VAULT_SYNC_EVERY_MS) {
@@ -4595,13 +5169,7 @@ class MikayalaRepository(private val context: Context) {
                         }
                         continue
                     }
-                    val mime = when {
-                        storagePath.endsWith(".webp", true) -> "image/webp"
-                        toPost.type == "audio" -> "audio/mp4"
-                        toPost.type == "video" -> "video/mp4"
-                        toPost.type == "image" -> "image/jpeg"
-                        else -> "application/octet-stream"
-                    }
+                    val mime = mimeForPath(storagePath, toPost.type)
                     val uploaded = supabaseService.uploadMessageMedia(toPost.coupleId, storagePath, localFile.readBytes(), mime)
                     if (uploaded == null) continue
                     val signed = supabaseService.getSignedMessageMediaUrl(storagePath)
@@ -4661,15 +5229,19 @@ class MikayalaRepository(private val context: Context) {
                 created is String -> parseTimestamp(created)
                 else -> null
             } ?: (obj.opt("date_added") as? Number)?.toLong() ?: 0L
+            val rawTitle = obj.optString("title", "Souvenir").takeIf { it != "null" } ?: "Souvenir"
+            val rawCaption = obj.optString("caption", "").takeIf { it != "null" } ?: ""
             fetched.add(
                 VaultItemEntity(
                     id = id,
                     coupleId = coupleId,
-                    title = obj.optString("title", "Souvenir"),
+                    title = if (rawTitle.isBlank()) rawTitle else com.example.mikayala.util.E2ECrypto.decryptForDisplay(rawTitle),
                     type = obj.optString("type", obj.optString("media_type", "note")),
                     category = obj.optString("category", "intime"),
-                    caption = obj.optString("caption", "").takeIf { it != "null" } ?: "",
+                    caption = if (rawCaption.isBlank()) "" else com.example.mikayala.util.E2ECrypto.decryptForDisplay(rawCaption),
                     mediaUrl = obj.optString("media_url", "").takeIf { it != "null" } ?: "",
+                    thumbnailUrl = obj.optString("thumbnail_url", "").takeIf { it != "null" } ?: "",
+                    duration = obj.optInt("duration", 0),
                     addedBy = obj.optString("added_by", ""),
                     dateAdded = dateAdded
                 )

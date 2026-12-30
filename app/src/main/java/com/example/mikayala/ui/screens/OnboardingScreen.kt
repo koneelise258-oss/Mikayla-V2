@@ -1022,11 +1022,16 @@ fun LinkTabletView(
                     modifier = Modifier.padding(14.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(text = "👑", fontSize = 20.sp)
+                    Icon(
+                        imageVector = Icons.Rounded.Star,
+                        contentDescription = null,
+                        tint = AccentGold,
+                        modifier = Modifier.size(22.dp)
+                    )
                     Spacer(modifier = Modifier.width(8.dp))
                     Column {
                         Text(text = "Partenaire 1", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
-                        Text(text = "Titulaire principal", fontSize = 10.sp, color = TextSecondary)
+                        Text(text = "Titulaire principal", fontSize = 11.sp, color = TextSecondary)
                     }
                 }
             }
@@ -1045,11 +1050,16 @@ fun LinkTabletView(
                     modifier = Modifier.padding(14.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(text = "💖", fontSize = 20.sp)
+                    Icon(
+                        imageVector = Icons.Rounded.Favorite,
+                        contentDescription = null,
+                        tint = AccentRose,
+                        modifier = Modifier.size(22.dp)
+                    )
                     Spacer(modifier = Modifier.width(8.dp))
                     Column {
                         Text(text = "Partenaire 2", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
-                        Text(text = "Second membre", fontSize = 10.sp, color = TextSecondary)
+                        Text(text = "Second membre", fontSize = 11.sp, color = TextSecondary)
                     }
                 }
             }

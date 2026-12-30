@@ -14,6 +14,16 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Backspace
+import androidx.compose.material.icons.outlined.DirectionsCar
+import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.Lightbulb
+import androidx.compose.material.icons.outlined.OutlinedFlag
+import androidx.compose.material.icons.outlined.Pets
+import androidx.compose.material.icons.outlined.Restaurant
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.SentimentSatisfiedAlt
+import androidx.compose.material.icons.outlined.SportsSoccer
+import androidx.compose.material.icons.outlined.WavingHand
 import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.*
@@ -21,7 +31,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -33,18 +45,13 @@ import kotlinx.coroutines.withContext
 
 data class EmojiItem(val char: String, val name: String, val category: String, val keywords: String = "")
 
-data class CategoryTab(val id: String, val icon: String, val name: String)
+data class CategoryTab(val id: String, val icon: ImageVector, val name: String)
 
 /**
  * Catalogue complet (Unicode ≤ 15.0, ~1 870 émojis) avec noms et mots-clés français.
  * Fichier : assets/emoji/emoji_fr.tsv — source emojibase-data (MIT) / CLDR (licence Unicode).
  *
- * Avant : ~420 entrées écrites à la main, dont 43 n'étaient PAS des émojis mais des mots
- * (« Map », « Camping », « Hotel »…) qui s'inséraient tels quels dans le message.
- *
- * Rendu homogène sur les deux téléphones : police Noto Color Emoji embarquée (EmojiCompat,
- * voir MikayalaApplication). Les visuels Apple sont protégés par le droit d'auteur d'Apple :
- * ils ne peuvent pas être intégrés dans l'application.
+ * Images Apple ajoutées au moment du build, usage privé. Si elles manquent, police Noto.
  */
 object EmojiCatalog {
     @Volatile private var cache: List<EmojiItem>? = null
@@ -89,6 +96,7 @@ private const val RECENTS_MAX = 32
 fun EmojiPicker(
     onEmojiSelected: (String) -> Unit,
     onBackspace: (() -> Unit)? = null,
+    onSearchFocusChanged: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -112,16 +120,16 @@ fun EmojiPicker(
 
     val categories = remember {
         listOf(
-            CategoryTab("recents", "🕒", "Récents"),
-            CategoryTab("smileys", "😀", "Émotions"),
-            CategoryTab("people", "👋", "Personnes"),
-            CategoryTab("animals", "🐱", "Animaux et nature"),
-            CategoryTab("food", "🍏", "Nourriture"),
-            CategoryTab("activities", "⚽", "Activités"),
-            CategoryTab("travel", "🚗", "Voyages"),
-            CategoryTab("objects", "💡", "Objets"),
-            CategoryTab("symbols", "❤️", "Symboles"),
-            CategoryTab("flags", "🏁", "Drapeaux")
+            CategoryTab("recents", Icons.Outlined.Schedule, "Récents"),
+            CategoryTab("smileys", Icons.Outlined.SentimentSatisfiedAlt, "Émotions"),
+            CategoryTab("people", Icons.Outlined.WavingHand, "Personnes"),
+            CategoryTab("animals", Icons.Outlined.Pets, "Animaux et nature"),
+            CategoryTab("food", Icons.Outlined.Restaurant, "Nourriture"),
+            CategoryTab("activities", Icons.Outlined.SportsSoccer, "Activités"),
+            CategoryTab("travel", Icons.Outlined.DirectionsCar, "Voyages"),
+            CategoryTab("objects", Icons.Outlined.Lightbulb, "Objets"),
+            CategoryTab("symbols", Icons.Outlined.FavoriteBorder, "Symboles"),
+            CategoryTab("flags", Icons.Outlined.OutlinedFlag, "Drapeaux")
         )
     }
 
@@ -171,6 +179,7 @@ fun EmojiPicker(
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 4.dp)
                 .heightIn(min = 46.dp)
+                .onFocusChanged { onSearchFocusChanged(it.isFocused) }
         )
 
         // Catégories : défilement horizontal, cible tactile de 40 dp
@@ -181,19 +190,22 @@ fun EmojiPicker(
         ) {
             items(categories, key = { it.id }) { tab ->
                 val isSelected = selectedCategory == tab.id && searchQuery.isEmpty()
-                Box(
+                IconButton(
+                    onClick = {
+                        searchQuery = ""
+                        selectedCategory = tab.id
+                    },
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
                         .background(if (isSelected) c.accentSoft else Color.Transparent)
-                        .clickable {
-                            searchQuery = ""
-                            selectedCategory = tab.id
-                        }
-                        .semantics { contentDescription = tab.name },
-                    contentAlignment = Alignment.Center
                 ) {
-                    Text(text = tab.icon, fontSize = 20.sp)
+                    Icon(
+                        imageVector = tab.icon,
+                        contentDescription = tab.name,
+                        tint = if (isSelected) c.accent else c.textSecondary,
+                        modifier = Modifier.size(22.dp)
+                    )
                 }
             }
             if (onBackspace != null) {
@@ -257,7 +269,7 @@ fun EmojiPicker(
                             .semantics { contentDescription = emoji.name },
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(text = emoji.char, fontSize = 26.sp)
+                        EmojiGlyph(emoji.char, 26.dp)
                     }
                 }
             }

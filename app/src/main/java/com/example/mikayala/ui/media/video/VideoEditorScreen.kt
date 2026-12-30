@@ -1,414 +1,599 @@
 package com.example.mikayala.ui.media.video
 
 import android.net.Uri
-import android.widget.MediaController
+import android.view.TextureView
 import android.widget.Toast
-import android.widget.VideoView
-import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.*
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Crop
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.VolumeOff
+import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.example.mikayala.theme.VibrantCyan
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import com.example.mikayala.ui.media.SendQuality
+import com.example.mikayala.ui.media.crop.CropScreen
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.UUID
 
 @Composable
 fun VideoEditorScreen(
     videoUri: Uri,
+    initialQuality: SendQuality = SendQuality.HD,
+    initialCaption: String = "",
+    showViewOnce: Boolean = true,
     onDismiss: () -> Unit,
     onComplete: (exportedFile: File, caption: String, isViewOnce: Boolean) -> Unit
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
+    val lifecycleOwner = LocalLifecycleOwner.current
     val viewModel: VideoEditorViewModel = viewModel()
     val state by viewModel.state.collectAsState()
 
-    var isExporting by remember { mutableStateOf(false) }
-    var exportedVideoFile by remember { mutableStateOf<File?>(null) }
-    var videoViewRef by remember { mutableStateOf<VideoView?>(null) }
+    var exportJob by remember { mutableStateOf<Job?>(null) }
+    var exportProgress by remember { mutableIntStateOf(0) }
+    var showCropScreen by remember { mutableStateOf(false) }
+    var showQualityMenu by remember { mutableStateOf(false) }
 
     LaunchedEffect(videoUri) {
-        viewModel.loadVideo(context, videoUri)
+        viewModel.loadVideo(context, videoUri, initialQuality, initialCaption)
     }
 
-    if (exportedVideoFile != null) {
-        VideoPreviewScreen(
-            videoFile = exportedVideoFile!!,
-            initialCaption = state.caption,
-            onBackToEditor = { exportedVideoFile = null },
-            onSend = { finalCaption, isViewOnce ->
-                val f = exportedVideoFile!!
-                exportedVideoFile = null
-                onComplete(f, finalCaption, isViewOnce)
+    val previewFrame = state.previewFrame
+    if (showCropScreen && previewFrame != null) {
+        CropScreen(
+            source = previewFrame,
+            allowMirror = false,
+            onCancel = { showCropScreen = false },
+            onDone = { result ->
+                showCropScreen = false
+                viewModel.setCrop(result)
             }
         )
-    } else {
-        // Playback loop to loop inside [trimStartMs, trimEndMs]
-        LaunchedEffect(state.isPlaying) {
-            while (state.isPlaying) {
-                videoViewRef?.let { vv ->
-                    if (vv.isPlaying) {
-                        val pos = vv.currentPosition.toLong()
-                        viewModel.updateCurrentPosition(pos)
-                        if (pos >= state.trimEndMs && state.trimEndMs > state.trimStartMs) {
-                            vv.seekTo(state.trimStartMs.toInt())
-                        }
-                    }
+        return
+    }
+
+    val exoPlayer = remember(videoUri) {
+        ExoPlayer.Builder(context).build().apply {
+            setMediaItem(MediaItem.fromUri(videoUri))
+            repeatMode = Player.REPEAT_MODE_ALL
+            prepare()
+            playWhenReady = true
+            addListener(object : Player.Listener {
+                override fun onIsPlayingChanged(isPlaying: Boolean) {
+                    viewModel.setPlaying(isPlaying)
                 }
-                delay(200)
+            })
+        }
+    }
+
+    LaunchedEffect(state.isMuted) {
+        exoPlayer.volume = if (state.isMuted) 0f else 1f
+    }
+
+    LaunchedEffect(state.isPlaying, state.trimStartMs, state.trimEndMs) {
+        while (state.isPlaying) {
+            val pos = exoPlayer.currentPosition
+            viewModel.updateCurrentPosition(pos)
+            if (state.trimEndMs > state.trimStartMs && (pos >= state.trimEndMs || pos < state.trimStartMs - 150)) {
+                exoPlayer.seekTo(state.trimStartMs)
+            }
+            delay(150)
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, exoPlayer) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                exoPlayer.pause()
             }
         }
-
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black)
-        ) {
-        if (isExporting) {
-            Box(
-                modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center
-            ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    CircularProgressIndicator(color = VibrantCyan)
-                    Spacer(modifier = Modifier.height(16.dp))
-                    Text(
-                        "Exportation de la vidéo en cours...",
-                        color = Color.White,
-                        fontSize = 14.sp
-                    )
-                }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            exportJob?.cancel()
+            runCatching {
+                exoPlayer.stop()
+                exoPlayer.release()
             }
-        } else {
-            // Top Bar
+        }
+    }
+
+    val accent = MaterialTheme.colorScheme.primary
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Barre du haut : Fermer, HD, Recadrer (avec pivoter), Couper le son
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(
                     onClick = onDismiss,
-                    modifier = Modifier.background(Color.Black.copy(alpha = 0.5f), CircleShape)
-                ) {
-                    Icon(
-                        Icons.Rounded.ArrowBack,
-                        contentDescription = "Retour",
-                        tint = Color.White
-                    )
-                }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    // Audio Mute Toggle
-                    IconButton(
-                        onClick = { viewModel.toggleMute() },
-                        modifier = Modifier.background(
-                            if (state.isMuted) Color.Red.copy(alpha = 0.3f) else Color.Black.copy(alpha = 0.5f),
-                            CircleShape
-                        )
-                    ) {
-                        Icon(
-                            if (state.isMuted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
-                            contentDescription = "Audio",
-                            tint = if (state.isMuted) Color.Red else Color.White
-                        )
-                    }
-
-                    // Rotate 90°
-                    IconButton(
-                        onClick = { viewModel.rotate90() },
-                        modifier = Modifier.background(Color.Black.copy(alpha = 0.5f), CircleShape)
-                    ) {
-                        Icon(
-                            Icons.Rounded.RotateRight,
-                            contentDescription = "Pivoter",
-                            tint = Color.White
-                        )
-                    }
-                }
-            }
-
-            // Video Preview Center
-            val targetRatio = state.cropRatio.ratio ?: (16f / 9f)
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(top = 70.dp, bottom = 160.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Box(
                     modifier = Modifier
-                        .fillMaxWidth(0.95f)
-                        .aspectRatio(targetRatio)
-                        .rotate(state.rotationDegrees.toFloat())
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Color.DarkGray),
-                    contentAlignment = Alignment.Center
+                        .background(Color.Black.copy(alpha = 0.5f), CircleShape)
+                        .testTag("video_editor_close_button")
                 ) {
-                    AndroidView(
-                        factory = { ctx ->
-                            VideoView(ctx).apply {
-                                setVideoURI(videoUri)
-                                setOnPreparedListener { mp ->
-                                    mp.isLooping = true
-                                    start()
-                                    viewModel.setPlaying(true)
-                                }
-                                setOnErrorListener { _, _, _ ->
-                                    Toast.makeText(ctx, "Erreur lecture vidéo", Toast.LENGTH_SHORT).show()
-                                    true
-                                }
-                                videoViewRef = this
-                            }
-                        },
-                        modifier = Modifier.fillMaxSize()
-                    )
+                    Icon(Icons.Rounded.Close, contentDescription = "Fermer", tint = Color.White)
+                }
 
-                    // Text Overlay Preview
-                    if (state.textOverlay.isNotBlank()) {
-                        Box(
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    val clipDur = (state.trimEndMs - state.trimStartMs).coerceAtLeast(1000L)
+                    Box {
+                        TextButton(
+                            onClick = { showQualityMenu = true },
                             modifier = Modifier
-                                .align(Alignment.Center)
-                                .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
-                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                                .minimumInteractiveComponentSize()
+                                .testTag("video_editor_quality_button")
                         ) {
                             Text(
-                                text = state.textOverlay,
-                                color = Color.White,
-                                fontSize = 20.sp,
+                                text = when (state.quality) {
+                                    SendQuality.LOW -> "480p"
+                                    SendQuality.STANDARD -> "720p"
+                                    SendQuality.HD -> "HD"
+                                },
+                                color = if (state.quality == SendQuality.HD) accent else Color.White,
+                                fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold
                             )
                         }
+                        DropdownMenu(
+                            expanded = showQualityMenu,
+                            onDismissRequest = { showQualityMenu = false }
+                        ) {
+                            SendQuality.entries.forEach { q ->
+                                val mb = VideoTranscoder.estimatedSizeMb(q, clipDur, state.isMuted)
+                                val label = when (q) {
+                                    SendQuality.LOW -> "Économie (480p, environ $mb Mo)"
+                                    SendQuality.STANDARD -> "Standard (720p, environ $mb Mo)"
+                                    SendQuality.HD -> "HD (1080p, environ $mb Mo)"
+                                }
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = label,
+                                            fontWeight = if (state.quality == q) FontWeight.Bold else FontWeight.Normal
+                                        )
+                                    },
+                                    onClick = {
+                                        showQualityMenu = false
+                                        viewModel.setQuality(q)
+                                    }
+                                )
+                            }
+                        }
                     }
 
-                    // Play/Pause Overlay Click
+                    IconButton(
+                        enabled = previewFrame != null,
+                        onClick = {
+                            exoPlayer.pause()
+                            showCropScreen = true
+                        },
+                        modifier = Modifier.testTag("video_editor_crop_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Crop,
+                            contentDescription = "Recadrer et pivoter",
+                            tint = if (state.crop != null && !VideoTranscoder.isIdentityCrop(state.crop)) accent else Color.White
+                        )
+                    }
+
+                    IconButton(
+                        onClick = { viewModel.toggleMute() },
+                        modifier = Modifier
+                            .background(
+                                if (state.isMuted) MaterialTheme.colorScheme.error.copy(alpha = 0.25f) else Color.Transparent,
+                                CircleShape
+                            )
+                            .testTag("video_editor_mute_button")
+                    ) {
+                        Icon(
+                            imageVector = if (state.isMuted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
+                            contentDescription = if (state.isMuted) "Son coupé" else "Couper le son",
+                            tint = if (state.isMuted) MaterialTheme.colorScheme.error else Color.White
+                        )
+                    }
+                }
+            }
+
+            // Bande d'images en haut avec deux poignées pour couper
+            if (state.durationMs > 0L) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 2.dp)
+                ) {
+                    val clipDurationSec = ((state.trimEndMs - state.trimStartMs) / 1000f).coerceAtLeast(0.1f)
+                    val mbEst = VideoTranscoder.estimatedSizeMb(state.quality, (state.trimEndMs - state.trimStartMs).coerceAtLeast(1000L), state.isMuted)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "${formatSeconds(state.trimStartMs)} – ${formatSeconds(state.trimEndMs)} (${clipDurationSec.toInt()} s)",
+                            color = Color.White.copy(alpha = 0.85f),
+                            fontSize = 12.sp
+                        )
+                        Text(
+                            text = "environ $mbEst Mo",
+                            color = accent,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+
                     Box(
                         modifier = Modifier
-                            .fillMaxSize()
-                            .clickable {
-                                videoViewRef?.let { vv ->
-                                    if (vv.isPlaying) {
-                                        vv.pause()
-                                        viewModel.setPlaying(false)
-                                    } else {
-                                        vv.start()
-                                        viewModel.setPlaying(true)
-                                    }
+                            .fillMaxWidth()
+                            .height(40.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFF1A1E26))
+                    ) {
+                        if (state.filmstripFrames.isNotEmpty()) {
+                            Row(modifier = Modifier.fillMaxSize()) {
+                                state.filmstripFrames.forEach { bmp ->
+                                    Image(
+                                        bitmap = bmp.asImageBitmap(),
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .fillMaxHeight()
+                                    )
                                 }
                             }
+                        }
+                        val durF = state.durationMs.coerceAtLeast(1L).toFloat()
+                        val startFrac = (state.trimStartMs / durF).coerceIn(0f, 1f)
+                        val endFrac = (state.trimEndMs / durF).coerceIn(startFrac, 1f)
+                        Row(modifier = Modifier.fillMaxSize()) {
+                            if (startFrac > 0f) {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(startFrac)
+                                        .fillMaxHeight()
+                                        .background(Color.Black.copy(alpha = 0.65f))
+                                )
+                            }
+                            if (endFrac - startFrac > 0.001f) {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(endFrac - startFrac)
+                                        .fillMaxHeight()
+                                        .border(2.dp, accent, RoundedCornerShape(4.dp))
+                                )
+                            }
+                            if (1f - endFrac > 0f) {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f - endFrac)
+                                        .fillMaxHeight()
+                                        .background(Color.Black.copy(alpha = 0.65f))
+                                )
+                            }
+                        }
+                    }
+
+                    RangeSlider(
+                        value = state.trimStartMs.toFloat()..state.trimEndMs.coerceAtLeast(state.trimStartMs + 250L).toFloat(),
+                        onValueChange = { range ->
+                            viewModel.updateTrim(range.start.toLong(), range.endInclusive.toLong())
+                            exoPlayer.seekTo(range.start.toLong())
+                        },
+                        valueRange = 0f..state.durationMs.coerceAtLeast(1000L).toFloat(),
+                        colors = SliderDefaults.colors(
+                            thumbColor = accent,
+                            activeTrackColor = accent,
+                            inactiveTrackColor = Color.White.copy(alpha = 0.25f)
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(34.dp)
                     )
                 }
             }
 
-            // Bottom Controls Bar: Trim timeline, Caption, Send
-            Column(
+            // Lecteur au centre avec les vraies proportions (et recadrage/rotation en direct)
+            val turns = (state.crop?.quarterTurns ?: 0) % 4
+            val cropRect = state.crop?.rect ?: Rect(0f, 0f, 1f, 1f)
+            val rotW = if (turns % 2 == 0) state.videoWidth else state.videoHeight
+            val rotH = if (turns % 2 == 0) state.videoHeight else state.videoWidth
+            val croppedW = (rotW * cropRect.width).coerceAtLeast(1f)
+            val croppedH = (rotH * cropRect.height).coerceAtLeast(1f)
+            val targetAspect = (croppedW / croppedH).coerceIn(0.25f, 4f)
+
+            Box(
                 modifier = Modifier
+                    .weight(1f)
                     .fillMaxWidth()
-                    .align(Alignment.BottomCenter)
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.85f), Color.Black)
-                        )
-                    )
-                    .navigationBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                contentAlignment = Alignment.Center
             ) {
-                // Active Sub-panel
-                AnimatedVisibility(visible = state.activeTab != VideoEditorTab.NONE) {
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 10.dp),
-                        shape = RoundedCornerShape(16.dp),
-                        color = Color(0xDD1E293B)
-                    ) {
-                        when (state.activeTab) {
-                            VideoEditorTab.TRIM -> {
-                                Column(modifier = Modifier.padding(12.dp)) {
-                                    val startSec = (state.trimStartMs / 1000f)
-                                    val endSec = (state.trimEndMs / 1000f)
-                                    val durationSec = (state.durationMs / 1000f)
-                                    Text(
-                                        "Découpe : ${String.format("%.1f", startSec)}s - ${String.format("%.1f", endSec)}s (Total ${String.format("%.1f", durationSec)}s)",
-                                        color = Color.White,
-                                        fontSize = 12.sp
-                                    )
-                                    Spacer(modifier = Modifier.height(6.dp))
-                                    RangeSlider(
-                                        value = (state.trimStartMs.toFloat())..(state.trimEndMs.toFloat()),
-                                        onValueChange = { range ->
-                                            viewModel.updateTrim(range.start.toLong(), range.endInclusive.toLong())
-                                            videoViewRef?.seekTo(range.start.toInt())
-                                        },
-                                        valueRange = 0f..state.durationMs.coerceAtLeast(1000L).toFloat()
-                                    )
-                                }
-                            }
-                            VideoEditorTab.CROP -> {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(12.dp),
-                                    horizontalArrangement = Arrangement.SpaceAround
-                                ) {
-                                    VideoCropRatio.values().forEach { ratio ->
-                                        FilterChip(
-                                            selected = state.cropRatio == ratio,
-                                            onClick = { viewModel.setCropRatio(ratio) },
-                                            label = { Text(ratio.label, fontSize = 12.sp) }
-                                        )
-                                    }
-                                }
-                            }
-                            VideoEditorTab.TEXT -> {
-                                var txtInput by remember { mutableStateOf(state.textOverlay) }
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(12.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    OutlinedTextField(
-                                        value = txtInput,
-                                        onValueChange = { txtInput = it },
-                                        placeholder = { Text("Texte sur la vidéo...", color = Color.White.copy(alpha = 0.6f)) },
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Button(onClick = { viewModel.updateTextOverlay(txtInput) }) {
-                                        Text("Appliquer")
-                                    }
-                                }
-                            }
-                            else -> {}
-                        }
-                    }
-                }
-
-                // Caption Input + Send
-                Row(
+                BoxWithConstraints(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .aspectRatio(targetAspect)
+                        .clip(RoundedCornerShape(14.dp))
+                        .clipToBounds()
+                        .background(Color(0xFF101318))
+                        .clickable {
+                            if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                        },
+                    contentAlignment = Alignment.Center
                 ) {
-                    OutlinedTextField(
-                        value = state.caption,
-                        onValueChange = { viewModel.updateCaption(it) },
-                        placeholder = { Text("Ajouter une légende...", color = Color.White.copy(alpha = 0.6f)) },
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White,
-                            focusedBorderColor = VibrantCyan,
-                            unfocusedBorderColor = Color.White.copy(alpha = 0.2f),
-                            focusedContainerColor = Color(0x66000000),
-                            unfocusedContainerColor = Color(0x44000000)
-                        ),
-                        shape = RoundedCornerShape(24.dp),
-                        modifier = Modifier.weight(1f),
-                        maxLines = 2
-                    )
+                    val density = LocalDensity.current
+                    val boxW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+                    val boxH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+                    val fullRotW = boxW / cropRect.width.coerceAtLeast(0.05f)
+                    val fullRotH = boxH / cropRect.height.coerceAtLeast(0.05f)
+                    val origDrawW = if (turns % 2 == 0) fullRotW else fullRotH
+                    val origDrawH = if (turns % 2 == 0) fullRotH else fullRotW
+                    val centerOffsetX = (0.5f - (cropRect.left + cropRect.right) / 2f) * fullRotW
+                    val centerOffsetY = (0.5f - (cropRect.top + cropRect.bottom) / 2f) * fullRotH
 
-                    Spacer(modifier = Modifier.width(8.dp))
-
-                    FilledIconButton(
-                        onClick = {
-                            coroutineScope.launch {
-                                isExporting = true
-                                val exported = VideoExporter.exportVideo(
-                                    context = context,
-                                    inputUri = videoUri,
-                                    startMs = state.trimStartMs,
-                                    endMs = state.trimEndMs,
-                                    isMuted = state.isMuted
-                                )
-                                isExporting = false
-                                if (exported != null && exported.exists() && exported.length() > 0) {
-                                    exportedVideoFile = exported
-                                } else {
-                                    Toast.makeText(context, "Erreur lors de l'export de la vidéo", Toast.LENGTH_SHORT).show()
-                                }
+                    AndroidView(
+                        factory = { ctx ->
+                            TextureView(ctx).also { tv ->
+                                exoPlayer.setVideoTextureView(tv)
                             }
                         },
-                        colors = IconButtonDefaults.filledIconButtonColors(containerColor = VibrantCyan),
-                        modifier = Modifier.size(48.dp)
+                        update = { tv ->
+                            tv.keepScreenOn = state.isPlaying
+                        },
+                        modifier = Modifier
+                            .requiredSize(
+                                width = with(density) { origDrawW.toDp() },
+                                height = with(density) { origDrawH.toDp() }
+                            )
+                            .graphicsLayer {
+                                translationX = centerOffsetX
+                                translationY = centerOffsetY
+                                rotationZ = turns * 90f
+                            }
+                    )
+
+                    if (!state.isPlaying) {
+                        Box(
+                            modifier = Modifier
+                                .size(56.dp)
+                                .background(Color.Black.copy(alpha = 0.55f), CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PlayArrow,
+                                contentDescription = "Lire",
+                                tint = Color.White,
+                                modifier = Modifier.size(34.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Barre du bas : légende, vue unique "1", envoyer
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedTextField(
+                    value = state.caption,
+                    onValueChange = { viewModel.updateCaption(it) },
+                    placeholder = { Text("Ajouter une légende...", color = Color.White.copy(alpha = 0.6f), fontSize = 14.sp) },
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = Color.White,
+                        unfocusedTextColor = Color.White,
+                        focusedBorderColor = accent,
+                        unfocusedBorderColor = Color.White.copy(alpha = 0.22f),
+                        focusedContainerColor = Color(0x66000000),
+                        unfocusedContainerColor = Color(0x44000000)
+                    ),
+                    shape = RoundedCornerShape(24.dp),
+                    modifier = Modifier.weight(1f),
+                    maxLines = 2
+                )
+
+                if (showViewOnce) {
+                    Spacer(modifier = Modifier.width(6.dp))
+                    IconButton(
+                        onClick = { viewModel.toggleViewOnce() },
+                        modifier = Modifier
+                            .background(
+                                if (state.isViewOnce) accent.copy(alpha = 0.28f) else Color(0x55000000),
+                                CircleShape
+                            )
+                            .border(
+                                1.dp,
+                                if (state.isViewOnce) accent else Color.White.copy(alpha = 0.25f),
+                                CircleShape
+                            )
+                            .testTag("video_view_once_button")
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Send,
-                            contentDescription = "Envoyer",
-                            tint = Color.Black
+                        Text(
+                            text = "1",
+                            color = if (state.isViewOnce) accent else Color.White,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold
                         )
                     }
                 }
 
-                // Tool Tabs Row
-                LazyRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                Spacer(modifier = Modifier.width(6.dp))
+
+                FilledIconButton(
+                    enabled = exportJob == null && !state.isLoading,
+                    onClick = {
+                        exoPlayer.pause()
+                        exportProgress = 0
+                        exportJob = coroutineScope.launch {
+                            try {
+                                val unmodified = state.trimStartMs <= 100L &&
+                                    state.trimEndMs >= (state.durationMs - 200L) &&
+                                    !state.isMuted &&
+                                    VideoTranscoder.isIdentityCrop(state.crop)
+
+                                val copyAsIs = unmodified &&
+                                    state.quality == SendQuality.HD &&
+                                    state.sourceMime == "video/mp4" &&
+                                    state.sourceSizeBytes in 1..VideoTranscoder.SERVER_LIMIT_BYTES
+
+                                val exported: File? = if (copyAsIs) {
+                                    withContext(Dispatchers.IO) {
+                                        val dst = File(context.cacheDir, "video_${UUID.randomUUID()}.mp4")
+                                        val copied = context.contentResolver.openInputStream(videoUri)?.use { input ->
+                                            dst.outputStream().use { output -> input.copyTo(output) }
+                                            true
+                                        } ?: false
+                                        if (copied && dst.length() > 0L) dst else {
+                                            dst.delete(); null
+                                        }
+                                    }
+                                } else {
+                                    val transcoded = VideoTranscoder.export(
+                                        context = context,
+                                        input = videoUri,
+                                        startMs = state.trimStartMs,
+                                        endMs = state.trimEndMs,
+                                        mute = state.isMuted,
+                                        crop = state.crop,
+                                        width = state.videoWidth,
+                                        height = state.videoHeight,
+                                        quality = state.quality,
+                                        onProgress = { exportProgress = it }
+                                    )
+                                    val noCropOrRotate = VideoTranscoder.isIdentityCrop(state.crop)
+                                    if (transcoded != null) {
+                                        transcoded
+                                    } else if (noCropOrRotate) {
+                                        val legacy = VideoExporter.exportVideo(
+                                            context = context,
+                                            inputUri = videoUri,
+                                            startMs = state.trimStartMs,
+                                            endMs = state.trimEndMs,
+                                            isMuted = state.isMuted
+                                        )
+                                        if (legacy != null && legacy.length() in 1..VideoTranscoder.SERVER_LIMIT_BYTES) {
+                                            legacy
+                                        } else {
+                                            legacy?.delete()
+                                            null
+                                        }
+                                    } else {
+                                        null
+                                    }
+                                }
+
+                                exportJob = null
+                                if (exported != null && exported.exists() && exported.length() > 0L) {
+                                    onComplete(exported, state.caption, state.isViewOnce)
+                                } else {
+                                    Toast.makeText(
+                                        context,
+                                        "Export impossible (limite 50 Mo ou recadrage non supporté). Essaie de couper la vidéo.",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
+                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                exportJob = null
+                            }
+                        }
+                    },
+                    colors = IconButtonDefaults.filledIconButtonColors(containerColor = accent),
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("video_send_button")
                 ) {
-                    item {
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (state.activeTab == VideoEditorTab.TRIM) VibrantCyan.copy(alpha = 0.2f) else Color(0x331E293B),
-                            border = androidx.compose.foundation.BorderStroke(1.dp, if (state.activeTab == VideoEditorTab.TRIM) VibrantCyan else Color.White.copy(alpha = 0.1f)),
-                            modifier = Modifier.clickable { viewModel.setActiveTab(VideoEditorTab.TRIM) }
-                        ) {
-                            Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Rounded.ContentCut, contentDescription = null, tint = VibrantCyan, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Découper", color = Color.White, fontSize = 12.sp)
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.Send,
+                        contentDescription = "Envoyer",
+                        tint = Color.Black
+                    )
+                }
+            }
+        }
+
+        if (exportJob != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.78f))
+                    .clickable(enabled = false) {},
+                contentAlignment = Alignment.Center
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = Color(0xFF1A1F2A),
+                    modifier = Modifier.padding(32.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        CircularProgressIndicator(color = accent)
+                        Text(
+                            text = if (exportProgress > 0) "Préparation de la vidéo… $exportProgress %" else "Préparation de la vidéo…",
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        TextButton(
+                            onClick = {
+                                exportJob?.cancel()
+                                exportJob = null
                             }
-                        }
-                    }
-                    item {
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (state.activeTab == VideoEditorTab.CROP) VibrantCyan.copy(alpha = 0.2f) else Color(0x331E293B),
-                            border = androidx.compose.foundation.BorderStroke(1.dp, if (state.activeTab == VideoEditorTab.CROP) VibrantCyan else Color.White.copy(alpha = 0.1f)),
-                            modifier = Modifier.clickable { viewModel.setActiveTab(VideoEditorTab.CROP) }
                         ) {
-                            Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Rounded.Crop, contentDescription = null, tint = VibrantCyan, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Format", color = Color.White, fontSize = 12.sp)
-                            }
-                        }
-                    }
-                    item {
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (state.activeTab == VideoEditorTab.TEXT) VibrantCyan.copy(alpha = 0.2f) else Color(0x331E293B),
-                            border = androidx.compose.foundation.BorderStroke(1.dp, if (state.activeTab == VideoEditorTab.TEXT) VibrantCyan else Color.White.copy(alpha = 0.1f)),
-                            modifier = Modifier.clickable { viewModel.setActiveTab(VideoEditorTab.TEXT) }
-                        ) {
-                            Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Rounded.TextFields, contentDescription = null, tint = VibrantCyan, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Texte", color = Color.White, fontSize = 12.sp)
-                            }
+                            Text("Annuler", color = accent)
                         }
                     }
                 }
@@ -416,4 +601,8 @@ fun VideoEditorScreen(
         }
     }
 }
+
+private fun formatSeconds(ms: Long): String {
+    val total = (ms / 1000L).coerceAtLeast(0L)
+    return "%d:%02d".format(total / 60L, total % 60L)
 }

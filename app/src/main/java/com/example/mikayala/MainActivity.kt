@@ -121,6 +121,7 @@ class MainActivity : FragmentActivity() {
                             androidx.lifecycle.Lifecycle.Event.ON_START -> {
                                 // Retour au premier plan : présence + récupération de tout ce qui est arrivé
                                 com.example.mikayala.util.AppForeground.isResumed = true
+                                if (::repository.isInitialized) repository.checkCallsNow()
                                 repository.onAppForeground()
                                 val s = repository.userSettings.value
                                 val since = backgroundSince[0]

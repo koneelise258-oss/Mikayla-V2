@@ -16,3 +16,4 @@ local.properties
 *.zip
 app/google-services.json
 *-debug.log
+app/src/main/assets/emoji/apple/

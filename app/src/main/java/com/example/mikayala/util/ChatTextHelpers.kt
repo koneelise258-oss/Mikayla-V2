@@ -129,6 +129,23 @@ object ChatTextHelpers {
         return count
     }
 
+    fun splitEmojiGraphemes(text: String): List<String> {
+        val t = text.trim()
+        if (t.isEmpty()) return emptyList()
+        val it = java.text.BreakIterator.getCharacterInstance()
+        it.setText(t)
+        val out = ArrayList<String>(4)
+        var start = it.first()
+        var end = it.next()
+        while (end != java.text.BreakIterator.DONE) {
+            val g = t.substring(start, end)
+            if (g.isNotBlank()) out += g
+            start = end
+            end = it.next()
+        }
+        return out
+    }
+
     private fun isEmojiGrapheme(g: String): Boolean {
         var hasEmoji = false
         var i = 0

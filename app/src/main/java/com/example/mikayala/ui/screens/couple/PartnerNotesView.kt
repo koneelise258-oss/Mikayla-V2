@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -23,14 +24,19 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Vibration
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import com.example.mikayala.ui.components.PartnerVibrationDialog
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -100,6 +106,7 @@ fun PartnerNotesView(
     var customText by remember { mutableStateOf("") }
     var keepCustom by remember { mutableStateOf(true) }
     var toDelete by remember { mutableStateOf<String?>(null) }
+    var showVibrateDialog by remember { mutableStateOf(false) }
 
     fun send(text: String, saveAsPreset: Boolean = false) {
         if (sending || text.isBlank()) return
@@ -140,10 +147,24 @@ fun PartnerNotesView(
         contentPadding = PaddingValues(bottom = 32.dp)
     ) {
         item {
-            Column {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(title, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
-                Spacer(Modifier.height(4.dp))
                 Text(subtitle, fontSize = 13.sp, color = palette.textSecondary)
+                OutlinedButton(
+                    onClick = { showVibrateDialog = true },
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.6f)),
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Vibration,
+                        contentDescription = null,
+                        tint = palette.accent,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text("Faire vibrer son téléphone", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = palette.accent)
+                }
             }
         }
         item {
@@ -228,6 +249,13 @@ fun PartnerNotesView(
             text = { Text(text) },
             confirmButton = { TextButton(onClick = { PartnerNotesStore.removeCustom(context, text); toDelete = null }) { Text("Retirer") } },
             dismissButton = { TextButton(onClick = { toDelete = null }) { Text("Annuler") } }
+        )
+    }
+
+    if (showVibrateDialog) {
+        PartnerVibrationDialog(
+            repository = repository,
+            onDismiss = { showVibrateDialog = false }
         )
     }
 }

@@ -429,12 +429,88 @@ object NotificationHelper {
         manager.cancel(NOTIF_ID_CHAT)
     }
 
+    /** Indispensable après une réponse directe : Android laisse tourner le rond d'attente tant que la notification n'est pas mise à jour. */
+    fun showReplyStatus(context: Context, notifId: Int, title: String, text: String) {
+        createNotificationChannels(context)
+        val discreet = NotificationPrefs.privacyMode(context) != "romantic"
+        val isFailure = title.contains("non", ignoreCase = true) || title.contains("impossible", ignoreCase = true)
+        val safeTitle = if (!discreet) title else if (isFailure) "Envoi impossible" else "Envoi en cours"
+        val safeText = if (!discreet) text else if (isFailure) "Ouvre Mikayla." else "Mikayla"
+        val open = PendingIntent.getActivity(
+            context,
+            notifId,
+            Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra("OPEN_CHAT", true)
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val n = NotificationCompat.Builder(context, CHANNEL_NOTIFS_ID)
+            .setSmallIcon(R.drawable.ic_stat_mikayala)
+            .setContentTitle(safeTitle)
+            .setContentText(safeText)
+            .setContentIntent(open)
+            .setAutoCancel(true)
+            .setSilent(true)
+            .setOnlyAlertOnce(true)
+            .build()
+        (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(notifId, n)
+    }
+
+    const val NOTIF_ID_VIBRATION = 3050
+
+    fun showPartnerVibration(context: Context, partnerName: String, pattern: String) {
+        val isLong = pattern == "long"
+        val count = pattern.toIntOrNull()?.coerceIn(2, 4) ?: 2
+        val wave: LongArray =
+            if (isLong) LongArray(61) { if (it == 0) 0L else if (it % 2 == 1) 700L else 300L } // environ 30 s
+            else LongArray(1 + 2 * count) { if (it == 0) 0L else if (it % 2 == 1) 350L else 250L }
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val channelId = "partner_vibration_$pattern"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && manager.getNotificationChannel(channelId) == null) {
+            manager.createNotificationChannel(
+                NotificationChannel(
+                    channelId,
+                    if (isLong) "Vibration continue" else "Vibration $pattern fois",
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    setSound(null, null)
+                    enableVibration(true)
+                    vibrationPattern = wave
+                }
+            )
+        }
+        val stop = PendingIntent.getBroadcast(
+            context,
+            NOTIF_ID_VIBRATION,
+            Intent(context, DirectReplyReceiver::class.java).setAction(DirectReplyReceiver.ACTION_STOP_VIBRATION),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val discreet = NotificationPrefs.privacyMode(context) != "romantic"
+        manager.cancel(NOTIF_ID_VIBRATION)
+        manager.notify(
+            NOTIF_ID_VIBRATION,
+            NotificationCompat.Builder(context, channelId)
+                .setSmallIcon(R.drawable.ic_stat_mikayala)
+                .setContentTitle(if (discreet) "Mikayla" else partnerName)
+                .setContentText(if (discreet) "Nouvelle notification" else "pense à toi")
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setSound(null)
+                .setVibrate(wave)
+                .setAutoCancel(true)
+                .setDeleteIntent(stop)
+                .addAction(0, "Arrêter", stop)
+                .build()
+        )
+    }
+
     fun showNewMessageNotification(
         context: Context,
         senderName: String,
         messageText: String,
         messageId: String = "msg_${System.currentTimeMillis()}",
-        coupleId: String = ""
+        coupleId: String = "",
+        silent: Boolean = false
     ) {
         val history = loadChatHistory(context)
         if (history.none { it.id == messageId }) {
@@ -493,7 +569,10 @@ object NotificationHelper {
         }
 
         val builder = NotificationCompat.Builder(context, alertChannel(context, CHANNEL_MESSAGES_ID))
-            .also { applyLegacyAlerts(context, it) }
+            .also {
+                if (silent) it.setSilent(true)
+                else applyLegacyAlerts(context, it)
+            }
             .setSmallIcon(R.drawable.ic_stat_mikayala)
             .setContentTitle(senderName)
             .setContentText(if (history.size > 1) "${history.size} nouveaux messages" else messageText)

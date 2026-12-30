@@ -466,7 +466,8 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
                             senderName = displayedTitle,
                             messageText = displayedText,
                             messageId = messageId,
-                            coupleId = coupleId
+                            coupleId = coupleId,
+                            silent = data["silent"] == "1"
                         )
                     }
 
@@ -538,7 +539,14 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
                     )
                 }
                 "love_bomb" -> {
+                    val vibe = data["vibePattern"].orEmpty()
                     val partnerName = partnerLabel(applicationContext, data["partnerName"])
+                    if (vibe in setOf("2", "3", "4", "long") &&
+                        com.example.mikayala.util.NotificationPrefs.partnerVibrationAllowed(applicationContext)
+                    ) {
+                        NotificationHelper.showPartnerVibration(applicationContext, partnerName, vibe)
+                        return
+                    }
                     // « Petit mot » de l'espace couple (même canal que « Pense à moi »)
                     val noteText = data["noteText"].orEmpty().trim()
                     if (noteText.isNotEmpty()) {

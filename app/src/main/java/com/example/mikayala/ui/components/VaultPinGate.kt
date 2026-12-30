@@ -4,6 +4,8 @@ import android.widget.Toast
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -45,7 +47,12 @@ fun VaultUnlockScreen(onUnlocked: () -> Unit) {
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
-        Text("🔒", fontSize = 48.sp)
+        Icon(
+            imageVector = Icons.Rounded.Lock,
+            contentDescription = null,
+            tint = palette.accent,
+            modifier = Modifier.size(48.dp)
+        )
         Spacer(Modifier.height(12.dp))
         Text("Coffre verrouillé", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = palette.textPrimary)
         Spacer(Modifier.height(6.dp))

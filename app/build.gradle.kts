@@ -50,7 +50,9 @@ android {
             isDebuggable = false
         }
         release {
-            isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName(if (hasStableSigning) "stable" else "debug")
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
@@ -100,10 +102,13 @@ dependencies {
   implementation(libs.androidx.compose.material3)
   implementation(libs.androidx.compose.material.icons.extended)
   implementation(libs.coil.compose)
+  implementation(libs.coil.gif)
   implementation(libs.androidx.exifinterface)
   // Media3 ExoPlayer for robust video playback
   implementation(libs.androidx.media3.exoplayer)
   implementation(libs.androidx.media3.ui)
+  implementation(libs.androidx.media3.transformer)
+  implementation(libs.androidx.media3.effect)
   // Tooling
   debugImplementation(libs.androidx.compose.ui.tooling)
   // Instrumented tests
@@ -143,6 +148,7 @@ dependencies {
   implementation(libs.androidx.camera.camera2)
   implementation(libs.androidx.camera.lifecycle)
   implementation(libs.androidx.camera.view)
+  implementation(libs.androidx.camera.video)
   implementation(libs.guava)
 
   // Liaison directe sans Internet (Google Nearby Connections)

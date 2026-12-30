@@ -119,6 +119,11 @@ class SupabaseService(
                 return true
             }
             
+            if (supabase.auth.sessionStatus.value !is SessionStatus.NotAuthenticated) {
+                lastAuthError = "Connexion en cours. Vérifie ta connexion internet et réessaie."
+                return false
+            }
+
             Log.d("MikayalaAuth", "[AUTH] Aucune session active. Création d'une session anonyme Supabase...")
             supabase.auth.signInAnonymously()
             val newSession = supabase.auth.currentSessionOrNull()
@@ -929,6 +934,39 @@ class SupabaseService(
     fun isMessagesRealtimeConnected(): Boolean =
         activeRealtimeChannel?.status?.value == RealtimeChannel.Status.SUBSCRIBED
 
+    private var callsChannel: RealtimeChannel? = null
+    private var callsJob: Job? = null
+    private var callsCoupleId: String? = null
+    @Volatile private var callsAttemptAt = 0L
+    /** Vrai seulement après un premier événement reçu : un canal peut être « connecté » sans que la table soit publiée. */
+    @Volatile private var callsProven = false
+
+    fun isCallsRealtimeConnected() = callsChannel?.status?.value == RealtimeChannel.Status.SUBSCRIBED
+    fun isCallsRealtimeReliable() = callsProven && isCallsRealtimeConnected()
+
+    fun subscribeToCallsRealtime(coupleId: String, onChange: () -> Unit) {
+        if (!isConfigured() || coupleId.isEmpty() || userAccessTokenOrNull() == null) return
+        val now = System.currentTimeMillis()
+        if (callsCoupleId == coupleId && (isCallsRealtimeConnected() || now - callsAttemptAt < 60_000L)) return
+        callsAttemptAt = now
+        callsCoupleId = coupleId
+        callsJob?.cancel()
+        callsJob = realtimeScope.launch {
+            try {
+                callsChannel?.let { old -> try { supabase.realtime.removeChannel(old) } catch (_: Exception) {} }
+                val channel = supabase.channel("calls:couple:$coupleId")
+                callsChannel = channel
+                val changes = channel.postgresChangeFlow<PostgresAction>(schema = "public") { table = "call_signals" }
+                launch { changes.collect { callsProven = true; onChange() } }
+                channel.subscribe()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("SupabaseRealtime", "Canal appels indisponible : ${e.message}")
+            }
+        }
+    }
+
     fun subscribeToMessagesRealtime(
         coupleId: String,
         myUserId: String,
@@ -1165,6 +1203,17 @@ class SupabaseService(
     fun unsubscribeRealtime() {
         unsubscribePresence()
         try {
+            callsJob?.cancel()
+            callsJob = null
+            callsCoupleId = null
+            callsProven = false
+            val callChan = callsChannel
+            callsChannel = null
+            if (callChan != null) {
+                realtimeScope.launch {
+                    try { supabase.realtime.removeChannel(callChan) } catch (_: Exception) {}
+                }
+            }
             subscriptionJob?.cancel()
             subscriptionJob = null
             activeSubscribedCoupleId = null
@@ -1272,7 +1321,9 @@ class SupabaseService(
         type: String,
         category: String,
         caption: String,
-        mediaUrl: String = ""
+        mediaUrl: String = "",
+        thumbnailRef: String = "",
+        duration: Int = 0
     ): Boolean = withContext(Dispatchers.IO) {
         if (!isConfigured() || coupleId.isEmpty() || userAccessTokenOrNull() == null) return@withContext false
         val body = JSONObject().apply {
@@ -1285,9 +1336,11 @@ class SupabaseService(
             put("caption", caption)
             put("media_url", mediaUrl)
             put("added_by", senderId)
+            if (thumbnailRef.isNotBlank()) put("thumbnail_url", thumbnailRef)
+            if (duration > 0) put("duration", duration)
         }
-        val optional = setOf("media_type", "category", "caption", "media_url", "added_by", "type")
-        repeat(7) {
+        val optional = setOf("media_type", "category", "caption", "media_url", "added_by", "type", "thumbnail_url", "duration")
+        repeat(9) {
             val r = executePostResult("/rest/v1/vault_items", body.toString())
             if (r.ok) return@withContext true
             val err = r.error.orEmpty()
@@ -1302,6 +1355,30 @@ class SupabaseService(
             }
         }
         false
+    }
+
+    /** Copie un fichier privé du couple côté serveur. true aussi si la copie existe déjà. */
+    suspend fun copyMessageMedia(from: String, to: String): Boolean = withContext(Dispatchers.IO) {
+        if (!isConfigured() || from.isBlank() || to.isBlank()) return@withContext false
+        try {
+            val conn = URL("$supabaseUrl/storage/v1/object/copy").openConnection() as HttpURLConnection
+            conn.requestMethod = "POST"
+            conn.setRequestProperty("apikey", supabaseKey)
+            conn.setRequestProperty("Authorization", "Bearer ${getAuthToken()}")
+            conn.setRequestProperty("Content-Type", "application/json")
+            conn.connectTimeout = 15000
+            conn.readTimeout = 60000
+            conn.doOutput = true
+            val body = JSONObject().put("bucketId", "messages-media").put("sourceKey", from).put("destinationKey", to)
+            conn.outputStream.use { it.write(body.toString().toByteArray()) }
+            val code = conn.responseCode
+            if (code in 200..299) return@withContext true
+            val err = conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            code == 409 || err.contains("Duplicate", true) || err.contains("already exists", true)
+        } catch (e: Exception) {
+            Log.e("SupabaseService", "copyMessageMedia : ${e.message}")
+            false
+        }
     }
 
     /** Réglage « messages éphémères » du couple (secondes, 0 = désactivé). null si illisible. */

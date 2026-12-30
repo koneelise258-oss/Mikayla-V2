@@ -95,7 +95,7 @@ object CycleAndCalendarScheduler {
      * Alarme exacte si Android l'autorise ; sinon alarme approximative (quelques minutes d'écart)
      * au lieu de ne rien programmer. Android 12+ peut refuser les alarmes exactes (refus par défaut sur 14+).
      */
-    private fun setAlarm(alarmManager: AlarmManager, at: Long, pi: PendingIntent) {
+    internal fun setAlarm(alarmManager: AlarmManager, at: Long, pi: PendingIntent) {
         val exactAllowed = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || alarmManager.canScheduleExactAlarms()
         when {
             exactAllowed && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M -> alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi)

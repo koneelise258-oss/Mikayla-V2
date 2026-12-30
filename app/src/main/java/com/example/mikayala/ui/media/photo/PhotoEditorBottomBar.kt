@@ -1,16 +1,27 @@
 package com.example.mikayala.ui.media.photo
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.*
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.BlurOn
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -18,67 +29,103 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.mikayala.theme.VibrantCyan
+import com.example.mikayala.ui.chat.StickerCatalog
+import com.example.mikayala.ui.components.EmojiGlyph
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @Composable
 fun PhotoEditorBottomBar(
     state: PhotoEditorState,
     viewModel: PhotoEditorViewModel,
+    showViewOnce: Boolean = true,
     onSend: () -> Unit
 ) {
+    val accent = MaterialTheme.colorScheme.primary
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .background(
                 Brush.verticalGradient(
-                    listOf(Color.Transparent, Color.Black.copy(alpha = 0.85f), Color.Black)
+                    listOf(Color.Transparent, Color.Black.copy(alpha = 0.86f), Color.Black)
                 )
             )
             .navigationBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .padding(horizontal = 12.dp, vertical = 8.dp)
     ) {
-        // Active Sub-tool Panel (if open)
-        AnimatedVisibility(visible = state.activeTab != PhotoEditorActiveTab.NONE) {
+        if (state.activeTab == PhotoEditorActiveTab.DRAW) {
+            DrawToolPanel(state, viewModel)
+            return@Column
+        }
+
+        AnimatedVisibility(
+            visible = state.activeTab == PhotoEditorActiveTab.FILTERS ||
+                state.activeTab == PhotoEditorActiveTab.TEXT ||
+                state.activeTab == PhotoEditorActiveTab.STICKERS
+        ) {
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(bottom = 12.dp),
+                    .padding(bottom = 10.dp),
                 shape = RoundedCornerShape(16.dp),
-                color = Color(0xDD1E293B),
-                border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.15f))
+                color = Color(0xE6141923),
+                border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
             ) {
                 when (state.activeTab) {
-                    PhotoEditorActiveTab.CROP -> CropToolPanel(state, viewModel)
-                    PhotoEditorActiveTab.ADJUST -> AdjustToolPanel(state, viewModel)
-                    PhotoEditorActiveTab.FILTERS -> FiltersToolPanel(state, viewModel)
-                    PhotoEditorActiveTab.DRAW -> DrawToolPanel(state, viewModel)
-                    PhotoEditorActiveTab.BLUR -> BlurToolPanel(state, viewModel)
+                    PhotoEditorActiveTab.FILTERS -> FiltersAndAdjustPanel(state, viewModel)
                     PhotoEditorActiveTab.TEXT -> TextToolPanel(viewModel)
                     PhotoEditorActiveTab.STICKERS -> StickersToolPanel(viewModel)
-                    PhotoEditorActiveTab.NONE -> {}
+                    else -> {}
                 }
             }
         }
 
-        // Caption Field + View-Once & Send Button
+        // Ligne du bas : petit bouton Filtres, légende, vue unique "1", envoyer (un seul appui)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(bottom = 10.dp),
+                .padding(bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            IconButton(
+                onClick = { viewModel.setActiveTab(PhotoEditorActiveTab.FILTERS) },
+                modifier = Modifier
+                    .background(
+                        if (state.activeTab == PhotoEditorActiveTab.FILTERS) accent.copy(alpha = 0.25f) else Color(0x55000000),
+                        CircleShape
+                    )
+                    .testTag("photo_filters_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AutoFixHigh,
+                    contentDescription = "Filtres",
+                    tint = if (state.activeTab == PhotoEditorActiveTab.FILTERS) accent else Color.White,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+
+            Spacer(modifier = Modifier.width(6.dp))
+
             OutlinedTextField(
                 value = state.caption,
                 onValueChange = { viewModel.updateCaption(it) },
-                placeholder = { Text("Ajouter une légende...", color = Color.White.copy(alpha = 0.6f)) },
+                placeholder = { Text("Ajouter une légende...", color = Color.White.copy(alpha = 0.6f), fontSize = 14.sp) },
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedTextColor = Color.White,
                     unfocusedTextColor = Color.White,
-                    focusedBorderColor = VibrantCyan,
-                    unfocusedBorderColor = Color.White.copy(alpha = 0.2f),
+                    focusedBorderColor = accent,
+                    unfocusedBorderColor = Color.White.copy(alpha = 0.22f),
                     focusedContainerColor = Color(0x66000000),
                     unfocusedContainerColor = Color(0x44000000)
                 ),
@@ -87,313 +134,342 @@ fun PhotoEditorBottomBar(
                 maxLines = 3
             )
 
-            Spacer(modifier = Modifier.width(8.dp))
-
-            // View Once toggle
-            IconButton(
-                onClick = { viewModel.toggleViewOnce() },
-                modifier = Modifier
-                    .size(44.dp)
-                    .background(
-                        if (state.isViewOnce) VibrantCyan.copy(alpha = 0.25f) else Color(0x44000000),
-                        CircleShape
+            if (showViewOnce) {
+                Spacer(modifier = Modifier.width(6.dp))
+                IconButton(
+                    onClick = { viewModel.toggleViewOnce() },
+                    modifier = Modifier
+                        .background(
+                            if (state.isViewOnce) accent.copy(alpha = 0.28f) else Color(0x55000000),
+                            CircleShape
+                        )
+                        .border(
+                            1.dp,
+                            if (state.isViewOnce) accent else Color.White.copy(alpha = 0.25f),
+                            CircleShape
+                        )
+                        .testTag("photo_view_once_button")
+                ) {
+                    Text(
+                        text = "1",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 17.sp,
+                        color = if (state.isViewOnce) accent else Color.White
                     )
-                    .border(
-                        1.dp,
-                        if (state.isViewOnce) VibrantCyan else Color.White.copy(alpha = 0.2f),
-                        CircleShape
-                    )
-            ) {
-                Text(
-                    text = "1",
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 18.sp,
-                    color = if (state.isViewOnce) VibrantCyan else Color.White
-                )
+                }
             }
 
-            Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(6.dp))
 
-            // Send Button
             FilledIconButton(
                 onClick = onSend,
-                colors = IconButtonDefaults.filledIconButtonColors(containerColor = VibrantCyan),
-                modifier = Modifier.size(48.dp)
+                colors = IconButtonDefaults.filledIconButtonColors(containerColor = accent),
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("photo_send_button")
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Send,
+                    imageVector = Icons.AutoMirrored.Rounded.Send,
                     contentDescription = "Envoyer",
                     tint = Color.Black
                 )
             }
         }
-
-        // Main Tools Scrollable Bar
-        LazyRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            item {
-                ToolTabButton(
-                    icon = Icons.Rounded.Crop,
-                    label = "Recadrer",
-                    isSelected = state.activeTab == PhotoEditorActiveTab.CROP,
-                    onClick = { viewModel.setActiveTab(PhotoEditorActiveTab.CROP) }
-                )
-            }
-            item {
-                ToolTabButton(
-                    icon = Icons.Rounded.Tune,
-                    label = "Ajuster",
-                    isSelected = state.activeTab == PhotoEditorActiveTab.ADJUST,
-                    onClick = { viewModel.setActiveTab(PhotoEditorActiveTab.ADJUST) }
-                )
-            }
-            item {
-                ToolTabButton(
-                    icon = Icons.Rounded.PhotoFilter,
-                    label = "Filtres",
-                    isSelected = state.activeTab == PhotoEditorActiveTab.FILTERS,
-                    onClick = { viewModel.setActiveTab(PhotoEditorActiveTab.FILTERS) }
-                )
-            }
-            item {
-                ToolTabButton(
-                    icon = Icons.Rounded.Brush,
-                    label = "Dessin",
-                    isSelected = state.activeTab == PhotoEditorActiveTab.DRAW,
-                    onClick = { viewModel.setActiveTab(PhotoEditorActiveTab.DRAW) }
-                )
-            }
-            item {
-                ToolTabButton(
-                    icon = Icons.Rounded.BlurOn,
-                    label = "Flou",
-                    isSelected = state.activeTab == PhotoEditorActiveTab.BLUR,
-                    onClick = { viewModel.setActiveTab(PhotoEditorActiveTab.BLUR) }
-                )
-            }
-            item {
-                ToolTabButton(
-                    icon = Icons.Rounded.TextFields,
-                    label = "Texte",
-                    isSelected = state.activeTab == PhotoEditorActiveTab.TEXT,
-                    onClick = { viewModel.setActiveTab(PhotoEditorActiveTab.TEXT) }
-                )
-            }
-            item {
-                ToolTabButton(
-                    icon = Icons.Rounded.EmojiEmotions,
-                    label = "Stickers",
-                    isSelected = state.activeTab == PhotoEditorActiveTab.STICKERS,
-                    onClick = { viewModel.setActiveTab(PhotoEditorActiveTab.STICKERS) }
-                )
-            }
-        }
     }
 }
 
 @Composable
-fun ToolTabButton(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    label: String,
-    isSelected: Boolean,
-    onClick: () -> Unit
-) {
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = if (isSelected) VibrantCyan.copy(alpha = 0.2f) else Color(0x331E293B),
-        border = androidx.compose.foundation.BorderStroke(
-            1.dp,
-            if (isSelected) VibrantCyan else Color.White.copy(alpha = 0.1f)
-        ),
-        modifier = Modifier.clickable { onClick() }
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = label,
-                tint = if (isSelected) VibrantCyan else Color.White,
-                modifier = Modifier.size(18.dp)
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-            Text(
-                text = label,
-                fontSize = 12.sp,
-                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                color = if (isSelected) VibrantCyan else Color.White
-            )
-        }
+private fun FiltersAndAdjustPanel(state: PhotoEditorState, viewModel: PhotoEditorViewModel) {
+    val accent = MaterialTheme.colorScheme.primary
+    val thumbBitmap = remember(state.workingBitmap) {
+        val src = state.workingBitmap ?: return@remember null
+        val k = 128f / maxOf(src.width, src.height).coerceAtLeast(1)
+        val w = (src.width * k).toInt().coerceAtLeast(2)
+        val h = (src.height * k).toInt().coerceAtLeast(2)
+        runCatching { Bitmap.createScaledBitmap(src, w, h, true).asImageBitmap() }.getOrNull()
     }
-}
 
-// ---------------- Tool Panels ----------------
-
-@Composable
-fun CropToolPanel(state: PhotoEditorState, viewModel: PhotoEditorViewModel) {
     Column(modifier = Modifier.padding(12.dp)) {
-        Text("Rapports de recadrage & Transformations", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-        Spacer(modifier = Modifier.height(8.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            PhotoCropRatio.values().forEach { ratio ->
+            listOf("Filtres", "Réglages").forEachIndexed { idx, label ->
                 FilterChip(
-                    selected = state.cropRatio == ratio,
-                    onClick = { viewModel.setCropRatio(ratio) },
-                    label = { Text(ratio.label, fontSize = 11.sp) }
+                    selected = state.filterSubTab == idx,
+                    onClick = { viewModel.setFilterSubTab(idx) },
+                    label = { Text(label, fontSize = 12.sp) }
                 )
             }
         }
         Spacer(modifier = Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            OutlinedButton(onClick = { viewModel.rotate90() }) {
-                Icon(Icons.Rounded.RotateRight, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(4.dp))
-                Text("Pivoter 90°", fontSize = 11.sp)
+
+        if (state.filterSubTab == 0) {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                items(PhotoFilterType.entries) { filter ->
+                    val selected = state.activeFilter == filter
+                    val cm = remember(filter, state.adjustments) {
+                        ColorMatrix(PhotoRenderer.createAdjustedColorMatrix(state.adjustments, filter).array)
+                    }
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { viewModel.setFilter(filter) }
+                            .padding(2.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(64.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .border(
+                                    width = if (selected) 2.dp else 0.5.dp,
+                                    color = if (selected) accent else Color.White.copy(alpha = 0.2f),
+                                    shape = RoundedCornerShape(10.dp)
+                                )
+                                .background(Color.DarkGray),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (thumbBitmap != null) {
+                                Image(
+                                    bitmap = thumbBitmap,
+                                    contentDescription = filter.label,
+                                    colorFilter = ColorFilter.colorMatrix(cm),
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = filter.label,
+                            color = if (selected) accent else Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                        )
+                    }
+                }
             }
-            OutlinedButton(onClick = { viewModel.flipHorizontal() }) {
-                Icon(Icons.Rounded.Flip, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(4.dp))
-                Text("Miroir", fontSize = 11.sp)
-            }
+        } else {
+            var sliderSnapshotTaken by remember { mutableStateOf(false) }
+
+            Text(
+                text = "Lumière (${state.adjustments.brightness.toInt()}) — double appui pour réinitialiser",
+                color = Color.White,
+                fontSize = 12.sp,
+                modifier = Modifier.pointerInput(Unit) {
+                    detectTapGestures(onDoubleTap = { viewModel.resetBrightness() })
+                }
+            )
+            Slider(
+                value = state.adjustments.brightness,
+                onValueChange = {
+                    if (!sliderSnapshotTaken) {
+                        sliderSnapshotTaken = true
+                        viewModel.beginAdjustmentEdit()
+                    }
+                    viewModel.updateBrightness(it)
+                },
+                onValueChangeFinished = { sliderSnapshotTaken = false },
+                valueRange = -100f..100f
+            )
+
+            Text(
+                text = "Contraste (${String.format("%.1f", state.adjustments.contrast)}) — double appui",
+                color = Color.White,
+                fontSize = 12.sp,
+                modifier = Modifier.pointerInput(Unit) {
+                    detectTapGestures(onDoubleTap = { viewModel.resetContrast() })
+                }
+            )
+            Slider(
+                value = state.adjustments.contrast,
+                onValueChange = {
+                    if (!sliderSnapshotTaken) {
+                        sliderSnapshotTaken = true
+                        viewModel.beginAdjustmentEdit()
+                    }
+                    viewModel.updateContrast(it)
+                },
+                onValueChangeFinished = { sliderSnapshotTaken = false },
+                valueRange = 0.5f..2.0f
+            )
+
+            Text(
+                text = "Couleur (${String.format("%.1f", state.adjustments.saturation)}) — double appui",
+                color = Color.White,
+                fontSize = 12.sp,
+                modifier = Modifier.pointerInput(Unit) {
+                    detectTapGestures(onDoubleTap = { viewModel.resetSaturation() })
+                }
+            )
+            Slider(
+                value = state.adjustments.saturation,
+                onValueChange = {
+                    if (!sliderSnapshotTaken) {
+                        sliderSnapshotTaken = true
+                        viewModel.beginAdjustmentEdit()
+                    }
+                    viewModel.updateSaturation(it)
+                },
+                onValueChangeFinished = { sliderSnapshotTaken = false },
+                valueRange = 0.0f..2.0f
+            )
         }
     }
 }
 
 @Composable
-fun AdjustToolPanel(state: PhotoEditorState, viewModel: PhotoEditorViewModel) {
-    Column(modifier = Modifier.padding(12.dp)) {
-        Text("Luminosité (${state.adjustments.brightness.toInt()})", color = Color.White, fontSize = 12.sp)
-        Slider(
-            value = state.adjustments.brightness,
-            onValueChange = { viewModel.updateBrightness(it) },
-            valueRange = -100f..100f
-        )
-        Text("Contraste (${String.format("%.1f", state.adjustments.contrast)})", color = Color.White, fontSize = 12.sp)
-        Slider(
-            value = state.adjustments.contrast,
-            onValueChange = { viewModel.updateContrast(it) },
-            valueRange = 0.5f..2.0f
-        )
-        Text("Saturation (${String.format("%.1f", state.adjustments.saturation)})", color = Color.White, fontSize = 12.sp)
-        Slider(
-            value = state.adjustments.saturation,
-            onValueChange = { viewModel.updateSaturation(it) },
-            valueRange = 0.0f..2.0f
-        )
-    }
-}
+private fun DrawToolPanel(state: PhotoEditorState, viewModel: PhotoEditorViewModel) {
+    val accent = MaterialTheme.colorScheme.primary
+    val colors = listOf(
+        Color.Red, Color.Yellow, Color.Green, Color(0xFF00D1FF),
+        Color.Blue, Color.Magenta, Color.White, Color.Black
+    )
 
-@Composable
-fun FiltersToolPanel(state: PhotoEditorState, viewModel: PhotoEditorViewModel) {
-    Row(
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = Color(0xE6141923),
+        border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
         modifier = Modifier
             .fillMaxWidth()
-            .padding(12.dp),
-        horizontalArrangement = Arrangement.SpaceAround
+            .padding(bottom = 4.dp)
     ) {
-        PhotoFilterType.values().forEach { filter ->
-            FilterChip(
-                selected = state.activeFilter == filter,
-                onClick = { viewModel.setFilter(filter) },
-                label = { Text(filter.label, fontSize = 12.sp) }
-            )
-        }
-    }
-}
-
-@Composable
-fun DrawToolPanel(state: PhotoEditorState, viewModel: PhotoEditorViewModel) {
-    val colors = listOf(Color.Red, Color.Yellow, Color.Green, Color.Cyan, Color.Blue, Color.Magenta, Color.White, Color.Black)
-    Column(modifier = Modifier.padding(12.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 items(colors) { col ->
+                    val selected = state.brushMode == DrawBrushMode.COLOR && state.currentBrushColor == col
                     Box(
                         modifier = Modifier
-                            .size(32.dp)
+                            .minimumInteractiveComponentSize()
+                            .size(30.dp)
                             .clip(CircleShape)
                             .background(col)
                             .border(
-                                2.dp,
-                                if (state.currentBrushColor == col && !state.isEraserActive) Color.White else Color.Transparent,
-                                CircleShape
+                                width = if (selected) 2.5.dp else 1.dp,
+                                color = if (selected) accent else Color.White.copy(alpha = 0.4f),
+                                shape = CircleShape
                             )
                             .clickable { viewModel.setBrushColor(col) }
                     )
                 }
+
+                // Pinceau Flou
+                item {
+                    val isBlur = state.brushMode == DrawBrushMode.BLUR
+                    IconButton(
+                        onClick = { viewModel.selectBlurBrush() },
+                        modifier = Modifier
+                            .background(
+                                if (isBlur) accent.copy(alpha = 0.3f) else Color.White.copy(alpha = 0.1f),
+                                CircleShape
+                            )
+                            .testTag("photo_draw_blur_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.BlurOn,
+                            contentDescription = "Pinceau flou",
+                            tint = if (isBlur) accent else Color.White,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+
+                // Gomme
+                item {
+                    val isEraser = state.brushMode == DrawBrushMode.ERASER
+                    IconButton(
+                        onClick = { viewModel.selectEraser() },
+                        modifier = Modifier
+                            .background(
+                                if (isEraser) accent.copy(alpha = 0.3f) else Color.White.copy(alpha = 0.1f),
+                                CircleShape
+                            )
+                            .testTag("photo_draw_eraser_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CleaningServices,
+                            contentDescription = "Gomme",
+                            tint = if (isEraser) accent else Color.White,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
             }
 
-            IconButton(
-                onClick = { viewModel.toggleEraser() },
-                modifier = Modifier
-                    .size(36.dp)
-                    .background(
-                        if (state.isEraserActive) VibrantCyan.copy(alpha = 0.3f) else Color.Transparent,
-                        CircleShape
-                    )
+            // 3 épaisseurs + Terminé
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    Icons.Rounded.CleaningServices,
-                    contentDescription = "Gomme",
-                    tint = if (state.isEraserActive) VibrantCyan else Color.White
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(10.dp to "Fin", 16.dp to "Moyen", 24.dp to "Épais").forEachIndexed { idx, (dotSize, label) ->
+                        val selected = state.brushSizeIndex == idx
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(if (selected) accent.copy(alpha = 0.25f) else Color.White.copy(alpha = 0.08f))
+                                .border(
+                                    1.dp,
+                                    if (selected) accent else Color.White.copy(alpha = 0.2f),
+                                    CircleShape
+                                )
+                                .clickable { viewModel.setBrushSizeIndex(idx) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(dotSize)
+                                    .clip(CircleShape)
+                                    .background(Color.White)
+                            )
+                        }
+                    }
+                }
+
+                FilledTonalButton(
+                    onClick = { viewModel.closePanel() },
+                    modifier = Modifier.testTag("photo_draw_done_button")
+                ) {
+                    Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Terminé", fontSize = 13.sp)
+                }
             }
         }
-        Spacer(modifier = Modifier.height(8.dp))
-        Text("Épaisseur du trait (${state.currentBrushWidth.toInt()}px)", color = Color.White, fontSize = 11.sp)
-        Slider(
-            value = state.currentBrushWidth,
-            onValueChange = { viewModel.setBrushWidth(it) },
-            valueRange = 4f..40f
-        )
     }
 }
 
 @Composable
-fun BlurToolPanel(state: PhotoEditorState, viewModel: PhotoEditorViewModel) {
-    Column(modifier = Modifier.padding(12.dp)) {
-        Text("Touche l'image pour flouter une zone", color = VibrantCyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-        Spacer(modifier = Modifier.height(6.dp))
-        Text("Taille du pinceau flou (${state.currentBlurRadius.toInt()}px)", color = Color.White, fontSize = 11.sp)
-        Slider(
-            value = state.currentBlurRadius,
-            onValueChange = { viewModel.setBlurRadius(it) },
-            valueRange = 20f..100f
-        )
-        Text("Intensité du flou (${state.currentBlurIntensity.toInt()})", color = Color.White, fontSize = 11.sp)
-        Slider(
-            value = state.currentBlurIntensity,
-            onValueChange = { viewModel.setBlurIntensity(it) },
-            valueRange = 5f..35f
-        )
-    }
-}
-
-@Composable
-fun TextToolPanel(viewModel: PhotoEditorViewModel) {
+private fun TextToolPanel(viewModel: PhotoEditorViewModel) {
     var textInput by remember { mutableStateOf("") }
     var selectedColor by remember { mutableStateOf(Color.White) }
-    val colors = listOf(Color.White, Color.Yellow, Color.Red, Color.Cyan, Color.Green, Color.Black)
+    val accent = MaterialTheme.colorScheme.primary
+    val colors = listOf(Color.White, Color.Yellow, Color.Red, Color(0xFF00D1FF), Color.Green, Color.Black)
 
     Column(modifier = Modifier.padding(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(
                 value = textInput,
                 onValueChange = { textInput = it },
-                placeholder = { Text("Texte à superposer...", color = Color.White.copy(alpha = 0.6f)) },
-                modifier = Modifier.weight(1f)
+                placeholder = { Text("Texte à ajouter...", color = Color.White.copy(alpha = 0.6f)) },
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = Color.White,
+                    unfocusedTextColor = Color.White,
+                    focusedBorderColor = accent,
+                    unfocusedBorderColor = Color.White.copy(alpha = 0.25f)
+                ),
+                modifier = Modifier.weight(1f),
+                maxLines = 3
             )
             Spacer(modifier = Modifier.width(8.dp))
             Button(
@@ -404,7 +480,7 @@ fun TextToolPanel(viewModel: PhotoEditorViewModel) {
                     }
                 }
             ) {
-                Text("Ajouter")
+                Text("Ajouter", fontSize = 13.sp)
             }
         }
         Spacer(modifier = Modifier.height(8.dp))
@@ -412,12 +488,13 @@ fun TextToolPanel(viewModel: PhotoEditorViewModel) {
             items(colors) { col ->
                 Box(
                     modifier = Modifier
+                        .minimumInteractiveComponentSize()
                         .size(28.dp)
                         .clip(CircleShape)
                         .background(col)
                         .border(
                             2.dp,
-                            if (selectedColor == col) VibrantCyan else Color.Transparent,
+                            if (selectedColor == col) accent else Color.White.copy(alpha = 0.35f),
                             CircleShape
                         )
                         .clickable { selectedColor = col }
@@ -428,25 +505,98 @@ fun TextToolPanel(viewModel: PhotoEditorViewModel) {
 }
 
 @Composable
-fun StickersToolPanel(viewModel: PhotoEditorViewModel) {
-    val stickers = listOf(
-        "❤️", "💖", "🔥", "✨", "😍", "💋", "👑", "🌹", "🦋", "💍", "🥰", "💌", "🎉", "🌟", "🌙", "🥂"
-    )
+private fun StickersToolPanel(viewModel: PhotoEditorViewModel) {
+    val context = LocalContext.current
+    var tab by remember { mutableIntStateOf(0) } // 0 = Emojis Apple, 1 = Mes stickers
+    var myStickers by remember { mutableStateOf(emptyList<java.io.File>()) }
+    LaunchedEffect(Unit) {
+        myStickers = withContext(Dispatchers.IO) { StickerCatalog.listMyStickers(context) }
+    }
+
+    val emojis = remember {
+        listOf(
+            "❤️", "💖", "🔥", "✨", "😍", "😘", "🥰", "💋",
+            "😂", "🥹", "😭", "😮", "🙏", "👍", "👏", "🎉",
+            "👑", "🌹", "🦋", "💍", "💌", "🌟", "🌙", "🥂"
+        )
+    }
+
     Column(modifier = Modifier.padding(12.dp)) {
-        Text("Appuie sur un sticker pour l'ajouter", color = Color.White, fontSize = 12.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(
+                selected = tab == 0,
+                onClick = { tab = 0 },
+                label = { Text("Emojis", fontSize = 12.sp) }
+            )
+            FilterChip(
+                selected = tab == 1,
+                onClick = { tab = 1 },
+                label = { Text("Mes stickers (${myStickers.size})", fontSize = 12.sp) }
+            )
+        }
         Spacer(modifier = Modifier.height(8.dp))
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            items(stickers) { emoji ->
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = Color.White.copy(alpha = 0.1f),
-                    modifier = Modifier.clickable { viewModel.addSticker(emoji) }
-                ) {
-                    Text(
-                        text = emoji,
-                        fontSize = 28.sp,
-                        modifier = Modifier.padding(8.dp)
-                    )
+
+        if (tab == 0) {
+            LazyVerticalGrid(
+                columns = GridCells.Adaptive(48.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 170.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                items(emojis) { emoji ->
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color.White.copy(alpha = 0.08f))
+                            .clickable { viewModel.addEmojiSticker(emoji) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        EmojiGlyph(emoji = emoji, size = 28.dp)
+                    }
+                }
+            }
+        } else if (myStickers.isEmpty()) {
+            Text(
+                text = "Aucun sticker personnalisé pour l'instant",
+                color = Color.White.copy(alpha = 0.7f),
+                fontSize = 13.sp,
+                modifier = Modifier.padding(vertical = 18.dp)
+            )
+        } else {
+            LazyVerticalGrid(
+                columns = GridCells.Adaptive(60.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 180.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                items(myStickers, key = { it.absolutePath }) { file ->
+                    val thumb = remember(file.absolutePath) {
+                        runCatching { BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap() }.getOrNull()
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(60.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color.White.copy(alpha = 0.08f))
+                            .clickable { viewModel.addFileSticker(file.absolutePath) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (thumb != null) {
+                            Image(
+                                bitmap = thumb,
+                                contentDescription = "Mon sticker",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(4.dp)
+                            )
+                        }
+                    }
                 }
             }
         }

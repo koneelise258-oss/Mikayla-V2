@@ -1773,7 +1773,7 @@ private fun LoveCapsulesSection(
                     ) {
                         Icon(Icons.Rounded.Lock, contentDescription = null, tint = TextPrimary, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Sceller la Capsule 🔒", color = TextPrimary, fontWeight = FontWeight.Bold)
+                        Text("Sceller la Capsule", color = TextPrimary, fontWeight = FontWeight.Bold)
                     }
 
                     Spacer(modifier = Modifier.height(6.dp))

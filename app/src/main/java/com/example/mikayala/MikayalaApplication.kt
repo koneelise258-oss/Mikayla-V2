@@ -1,9 +1,12 @@
 package com.example.mikayala
 
 import android.app.Application
+import android.os.Build
 import android.util.Log
 import coil.ImageLoader
 import coil.ImageLoaderFactory
+import coil.decode.GifDecoder
+import coil.decode.ImageDecoderDecoder
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import com.example.mikayala.services.MyFirebaseMessagingService
@@ -17,6 +20,9 @@ class MikayalaApplication : Application(), ImageLoaderFactory {
                 .maxSizeBytes(250L * 1024 * 1024)
                 .build()
         }
+        .components {
+            if (Build.VERSION.SDK_INT >= 28) add(ImageDecoderDecoder.Factory()) else add(GifDecoder.Factory())
+        }
         .respectCacheHeaders(false)
         .crossfade(true)
         .build()
@@ -24,6 +30,10 @@ class MikayalaApplication : Application(), ImageLoaderFactory {
     override fun onCreate() {
         Log.d("MikayalaStartup", "Application.onCreate started")
         super.onCreate()
+        try {
+            com.example.mikayala.util.AppIconManager.repairIfRemoved(this)
+        } catch (_: Exception) {
+        }
         
         // Journalisation des plantages, PUIS gestionnaire d'Android. Avant, le gestionnaire d'Android
         // était remplacé : après une erreur sur le fil principal, l'application restait figée
@@ -34,8 +44,9 @@ class MikayalaApplication : Application(), ImageLoaderFactory {
             previousHandler?.uncaughtException(thread, throwable)
         }
 
-        // Émojis : police Noto Color Emoji embarquée, même rendu sur tous les téléphones
+        // Émojis : police Noto Color Emoji embarquée + visuels Apple (si présents dans assets)
         try {
+            com.example.mikayala.ui.components.AppleEmoji.init(applicationContext)
             androidx.emoji2.text.EmojiCompat.init(
                 androidx.emoji2.bundled.BundledEmojiCompatConfig(this)
                     .setReplaceAll(true)

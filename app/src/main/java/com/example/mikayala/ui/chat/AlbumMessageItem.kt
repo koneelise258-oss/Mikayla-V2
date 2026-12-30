@@ -238,7 +238,7 @@ fun AlbumMessageItem(
                         }
                         Text(
                             text = timeFormatted,
-                            fontSize = 10.5.sp,
+                            fontSize = 11.sp,
                             color = Color.White.copy(alpha = 0.94f)
                         )
                         if (isSender) {

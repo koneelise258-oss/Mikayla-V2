@@ -29,12 +29,7 @@ object AppIconManager {
         AppIcon("f", ".LauncherF", "Cœur violet lumineux", R.mipmap.ic_launcher_f_round),
         AppIcon("n1", ".LauncherN1", "Papillon vert", R.mipmap.ic_launcher_n1_round),
         AppIcon("n2", ".LauncherN2", "Cœur vert et violet", R.mipmap.ic_launcher_n2_round),
-        AppIcon("n3", ".LauncherN3", "Étreinte violette", R.mipmap.ic_launcher_n3_round),
-        // Icônes violet & vert dessinées (version du 25/11)
-        AppIcon("v1", ".LauncherV1", "Cœur violet", R.mipmap.ic_launcher_v1),
-        AppIcon("v2", ".LauncherV2", "Papillon vert", R.mipmap.ic_launcher_v2),
-        AppIcon("v3", ".LauncherV3", "Violet & vert", R.mipmap.ic_launcher_v3),
-        AppIcon("v4", ".LauncherV4", "Nuit étoilée", R.mipmap.ic_launcher_v4)
+        AppIcon("n3", ".LauncherN3", "Étreinte violette", R.mipmap.ic_launcher_n3_round)
     )
 
     /**
@@ -54,6 +49,12 @@ object AppIconManager {
 
     fun current(context: Context): String =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, "main") ?: "main"
+
+    /** L'icône choisie n'existe plus : on remet l'icône principale. */
+    fun repairIfRemoved(context: Context) {
+        val id = current(context)
+        if (ICONS.none { it.id == id }) apply(context, "main")
+    }
 
     /** Applique l'icône. Retourne false si le système refuse (rien n'est alors enregistré). */
     fun apply(context: Context, id: String): Boolean {

@@ -1,0 +1,1959 @@
+# MIKAYLA : MISE À JOUR V5 (améliorations)
+
+Tu travailles sur mon application Android existante Mikayla (Kotlin, Jetpack Compose, Supabase, Firebase). C'est une application **privée, utilisée par deux personnes seulement**. Tu **améliores** ce qui existe, tu ne reconstruis rien.
+
+## RÈGLES (à respecter partout)
+
+1. Ne casse rien : messages, vocaux, appels, coffre, jeux, chiffrement `E2ECrypto`, P2P et notifications doivent continuer à marcher.
+2. Ne change pas `applicationId = "com.mikayla.app"`, ni le namespace `com.example.mikayala`, ni la signature, ni le calcul de `versionCode`.
+3. **L'APK doit s'installer PAR-DESSUS l'ancien**, sans désinstaller et sans rien perdre : même `applicationId`, même signature, `versionCode` toujours plus grand.
+4. N'efface jamais `messages_cache.json`, les préférences `mikayala_prefs`, le dossier `stickers` ni les clés de chiffrement.
+5. Compatible Android 7 et plus (minSdk 23). Pas de `java.time` (pas de desugaring dans le projet).
+6. Aucun secret, clé ou mot de passe dans le code.
+7. **Ne modifie rien dans Supabase** : la base est déjà prête pour cette version.
+8. Textes en français, simples, avec tutoiement.
+9. Le code ci-dessous a été écrit en lisant le projet, mais il n'a pas été compilé. Si un nom ou un import diffère, adapte-le au code réel et garde le même comportement.
+10. **Travaille par lots, dans l'ordre. Compile après chaque lot, corrige les erreurs, puis dis-moi ce qui est fait et attends que j'écrive « continue ».**
+
+### Les deux modèles : WhatsApp ET Telegram
+
+Pour la discussion, les photos, les vidéos, les éditeurs et la caméra, inspire-toi **des deux applications, pas d'une seule**. Prends le meilleur de chacune :
+- **WhatsApp** : la simplicité. Barre de message, éditeur photo et vidéo, recadrage, choix HD, caméra, stickers.
+- **Telegram** : la fluidité. Ouverture des photos, passage de l'une à l'autre, menu à trois points, gestes, envoi sans son, messages programmés.
+
+Si tu hésites entre deux façons de faire, choisis la plus simple à utiliser. Garde les couleurs et le style de Mikayla : ne copie ni leurs logos ni leurs couleurs.
+
+| Lot | Parties |
+|---|---|
+| 1 | Réponse depuis la notification, icônes, appels, comptes en trop |
+| 2 | Barre de message, stickers et GIF, import WhatsApp |
+| 3 | Emojis Apple |
+| 4 | Partie Cycle |
+| 5 | Voir les photos et vidéos, éditeurs, caméra |
+| 6 | Coffre : galerie floutée, vidéos, messages |
+| 7 | Vibrations, message programmé, envoi sans son |
+| 8 | Petites corrections, version release |
+
+### Bugs trouvés dans le code actuel, à corriger obligatoirement
+
+| Bug | Partie |
+|---|---|
+| Réponse depuis la notification : « envoyé » affiché alors que rien n'est parti | 1.1 |
+| Des comptes anonymes en trop peuvent être créés quand le réseau est coupé | 1.4 |
+| Supprimer l'icône active peut faire disparaître l'application de l'écran d'accueil | 1.2 |
+| Un sticker photo envoyé en réponse perd la réponse | 2.2 |
+| Cycle : « Ovulation » affiché toute la période fertile, un jour d'écart, retard ignoré | 4.1 |
+| Cycle : notes envoyées en clair alors que l'écran dit le contraire | 4.2 |
+| Photo agrandie : impossible de passer à la suivante | 5.1 |
+| Éditeur photo : pas de vrai recadrage, la gomme troue la photo, texte et stickers mal placés | 5.2 |
+| Éditeur vidéo : recadrage et rotation ignorés à l'envoi | 5.5 |
+| Caméra : le mode vidéo crée un fichier vide | 5.6 |
+| Coffre : une vidéo ne peut pas être lue | 6.4 |
+
+À la fin de chaque lot, dis-moi pour chacun de ses bugs ce que tu as changé et dans quel fichier.
+
+### Aucune option ne doit disparaître
+
+Voici la **liste complète** de ce que tu as le droit de retirer. Tout le reste doit rester accessible, même si sa place change :
+- icônes de l'application `v1`, `v2`, `v3`, `v4` ;
+- éditeur photo : les boutons Rétablir et Réinitialiser (« Annuler » reste). **Filtres, réglages, flou, dessin, texte, stickers et miroir restent** ;
+- éditeur photo : le curseur d'intensité du flou (flou toujours fort), et les curseurs d'épaisseur, remplacés par 3 tailles ;
+- éditeur vidéo : texte sur la vidéo ;
+- les deux écrans d'aperçu en double avant l'envoi (photo et vidéo), remplacés par un seul écran.
+
+Avant chaque lot, liste les boutons et fonctions des écrans que tu vas modifier. À la fin du lot, donne-moi cette liste avec l'endroit où se trouve chaque option. Si tu penses devoir en retirer une autre, **demande-moi d'abord**.
+Quand tu changes les paramètres d'une fonction, mets à jour tous les endroits qui l'appellent.
+
+Fichier joint : `maquettes-cycle.html` (design de la partie Cycle, à reproduire fidèlement).
+
+---
+
+# LOT 1
+
+## 1.1 Réponse depuis la notification (bug le plus important)
+
+**Problème actuel**, dans `services/DirectReplyReceiver.kt` :
+- l'envoi se fait dans le `BroadcastReceiver`, avec jusqu'à 10 s d'attente de session puis 15 s d'attente de confirmation. Android peut arrêter l'application avant la fin ;
+- si l'envoi échoue, le message reste « pending » et n'est renvoyé qu'à l'ouverture de l'application ou au retour du réseau ;
+- la confirmation cherche un message **avec le même texte** : si j'ai déjà envoyé « ok », elle affiche « Message envoyé » à tort ;
+- `sendMessage()` peut sortir sans rien enregistrer si l'identité du couple n'est pas résolue, et la réponse est perdue.
+
+**Solution** : enregistrer le message tout de suite sur le téléphone, puis confier l'envoi à WorkManager, et suivre le message par son **identifiant**.
+
+### a) `data/repository/MikayalaRepository.kt`
+
+Transforme `notifyPartnerAfterInsert` pour qu'elle appelle une version `suspend` (sinon le worker se termine avant l'envoi de la notification) :
+
+```kotlin
+private fun notifyPartnerAfterInsert(rawType: String, previewText: String, messageId: String = "") {
+    repositoryScope.launch { pushPartner(rawType, previewText, messageId) }
+}
+
+private suspend fun pushPartner(rawType: String, previewText: String, messageId: String): Boolean {
+    val type = if (rawType in PUSH_TYPES) rawType else "chat_message"
+    val preview = if (type == "chat_message")
+        com.example.mikayala.util.E2ECrypto.encrypt(previewText) ?: previewText else previewText
+    val couple = _coupleSpace.value
+    val (myUserId, partnerId) = resolveCoupleMembers()
+    if (couple.id.isBlank() || partnerId.isBlank() || myUserId == partnerId) return false
+    val myName = _userSettings.value.displayName.ifBlank { "Mon Amour" }
+    val extra = mutableMapOf("messageId" to messageId, "coupleId" to couple.id, "senderName" to myName)
+    if (isSilentMessage(messageId)) extra["silent"] = "1"
+    val ok = supabaseService.sendFcmPush(
+        coupleId = couple.id, recipientId = partnerId, type = type,
+        title = "Mikayla", body = preview, extraData = extra, hidePreview = false
+    )
+    if (ok) forgetSilentMessage(messageId)
+    return ok
+}
+
+// « Envoyer sans son » (lot 7) : mémorisé pour être respecté aussi lors d'un renvoi
+private val silentLock = Any()
+private fun silentIds(): Set<String> = prefs.getStringSet("silent_message_ids", emptySet()).orEmpty()
+private fun isSilentMessage(id: String) = id.isNotBlank() && id in silentIds()
+private fun rememberSilentMessage(id: String) = synchronized(silentLock) {
+    prefs.edit().putStringSet("silent_message_ids", HashSet(silentIds()).apply { add(id) }).apply()
+}
+private fun forgetSilentMessage(id: String) = synchronized(silentLock) {
+    if (id in silentIds()) prefs.edit().putStringSet("silent_message_ids", HashSet(silentIds()).apply { remove(id) }).apply()
+}
+
+/** Enregistre un message texte sur le téléphone, sans dépendre du réseau. null = couple non identifié. */
+fun queueTextMessage(text: String, silent: Boolean = false): String? {
+    val content = text.trim()
+    if (content.isEmpty()) return null
+    val couple = _coupleSpace.value
+    val (me, partner) = resolveCoupleMembers()
+    if (!couple.isPaired || couple.id.isBlank() || me.isBlank() || partner.isBlank()) return null
+    val id = UUID.randomUUID().toString()
+    if (silent) rememberSilentMessage(id)
+    val msg = MessageEntity(
+        id = id, coupleId = couple.id, senderId = me, receiverId = partner,
+        content = content, type = "text",
+        createdAt = System.currentTimeMillis(), status = "pending"
+    )
+    _messages.update { it + msg }
+    writeMessagesCacheNow() // écriture immédiate : l'application peut être arrêtée juste après
+    return id
+}
+
+/** Envoie un message en attente. true = il est sur le serveur (ou n'existe plus). */
+suspend fun deliverQueuedMessage(id: String): Boolean {
+    val msg = _messages.value.firstOrNull { it.id == id } ?: return true
+    if (msg.status != "pending" && msg.status != "failed") return true
+    if (isOutgoingInFlight(id)) return false
+    if (outgoingInFlight.putIfAbsent(id, System.currentTimeMillis()) != null) return false
+    return try {
+        if (!supabaseService.awaitSessionReady()) return false
+        val ok = supabaseService.postMessageEntity(msg) // déjà protégé contre les doublons (409)
+        if (ok) {
+            _messages.update { cur -> cur.map {
+                if (it.id == id && (it.status == "pending" || it.status == "failed")) it.copy(status = "sent") else it
+            } }
+            writeMessagesCacheNow()
+            pushPartner("chat_message", pushPreviewFor("text", msg.content), id)
+        }
+        ok
+    } finally { endOutgoing(id) }
+}
+```
+
+### b) Nouveau fichier `services/OutgoingMessageWorker.kt`
+
+```kotlin
+class OutgoingMessageWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
+    companion object {
+        private const val KEY_ID = "messageId"
+        private const val KEY_COUPLE = "coupleId"
+        private const val KEY_READ_IDS = "readIds"
+        private const val KEY_NOTIF = "notifId"
+        private const val MAX_ATTEMPTS = 15
+
+        fun enqueue(
+            context: Context, messageId: String, coupleId: String = "",
+            readIds: List<String> = emptyList(), notifId: Int = 0
+        ) {
+            val request = OneTimeWorkRequestBuilder<OutgoingMessageWorker>()
+                .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 10, TimeUnit.SECONDS)
+                .setInputData(workDataOf(
+                    KEY_ID to messageId, KEY_COUPLE to coupleId,
+                    KEY_READ_IDS to readIds.toTypedArray(), KEY_NOTIF to notifId
+                ))
+                .apply {
+                    // Avant Android 12, un travail « expedited » exige getForegroundInfo() : inutile ici
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
+                        setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+                }
+                .build()
+            WorkManager.getInstance(context.applicationContext)
+                .enqueueUniqueWork("send_$messageId", ExistingWorkPolicy.KEEP, request)
+        }
+    }
+
+    override suspend fun doWork(): Result {
+        val id = inputData.getString(KEY_ID).orEmpty()
+        if (id.isBlank()) return Result.success()
+        val notifId = inputData.getInt(KEY_NOTIF, 0)
+        val repo = MikayalaRepository.getInstance(applicationContext)
+        val ok = try { repo.deliverQueuedMessage(id) } catch (e: CancellationException) { throw e } catch (_: Exception) { false }
+
+        if (ok) {
+            val coupleId = inputData.getString(KEY_COUPLE).orEmpty()
+            val readIds = inputData.getStringArray(KEY_READ_IDS)?.toList().orEmpty()
+            if (coupleId.isNotBlank() && readIds.isNotEmpty() && repo.userSettings.value.readReceiptsEnabled) {
+                try { SupabaseService.getInstance().markMessagesReadIds(coupleId, readIds) } catch (_: Exception) {}
+            }
+            // Ne pas retirer la notification si un nouveau message est arrivé entre-temps
+            if (notifId != 0 && NotificationHelper.pendingChatLines(applicationContext).isEmpty())
+                NotificationManagerCompat.from(applicationContext).cancel(notifId)
+            return Result.success()
+        }
+        if (runAttemptCount + 1 >= MAX_ATTEMPTS) {
+            if (notifId != 0) NotificationHelper.showReplyStatus(
+                applicationContext, notifId, "Réponse non envoyée", "Ouvre Mikayla pour la renvoyer."
+            )
+            return Result.failure() // le message reste « pending » : l'application le renverra
+        }
+        return Result.retry()
+    }
+}
+```
+
+### c) `services/DirectReplyReceiver.kt` : remplace tout le bloc de réponse de `onReceive`
+
+```kotlin
+val reply = RemoteInput.getResultsFromIntent(intent)?.getCharSequence(KEY_TEXT_REPLY)?.toString()?.trim()
+if (reply.isNullOrEmpty()) return
+val notifId = intent.getIntExtra(NOTIFICATION_ID_KEY, 2001)
+val app = context.applicationContext
+val pending = goAsync()
+CoroutineScope(Dispatchers.IO).launch {
+    try {
+        val lines = NotificationHelper.pendingChatLines(app)
+        val messageId = MikayalaRepository.getInstance(app).queueTextMessage(reply)
+        NotificationHelper.clearChatNotifications(app)
+        if (messageId == null) {
+            // Rien n'est perdu : le texte reste visible dans la notification
+            NotificationHelper.showReplyStatus(app, notifId, "Réponse non envoyée, ouvre Mikayla", reply)
+        } else {
+            NotificationHelper.showReplyStatus(app, notifId, "Envoi de ta réponse…", reply)
+            val coupleId = lines.firstOrNull { it.coupleId.isNotBlank() }?.coupleId.orEmpty()
+            OutgoingMessageWorker.enqueue(
+                app, messageId, coupleId,
+                lines.filter { it.coupleId == coupleId && !it.id.startsWith("msg_") }.map { it.id },
+                notifId
+            )
+        }
+    } catch (e: Exception) {
+        Log.e("DirectReplyReceiver", "Réponse directe : ${e.message}")
+    } finally { pending.finish() }
+}
+```
+Supprime aussi le `Log.d` qui écrit le texte de la réponse dans les journaux. Garde « Marquer comme lu » tel quel.
+
+### d) `util/NotificationHelper.kt`
+
+```kotlin
+/** Indispensable après une réponse directe : Android laisse tourner le rond d'attente tant que la notification n'est pas mise à jour. */
+fun showReplyStatus(context: Context, notifId: Int, title: String, text: String) {
+    createNotificationChannels(context)
+    val open = PendingIntent.getActivity(
+        context, notifId,
+        Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra("OPEN_CHAT", true)
+        },
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+    )
+    val n = NotificationCompat.Builder(context, CHANNEL_NOTIFS_ID)
+        .setSmallIcon(R.drawable.ic_stat_mikayala)
+        .setContentTitle(title).setContentText(text)
+        .setContentIntent(open).setAutoCancel(true)
+        .setSilent(true).setOnlyAlertOnce(true)
+        .build()
+    (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(notifId, n)
+}
+```
+Le mode de camouflage des notifications doit rester respecté : si `NotificationPrefs.privacyMode(context) != "romantic"`, n'affiche pas le texte de la réponse et garde un titre neutre (« Envoi en cours », « Envoi impossible »).
+
+**À vérifier** : appli fermée, mode avion, je réponds « ok » depuis la notification, je remets le réseau **sans ouvrir l'application** : le message arrive une seule fois, avec sa notification.
+
+## 1.2 Icônes de l'application
+
+Supprime ces quatre icônes : `v1` (Cœur violet), `v2` (Papillon vert dessiné), `v3` (Violet & vert), `v4` (Nuit étoilée). **Garde les dix autres** : `main`, `a`, `b`, `c`, `d`, `e`, `f`, `n1`, `n2`, `n3`.
+
+- `util/AppIconManager.kt` : retire les 4 lignes `v1` à `v4` de `ICONS`.
+- `AndroidManifest.xml` : retire les alias `.LauncherV1` à `.LauncherV4`.
+- Supprime `mipmap-anydpi-v26/ic_launcher_v1.xml` à `v4.xml` et les autres fichiers `ic_launcher_v1` à `v4` s'il y en a.
+- Supprime les dessins `ic_bg_*` et `ic_fg_*` seulement s'ils ne servent plus nulle part. Garde `ic_launcher_monochrome` et `ic_stat_mikayala`.
+
+**Attention, risque grave** : si un téléphone utilise une icône supprimée, toutes les autres sont désactivées et l'application **disparaît de l'écran d'accueil** après la mise à jour. Ajoute cette réparation :
+
+```kotlin
+/** L'icône choisie n'existe plus : on remet l'icône principale. */
+fun repairIfRemoved(context: Context) {
+    val id = current(context)
+    if (ICONS.none { it.id == id }) apply(context, "main")
+}
+```
+Appelle-la **en premier** dans `BootReceiver.onReceive` (avant le `try` existant, dans son propre `try/catch`) et dans `MikayalaApplication.onCreate`.
+
+**Nouvelles icônes** : si j'ai joint des images nommées `icone_1.png`, `icone_2.png`…, ajoute chacune comme les icônes existantes : image recadrée en carré, premier plan adaptatif avec marge de sécurité, fond noir, toutes les densités, un alias `.LauncherP1`, `.LauncherP2`… désactivé par défaut, et une entrée dans `ICONS`. **N'invente et ne dessine aucune icône.** Si je n'ai rien joint, passe.
+
+## 1.3 Appels : ne plus interroger le serveur toutes les 3 secondes
+
+Dans `MainDashboardScreen.kt`, une boucle appelle `checkForIncomingCall()` toutes les 3 s. Remplace-la par le temps réel, avec la vérification régulière en secours.
+
+`SupabaseService.kt` : un canal **séparé** (ne l'ajoute pas au canal des messages : si la table n'est pas publiée, il ne doit pas casser les messages).
+
+```kotlin
+private var callsChannel: RealtimeChannel? = null
+private var callsJob: Job? = null
+private var callsCoupleId: String? = null
+@Volatile private var callsAttemptAt = 0L
+/** Vrai seulement après un premier événement reçu : un canal peut être « connecté » sans que la table soit publiée. */
+@Volatile private var callsProven = false
+
+fun isCallsRealtimeConnected() = callsChannel?.status?.value == RealtimeChannel.Status.SUBSCRIBED
+fun isCallsRealtimeReliable() = callsProven && isCallsRealtimeConnected()
+
+fun subscribeToCallsRealtime(coupleId: String, onChange: () -> Unit) {
+    if (!isConfigured() || coupleId.isEmpty() || userAccessTokenOrNull() == null) return
+    val now = System.currentTimeMillis()
+    if (callsCoupleId == coupleId && (isCallsRealtimeConnected() || now - callsAttemptAt < 60_000L)) return
+    callsAttemptAt = now
+    callsCoupleId = coupleId
+    callsJob?.cancel()
+    callsJob = realtimeScope.launch {
+        try {
+            callsChannel?.let { old -> try { supabase.realtime.removeChannel(old) } catch (_: Exception) {} }
+            val channel = supabase.channel("calls:couple:$coupleId")
+            callsChannel = channel
+            val changes = channel.postgresChangeFlow<PostgresAction>(schema = "public") { table = "call_signals" }
+            launch { changes.collect { callsProven = true; onChange() } }
+            channel.subscribe()
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { Log.w("SupabaseRealtime", "Canal appels indisponible : ${e.message}") }
+    }
+}
+```
+Ferme ce canal aux mêmes endroits que celui des messages (déconnexion, changement de couple).
+
+`MikayalaRepository.kt` :
+```kotlin
+private val callTick = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
+/** Attend un changement d'appel, ou la prochaine vérification de secours. */
+suspend fun awaitCallChange() {
+    val fallback = if (supabaseService.isCallsRealtimeReliable()) 15_000L else 3_000L
+    kotlinx.coroutines.withTimeoutOrNull(fallback) { callTick.receive() }
+}
+/** À appeler quand l'application revient au premier plan : vérification immédiate. */
+fun checkCallsNow() { callTick.trySend(Unit) }
+```
+Dans `MainActivity.kt`, là où `AppForeground.isResumed = true`, appelle `repository.checkCallsNow()` si le dépôt est initialisé.
+Dans `syncWithSupabaseLocked()`, juste après `connectRealtime()` : `supabaseService.subscribeToCallsRealtime(coupleId) { callTick.trySend(Unit) }`.
+Dans `MainDashboardScreen.kt` : remplace `kotlinx.coroutines.delay(3000)` par `repository.awaitCallChange()`.
+
+Tant qu'aucun événement n'est arrivé, la vérification reste à 3 s : aucun appel ne doit être manqué.
+
+## 1.4 Ne plus créer de comptes en trop
+
+La base contient environ 200 comptes anonymes pour deux personnes. Dans `SupabaseService.ensureAnonymousSession()`, un nouveau compte est créé dès que `currentSessionOrNull()` vaut `null`, même si la session enregistrée n'a pas fini de se charger ou n'a pas pu être renouvelée (réseau coupé). Juste avant `supabase.auth.signInAnonymously()`, ajoute :
+
+```kotlin
+// import io.github.jan.supabase.auth.status.SessionStatus
+if (supabase.auth.sessionStatus.value !is SessionStatus.NotAuthenticated) {
+    lastAuthError = "Connexion en cours. Vérifie ta connexion internet et réessaie."
+    return false
+}
+```
+Ne déconnecte personne, ne change pas l'association du couple et **ne supprime aucun compte existant**.
+
+---
+
+# LOT 2
+
+## 2.1 Barre de message (comme WhatsApp)
+
+**Problèmes actuels** : la majuscule automatique réécrit tout le texte pendant la frappe, ce qui peut perturber les corrections du clavier ; tout `ChatScreen` (4 400 lignes) se redessine à chaque lettre ; les boutons flottent au milieu quand le message fait plusieurs lignes ; l'écran saute entre le clavier et le panneau d'emojis ; les stickers et GIF de Gboard sont refusés.
+
+### a) Le texte vit dans un `TextFieldState`
+
+Nouveau fichier `ui/chat/ChatInputState.kt` :
+```kotlin
+@Stable
+class ChatInputState(val field: TextFieldState) {
+    /** Compatible avec insert() et backspace() existants. */
+    var value: TextFieldValue
+        get() = TextFieldValue(field.text.toString(), field.selection)
+        set(v) = field.edit {
+            replace(0, length, v.text)
+            selection = TextRange(v.selection.start.coerceIn(0, length), v.selection.end.coerceIn(0, length))
+        }
+    val text: String get() = field.text.toString()
+    fun clear() { value = TextFieldValue() }
+}
+```
+
+`ChatScreen.kt` : remplace la déclaration `var textInput by remember { … }` par :
+```kotlin
+val chatInput = remember {
+    val initial = draftPrefs.getString("chat_draft", "") ?: ""
+    ChatInputState(TextFieldState(initial, TextRange(initial.length)))
+}
+// Brouillon : sans redessiner l'écran à chaque lettre
+LaunchedEffect(chatInput) {
+    snapshotFlow { chatInput.text }.collectLatest {
+        delay(600)
+        draftPrefs.edit().putString("chat_draft", it.take(4000)).apply()
+    }
+}
+```
+- Remplace les autres usages : `textInput.text` → `chatInput.text`, `textInput = TextFieldValue()` → `chatInput.clear()`, `chatInput.value = chatInput.value.insert(emoji)`, `chatInput.value = chatInput.value.backspace()`, et la modification d'un message par `chatInput.value = TextFieldValue(...)`.
+- L'effet « en train d'écrire » (`LaunchedEffect(textInput.text)`) doit utiliser `snapshotFlow { chatInput.text }.collectLatest { … }` avec le même comportement.
+- **Ne lis jamais `chatInput.text` directement dans le corps de `ChatScreen`** : seulement dans les actions et les `snapshotFlow`.
+- **Garde la majuscule automatique** au début du message et après un point, `!`, `?` ou un retour à la ligne. Garde la fonction `autoCapitalizeMessageInput(String, String)` et ses tests. Seule la version `TextFieldValue` disparaît, remplacée par :
+```kotlin
+/** Ne change que la lettre concernée, sans réécrire tout le texte. */
+object AutoCapitalize : InputTransformation {
+    override fun TextFieldBuffer.transformInput() {
+        val current = asCharSequence().toString()
+        val wanted = autoCapitalizeMessageInput(current, originalText.toString())
+        if (wanted.length != current.length) return
+        for (i in current.indices) if (current[i] != wanted[i]) replace(i, i + 1, wanted[i].toString())
+    }
+}
+```
+Le clavier met déjà la majuscule avec `KeyboardCapitalization.Sentences` ; ceci sert de secours. Le curseur ne doit jamais sauter et aucune lettre ne doit se perdre.
+
+### b) Le champ, dans `VoiceNoteRecorder.kt`
+
+Remplace les paramètres `textInput` et `onTextInputChange` par `input: ChatInputState`, et ajoute `onKeyboardMedia: (Uri, String, Any) -> Unit` et `inputFocusRequester: FocusRequester`. Calcule `val hasText by remember(input) { derivedStateOf { input.field.text.isNotBlank() } }`. Remplace le `TextField` par :
+
+```kotlin
+val currentOnMedia by rememberUpdatedState(onKeyboardMedia)
+val receiver = remember {
+    ReceiveContentListener { content ->
+        if (!content.hasMediaType(MediaType.Image)) content
+        else {
+            val desc = content.clipMetadata.clipDescription
+            val mime = if (desc.mimeTypeCount > 0) desc.getMimeType(0) else "image/webp"
+            content.consume { item ->
+                val uri = item.uri
+                // « content » est transmis pour garder l'autorisation de lecture pendant la copie
+                if (uri != null) { currentOnMedia(uri, mime, content); true } else false
+            }
+        }
+    }
+}
+
+BasicTextField(
+    state = input.field,
+    inputTransformation = AutoCapitalize,
+    modifier = Modifier
+        .weight(1f)
+        .focusRequester(inputFocusRequester)
+        .contentReceiver(receiver)
+        .onFocusChanged { if (it.isFocused) onInputFocused() }
+        .testTag("chat_message_input"),
+    textStyle = LocalTextStyle.current.copy(fontSize = 16.sp, lineHeight = 21.sp, color = c.textPrimary),
+    cursorBrush = SolidColor(c.accent),
+    keyboardOptions = KeyboardOptions(
+        capitalization = KeyboardCapitalization.Sentences,
+        imeAction = if (enterIsSend) ImeAction.Send else ImeAction.Default
+    ),
+    onKeyboardAction = { default ->
+        if (enterIsSend) { if (input.text.isNotBlank()) currentOnSendText() } else default()
+    },
+    lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 1, maxHeightInLines = 6),
+    decorator = { inner ->
+        Box(
+            Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 4.dp, vertical = 12.dp),
+            contentAlignment = Alignment.CenterStart
+        ) {
+            if (input.field.text.isEmpty()) Text("Message", color = c.textMuted, fontSize = 16.sp)
+            inner()
+        }
+    }
+)
+```
+- La `Row` qui contient le champ passe en `verticalAlignment = Alignment.Bottom` : les boutons restent en bas, comme WhatsApp.
+- Ajoute `@OptIn(ExperimentalFoundationApi::class)` si nécessaire.
+- Bouton emoji : quand le panneau est ouvert, l'icône devient un **clavier** (`Icons.Rounded.Keyboard`). Un appui ferme le panneau, redonne le focus au champ et rouvre le clavier.
+- Garde tout l'enregistreur vocal tel quel : glisser pour annuler, verrouiller, pause.
+
+### c) Plus de saut entre clavier et panneau
+
+Retire `.imePadding()` et `.navigationBarsPadding()` de la barre. Sous la barre, une seule zone gère la hauteur :
+```kotlin
+@Composable
+fun ChatBottomArea(
+    panelOpen: Boolean, searching: Boolean, savedKeyboardPx: Int,
+    onKeyboardHeight: (Int) -> Unit, panel: @Composable () -> Unit
+) {
+    val d = LocalDensity.current
+    val ime = WindowInsets.ime.getBottom(d)
+    val nav = WindowInsets.navigationBars.getBottom(d)
+    val minKeyboard = with(d) { 180.dp.roundToPx() }
+    LaunchedEffect(ime) { delay(250); if (ime > minKeyboard) onKeyboardHeight(ime) }
+    val panelPx = if (savedKeyboardPx > minKeyboard) savedKeyboardPx else with(d) { 300.dp.roundToPx() }
+    val total = when {
+        panelOpen && searching && ime > nav -> ime + with(d) { 240.dp.roundToPx() } // recherche d'un emoji
+        panelOpen -> maxOf(ime, panelPx)
+        else -> maxOf(ime, nav)
+    }
+    Box(Modifier.fillMaxWidth().height(with(d) { total.toDp() })) {
+        if (panelOpen) Box(
+            Modifier.fillMaxSize().padding(bottom = with(d) { (if (searching) maxOf(ime, nav) else nav).toDp() })
+        ) { panel() }
+    }
+}
+```
+- Mets dedans le panneau actuel « Émojis / Stickers », sans sa hauteur fixe de 300 dp.
+- Garde la hauteur du clavier dans la préférence `keyboard_height_px`.
+- `searching` = champ de recherche d'emoji actif (ajoute à `EmojiPicker` un paramètre `onSearchFocusChanged`).
+- Vérifie qu'aucun parent n'applique déjà la hauteur du clavier : pas de double espace.
+
+## 2.2 Stickers et GIF du clavier Google
+
+Dans `MikayalaRepository.kt`, remplace `sendPhotoSticker(file)` par une version qui garde la réponse et accepte plusieurs formats :
+
+```kotlin
+fun sendPhotoSticker(file: File, replyToId: String? = null, replyToContent: String? = null) =
+    sendStickerUri(Uri.fromFile(file), mimeForPath(file.name, "sticker"), replyToId, replyToContent)
+
+/** keepAlive : garde l'autorisation du clavier vivante pendant la copie. */
+fun sendStickerUri(uri: Uri, mime: String, replyToId: String? = null, replyToContent: String? = null, keepAlive: Any? = null) {
+    val ext = when (mime.lowercase()) {
+        "image/gif" -> "gif"
+        "image/png" -> "png"
+        "image/jpeg", "image/jpg" -> "jpg"
+        else -> "webp"
+    }
+    // … même code que l'actuel sendPhotoSticker, avec :
+    //   storagePath = "$coupleId/photos/$messageId.$ext"
+    //   localFile = copyUriToOutgoingFile(messageId, uri, ext) ; si null : _actionErrors.tryEmit("Sticker illisible") et arrêt
+    //   replyToId et replyToContent dans MessageEntity
+    //   extension = ext dans P2PMediaMeta
+    // keepAlive doit rester référencé jusqu'à la fin de la copie.
+}
+
+private fun mimeForPath(path: String, type: String): String = when {
+    path.endsWith(".webp", true) -> "image/webp"
+    path.endsWith(".gif", true) -> "image/gif"
+    path.endsWith(".png", true) -> "image/png"
+    path.endsWith(".jpg", true) || path.endsWith(".jpeg", true) -> "image/jpeg"
+    type == "audio" -> "audio/mp4"
+    type == "video" -> "video/mp4"
+    type == "image" || type == "sticker" -> "image/webp"
+    else -> "application/octet-stream"
+}
+```
+- Utilise `mimeForPath(storagePath, type)` dans `uploadPreparedMedia` **et** dans `uploadPendingMessages`. Le stockage Supabase accepte webp, gif, png et jpeg.
+- Dans `ChatScreen`, passe `replyToMessage?.id` et `replyToMessage?.let(::messagePreviewText)` pour les stickers photo et pour ceux du clavier. Aujourd'hui la réponse est perdue.
+
+**Stickers animés** : ajoute dans `libs.versions.toml` `coil-gif = { module = "io.coil-kt:coil-gif", version = "2.6.0" }` et `implementation(libs.coil.gif)`. Dans l'`ImageLoader` de `MikayalaApplication` :
+```kotlin
+.components {
+    if (Build.VERSION.SDK_INT >= 28) add(ImageDecoderDecoder.Factory()) else add(GifDecoder.Factory())
+}
+```
+Garde les composants déjà présents. Sous Android 9, un WebP animé reste fixe : c'est normal.
+
+## 2.3 Importer tous les stickers WhatsApp
+
+Dans l'onglet « Mes stickers » (`StickerCatalog.kt`), ajoute à côté de « Créer » une case **« Importer WhatsApp »**.
+
+```kotlin
+data class ImportResult(val added: Int, val duplicates: Int, val ignored: Int)
+
+fun whatsAppStickersUri(): Uri = DocumentsContract.buildDocumentUri(
+    "com.android.externalstorage.documents",
+    "primary:Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Stickers"
+)
+
+suspend fun importFolder(context: Context, tree: Uri, onProgress: (Int, Int) -> Unit): ImportResult =
+    withContext(Dispatchers.IO) {
+        val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+        val uris = mutableListOf<Uri>()
+        context.contentResolver.query(
+            children,
+            arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+            null, null, null
+        )?.use { cur ->
+            while (cur.moveToNext()) if (cur.getString(1).orEmpty().endsWith(".webp", true))
+                uris += DocumentsContract.buildDocumentUriUsingTree(tree, cur.getString(0))
+        }
+        importUris(context, uris, onProgress)
+    }
+
+suspend fun importUris(context: Context, uris: List<Uri>, onProgress: (Int, Int) -> Unit): ImportResult =
+    withContext(Dispatchers.IO) {
+        fun hash(b: ByteArray) = java.security.MessageDigest.getInstance("SHA-256").digest(b)
+            .joinToString("") { "%02x".format(it) }
+        val known = listMyStickers(context).mapTo(HashSet()) { hash(it.readBytes()) }
+        var added = 0; var dup = 0; var bad = 0
+        uris.forEachIndexed { i, uri ->
+            ensureActive()
+            val bytes = runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
+            val isWebp = bytes != null && bytes.size in 13..1_500_000 &&
+                String(bytes, 0, 4, Charsets.US_ASCII) == "RIFF" && String(bytes, 8, 4, Charsets.US_ASCII) == "WEBP"
+            if (!isWebp) bad++
+            else {
+                val h = hash(bytes!!)
+                if (!known.add(h)) dup++
+                else { File(stickersDir(context), "wa_${h.take(24)}.webp").writeBytes(bytes); added++ }
+            }
+            if (i % 10 == 0 || i == uris.lastIndex) onProgress(i + 1, uris.size)
+        }
+        ImportResult(added, dup, bad)
+    }
+```
+- Ouvre `ActivityResultContracts.OpenDocumentTree()` avec `whatsAppStickersUri()`. Affiche avant : « Appuie sur "Utiliser ce dossier" pour importer tous tes stickers. »
+- Si le dossier est vide ou introuvable, propose « Choisir des fichiers » avec `OpenMultipleDocuments(arrayOf("image/webp"))`.
+- Montre la progression et le bilan : « 240 ajoutés, 12 déjà présents ». Rends l'import annulable.
+- La grille doit rester fluide avec 1 000 stickers : miniatures de taille limitée (`ImageRequest.size(256)`) et liste chargée sur `Dispatchers.IO`.
+- « Récents » doit aussi garder les stickers photo, WhatsApp et les stickers intégrés (préférence séparée pour les fichiers, fichiers supprimés ignorés).
+
+---
+
+# LOT 3 : EMOJIS APPLE
+
+Je veux les emojis de l'iPhone dans la conversation et le sélecteur. C'est mon choix, pour un **usage privé à deux** : l'application n'est pas publiée. Les images **ne sont pas mises dans le dépôt** : GitHub Actions les prépare au moment de fabriquer l'APK. Supprime donc le commentaire de `EmojiPicker.kt` qui dit que ces visuels ne peuvent pas être intégrés, et remplace-le par : « Images Apple ajoutées au moment du build, usage privé. Si elles manquent, police Noto. »
+
+## 3.1 Script `tools/prepare_apple_emojis.py`
+
+```python
+#!/usr/bin/env python3
+"""Prépare les emojis Apple pour l'APK (lancé par GitHub Actions, jamais enregistré dans le dépôt)."""
+import io, json, os, sys, time, urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from PIL import Image
+
+COMMIT = "e77759c296ed37beb0dbd63908b43d8619509c6d"
+BASE = f"https://raw.githubusercontent.com/iamcal/emoji-data/{COMMIT}"
+OUT = sys.argv[1] if len(sys.argv) > 1 else "app/src/main/assets/emoji/apple"
+LIMIT = int(sys.argv[2]) if len(sys.argv) > 2 else 0
+
+def get(path):
+    for n in range(4):
+        try:
+            with urllib.request.urlopen(f"{BASE}/{path}", timeout=20) as r:
+                return r.read()
+        except Exception:
+            if n == 3: raise
+            time.sleep(1 + n)
+
+jobs = []
+for e in json.loads(get("emoji.json")):
+    if e.get("has_img_apple"): jobs.append((e["image"], 112))
+    for s in (e.get("skin_variations") or {}).values():
+        if s.get("has_img_apple"): jobs.append((s["image"], 72))
+total = len(jobs)
+if LIMIT: jobs = jobs[:: max(1, total // LIMIT)][:LIMIT]
+os.makedirs(OUT, exist_ok=True)
+
+def one(job):
+    name, size = job
+    try:
+        img = Image.open(io.BytesIO(get(f"img-apple-160/{name}"))).convert("RGBA")
+        img.resize((size, size), Image.LANCZOS).save(f"{OUT}/{name[:-4]}.webp", quality=82, method=4)
+        return name[:-4]
+    except Exception as ex:
+        print("ignoré", name, ex); return None
+
+with ThreadPoolExecutor(32) as pool:
+    done = sorted(x for x in pool.map(one, jobs) if x)
+# L'application lit cet index : si le fichier manque, elle garde les emojis Noto.
+with open(f"{OUT}/index.txt", "w", encoding="utf-8") as f: f.write("\n".join(done))
+print(f"{len(done)} emojis préparés sur {len(jobs)} (catalogue : {total})")
+if not LIMIT and len(done) < total * 0.95: sys.exit("Trop d'emojis manquants")
+```
+Ajoute à `.gitignore` : `app/src/main/assets/emoji/apple/`
+
+Dans `.github/workflows/android-build.yml`, **avant** l'étape de compilation :
+```yaml
+      - name: Emojis (cache)
+        id: emojis
+        uses: actions/cache@v4
+        with:
+          path: app/src/main/assets/emoji/apple
+          key: apple-emojis-${{ hashFiles('tools/prepare_apple_emojis.py') }}
+      - name: Préparer les emojis
+        if: steps.emojis.outputs.cache-hit != 'true'
+        continue-on-error: true
+        run: |
+          python3 -m pip install --quiet --break-system-packages pillow
+          python3 tools/prepare_apple_emojis.py
+```
+L'APK grossit d'environ 12 Mo. Si le téléchargement échoue, l'APK se fabrique quand même avec les emojis actuels.
+
+## 3.2 Nouveau fichier `ui/components/AppleEmoji.kt`
+
+```kotlin
+object AppleEmoji {
+    data class Part(val text: String, val file: String?)
+
+    private const val DIR = "emoji/apple"
+    @Volatile private var index: Map<String, String> = emptyMap()
+    @Volatile private var maxLen = 1
+    private val cache = android.util.LruCache<String, ImageBitmap>(250)
+
+    /** À appeler dans MikayalaApplication.onCreate. Sans images, tout reste en Noto. */
+    fun init(context: Context) {
+        val map = try {
+            context.assets.open("$DIR/index.txt").bufferedReader().useLines { lines ->
+                lines.map { it.trim() }.filter { it.isNotEmpty() }
+                    .associateBy { f -> f.split('-').filter { it != "fe0f" }.joinToString("-") }
+            }
+        } catch (_: Exception) { emptyMap() }
+        maxLen = map.keys.maxOfOrNull { k -> k.count { it == '-' } + 1 } ?: 1
+        index = map
+    }
+
+    /** Découpe un texte. La somme des « text » redonne exactement le texte d'origine. */
+    fun split(text: String): List<Part> {
+        val idx = index
+        if (idx.isEmpty() || text.none { it.code >= 0x203C || it.code == 0xA9 || it.code == 0xAE })
+            return listOf(Part(text, null))
+        val out = ArrayList<Part>()
+        val plain = StringBuilder()
+        var i = 0
+        while (i < text.length) {
+            val first = text.codePointAt(i)
+            var bestEnd = -1
+            var bestFile: String? = null
+            if (first != 0xFE0F) {
+                val key = StringBuilder()
+                var n = 0
+                var j = i
+                while (j < text.length && n < maxLen) {
+                    val cp = text.codePointAt(j)
+                    j += Character.charCount(cp)
+                    if (cp != 0xFE0F) {
+                        if (n > 0) key.append('-')
+                        key.append(String.format(java.util.Locale.US, "%04x", cp))
+                        n++
+                    }
+                    val file = idx[key.toString()] ?: continue
+                    val end = if (j < text.length && text[j] == '\uFE0F') j + 1 else j
+                    // ©, ™, ↔… restent du texte, sauf si l'emoji est demandé explicitement
+                    if (n == 1 && first < 0x231A && text.indexOf('\uFE0F', i).let { it < 0 || it >= end }) continue
+                    bestEnd = end; bestFile = file
+                }
+            }
+            if (bestFile != null) {
+                if (plain.isNotEmpty()) { out += Part(plain.toString(), null); plain.setLength(0) }
+                out += Part(text.substring(i, bestEnd), bestFile)
+                i = bestEnd
+            } else {
+                plain.appendCodePoint(first)
+                i += Character.charCount(first)
+            }
+        }
+        if (plain.isNotEmpty()) out += Part(plain.toString(), null)
+        return out
+    }
+
+    fun fileFor(emoji: String): String? = split(emoji).singleOrNull()?.file
+
+    fun bitmap(context: Context, file: String): ImageBitmap? = cache.get(file) ?: try {
+        context.assets.open("$DIR/$file.webp").use { android.graphics.BitmapFactory.decodeStream(it) }
+            ?.asImageBitmap()?.also { cache.put(file, it) }
+    } catch (_: Exception) { null }
+}
+
+/** Ajoute du texte en remplaçant les emojis. Les positions (liens, recherche) ne changent pas. */
+fun AnnotatedString.Builder.appendWithAppleEmoji(text: String) {
+    AppleEmoji.split(text).forEach { p ->
+        if (p.file == null) append(p.text) else appendInlineContent(p.file, p.text)
+    }
+}
+
+@Composable
+fun rememberAppleInline(text: String): Map<String, InlineTextContent> {
+    val context = LocalContext.current
+    return remember(text) {
+        AppleEmoji.split(text).mapNotNull { it.file }.distinct().associateWith { file ->
+            InlineTextContent(Placeholder(1.22.em, 1.22.em, PlaceholderVerticalAlign.TextCenter)) {
+                AppleEmoji.bitmap(context, file)?.let {
+                    Image(it, contentDescription = null, modifier = Modifier.fillMaxSize())
+                }
+            }
+        }
+    }
+}
+
+/** Un emoji seul : sélecteur, réactions. */
+@Composable
+fun EmojiGlyph(emoji: String, size: Dp, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val bmp = remember(emoji) { AppleEmoji.fileFor(emoji)?.let { AppleEmoji.bitmap(context, it) } }
+    if (bmp != null) Image(bmp, contentDescription = emoji, modifier = modifier.size(size))
+    else Text(emoji, fontSize = with(LocalDensity.current) { size.toSp() }, modifier = modifier)
+}
+```
+
+## 3.3 Où les utiliser
+
+- `ChatScreen.kt`, bulle de texte : dans le `buildAnnotatedString` de `richText`, remplace `append(content)` par `appendWithAppleEmoji(content)` et donne `inlineContent = rememberAppleInline(message.content)` au composant `Text`. Les liens et la recherche doivent continuer à marcher.
+- Grands emojis (1 à 3 seuls) : affiche des `EmojiGlyph` de 56, 46 et 38 dp. Garde le battement du cœur ❤️.
+- Réactions, choix rapide de réaction, sélecteur d'emojis, citation de réponse, stickers intégrés.
+- Le champ de saisie, le clavier et les notifications gardent le style du téléphone : c'est une limite d'Android, c'est normal.
+
+## 3.4 Icônes des catégories
+
+Dans `EmojiPicker.kt`, `CategoryTab.icon` devient un `ImageVector` (plus un emoji) :
+
+| Catégorie | Icône (`Icons.Outlined`) |
+|---|---|
+| recents | `Schedule` |
+| smileys | `SentimentSatisfiedAlt` |
+| people | `WavingHand` |
+| animals | `Pets` |
+| food | `Restaurant` |
+| activities | `SportsSoccer` |
+| travel | `DirectionsCar` |
+| objects | `Lightbulb` |
+| symbols | `FavoriteBorder` |
+| flags | `OutlinedFlag` |
+
+22 dp, couleur `c.accent` si la catégorie est choisie, sinon `c.textSecondary`. Garde le `contentDescription`.
+
+---
+
+# LOT 4 : PARTIE CYCLE
+
+Reproduis `maquettes-cycle.html`. **Un seul écran, qui suit le thème de l'application** :
+- **thème clair** : maquette A (cercle de perles, blanc et violet) ;
+- **thème sombre** : maquette B (lune, noir et violet) ;
+- **deux onglets** en haut : **« Aujourd'hui »** et **« Calendrier »** (maquette C, avec les couleurs du thème).
+
+Ce style violet est réservé à la partie Cycle : ne change pas les couleurs du reste de l'application.
+
+## 4.1 Calculs : nouveau fichier `util/CycleMath.kt`
+
+Corrige trois erreurs actuelles : « Ovulation » affiché pendant toute la période fertile ; un jour manquant dans « prochaines règles » ; un nouveau cycle inventé quand les règles sont en retard.
+
+```kotlin
+enum class CyclePhase(val label: String) {
+    PERIOD("Règles"), FERTILE("Fenêtre fertile"), OVULATION("Ovulation estimée"),
+    OTHER("Phase calme"), LATE("Règles attendues")
+}
+
+data class CycleDay(val day: Int, val phase: CyclePhase, val daysToPeriod: Int, val daysToOvulation: Int, val lateDays: Int)
+
+object CycleMath {
+    private const val DAY = 86_400_000L
+    /** Numéro de jour local : pas de décalage à minuit ni au changement d'heure. */
+    fun epochDay(ms: Long): Long = (ms + java.util.TimeZone.getDefault().getOffset(ms)).floorDiv(DAY)
+    fun ovulationDay(length: Int) = length - 14
+
+    fun phaseOf(day: Int, length: Int, period: Int): CyclePhase {
+        val ovu = ovulationDay(length)
+        return when {
+            day in 1..period -> CyclePhase.PERIOD
+            day == ovu -> CyclePhase.OVULATION
+            day in (ovu - 5)..(ovu + 1) -> CyclePhase.FERTILE
+            else -> CyclePhase.OTHER
+        }
+    }
+
+    fun today(info: MenstrualCycleInfo, now: Long = System.currentTimeMillis()): CycleDay {
+        val length = info.cycleLengthDays.coerceIn(18, 60)
+        val elapsed = (epochDay(now) - epochDay(info.lastPeriodStartDate)).coerceAtLeast(0).toInt()
+        val day = elapsed + 1
+        if (day > length) return CycleDay(day, CyclePhase.LATE, 0, 0, day - length)
+        val toOvu = (ovulationDay(length) - day).let { if (it >= 0) it else it + length }
+        return CycleDay(day, phaseOf(day, length, info.periodDurationDays), length - day + 1, toOvu, 0)
+    }
+
+    /** Phase d'un jour du calendrier. null = avant les premières règles connues. */
+    fun phaseForDate(info: MenstrualCycleInfo, dateMs: Long): CyclePhase? {
+        val d = epochDay(dateMs)
+        val starts = (info.periodStarts + info.lastPeriodStartDate).map(::epochDay).distinct().sorted()
+        val start = starts.lastOrNull { it <= d } ?: return null
+        val length = info.cycleLengthDays.coerceIn(18, 60)
+        val next = starts.firstOrNull { it > d }
+        val raw = (d - start).toInt()
+        // Cycle passé réel : pas de répétition. Futur : estimation répétée.
+        val day = if (next != null) raw + 1 else raw % length + 1
+        return phaseOf(day, length, info.periodDurationDays)
+    }
+
+    /** Durée moyenne sur les 6 derniers cycles crédibles. null = pas assez de données. */
+    fun averageLength(starts: List<Long>): Int? = starts.map(::epochDay).distinct().sorted()
+        .zipWithNext { a, b -> (b - a).toInt() }.filter { it in 18..45 }.takeLast(6)
+        .takeIf { it.size >= 2 }?.average()?.let { Math.round(it).toInt() }
+}
+```
+Exemple à tester (tests unitaires) : cycle de 28 jours, jour 12 → « Fenêtre fertile », ovulation dans 2 jours, règles dans 17 jours. Jour 28 → règles dans 1 jour. Jour 30 → 2 jours de retard.
+
+Utilise aussi `CycleMath` dans `updateFloCycleSettings` et dans `applyCoupleItems`, à la place des calculs répétés. En cas de retard, écris « Règles attendues depuis X jours », sans rien conclure. Au-delà de 10 jours : « Mets à jour la date de tes dernières règles ».
+
+## 4.2 Vie privée (obligatoire)
+
+**Problème** : l'écran dit que les données « restent sur cet appareil », mais `pushCycle()` envoie tout en clair au serveur et au partenaire, y compris les notes intimes.
+
+Dans `MenstrualCycleInfo`, ajoute (valeurs par défaut pour rester compatible) :
+```kotlin
+val ownerId: String = "",                    // personne à qui appartient ce cycle
+val shareMode: String = "phase",             // "phase" = phase et dates seulement ; "all" = symptômes et notes aussi
+val periodStarts: List<Long> = emptyList()   // historique des débuts de règles
+```
+
+`MikayalaRepository.kt` :
+```kotlin
+private fun pushCycle() {
+    val c = _cycleInfo.value
+    val me = resolveCoupleMembers().first
+    if (me.isBlank() || c.ownerId != me) return // seule la personne concernée publie
+    fun json(i: MenstrualCycleInfo) = localGamesJson.encodeToString(MenstrualCycleInfo.serializer(), i)
+    val withoutLogs = c.copy(dailyLogs = emptyMap())
+    val encrypted = com.example.mikayala.util.E2ECrypto.encrypt(json(if (c.shareMode == "all") c else withoutLogs))
+    // Sans chiffrement disponible, les symptômes et les notes ne partent jamais
+    val payload = if (encrypted != null) org.json.JSONObject().put("e2e", encrypted).toString() else json(withoutLogs)
+    pushCoupleItem("cycle", "cycle", payload)
+}
+
+fun setCycleOwnerToMe() {
+    val me = resolveCoupleMembers().first
+    if (me.isBlank()) return
+    _cycleInfo.value = _cycleInfo.value.copy(ownerId = me)
+    pushCycle() // remplace sur le serveur l'ancienne version non chiffrée
+}
+
+fun setCycleShareMode(mode: String) {
+    _cycleInfo.value = _cycleInfo.value.copy(shareMode = if (mode == "all") "all" else "phase")
+    pushCycle()
+}
+
+fun startPeriod(dateMs: Long) {
+    val c = _cycleInfo.value
+    val starts = (c.periodStarts + c.lastPeriodStartDate.takeIf { c.isConfigured } + dateMs)
+        .filterNotNull().distinctBy(CycleMath::epochDay).sorted().takeLast(24)
+    _cycleInfo.value = c.copy(periodStarts = starts)
+    updateFloCycleSettings(starts.last(), CycleMath.averageLength(starts) ?: c.cycleLengthDays, c.periodDurationDays)
+}
+```
+Dans `updateFloCycleSettings`, si `ownerId` est vide, mets l'identifiant de l'utilisateur courant.
+
+Dans `applyCoupleItems`, cas `"cycle"`, **avant** le recalcul de la phase :
+```kotlin
+val raw = org.json.JSONObject(payload).optString("e2e")
+val clear = if (raw.isBlank()) payload else com.example.mikayala.util.E2ECrypto.decrypt(raw)
+if (clear == null) continue // clé absente : on garde ce qui est affiché
+val received = localGamesJson.decodeFromString(MenstrualCycleInfo.serializer(), clear)
+val local = _cycleInfo.value
+val me = resolveCoupleMembers().first
+// Mon cycle : ce téléphone fait foi. Ne jamais effacer mes notes avec la version partagée, qui ne les contient pas.
+if (local.ownerId.isNotBlank() && local.ownerId == me && local.isConfigured) continue
+val remote = received
+```
+Si `continue` n'est pas possible dans ce `try/when`, utilise une étiquette de boucle ou des `if`.
+
+**Écran** :
+- Si `ownerId` est vide, demande une seule fois : « Ce cycle est : **le mien** / **celui de mon ou ma partenaire** ». « Le mien » appelle `setCycleOwnerToMe()`. L'autre réponse est gardée sur ce téléphone et rend l'écran en lecture seule.
+- Le ou la partenaire voit la phase, les dates estimées et les conseils. Il ou elle ne peut rien modifier et ne voit les symptômes et les notes que si le partage complet est activé.
+- Dans les réglages du cycle : interrupteur **« Partager mes symptômes et mes notes »**, **désactivé par défaut**.
+- Remplace le texte faux par : « La phase et les dates sont partagées avec ton ou ta partenaire. Tes symptômes et tes notes restent privés, sauf si tu actives le partage. »
+- Les deux téléphones doivent avoir cette version : affiche-le dans tes notes de fin de lot.
+
+## 4.3 Couleurs : `ui/screens/couple/cycle/CyclePalette.kt`
+
+```kotlin
+@Immutable
+data class CyclePalette(
+    val isDark: Boolean, val bg: Color, val card: Color, val text: Color, val muted: Color, val line: Color,
+    val accent: Color, val onAccent: Color, val soft: Color, val period: Color, val fertile: Color, val ovulation: Color
+)
+val CycleLight = CyclePalette(false, Color(0xFFF8F6FE), Color.White, Color(0xFF1A1625), Color(0xFF645D75), Color(0xFFE4DCF5),
+    Color(0xFF7C3AED), Color.White, Color(0xFFEDE6FE), Color(0xFFD6336C), Color(0xFFA78BFA), Color(0xFF5B21B6))
+val CycleDark = CyclePalette(true, Color(0xFF0D0916), Color(0xFF1A1329), Color(0xFFF5F1FF), Color(0xFFB3A7CF), Color(0xFF30254A),
+    Color(0xFFA988FF), Color(0xFF160D2B), Color(0xFF2B1F4B), Color(0xFFFF7AA8), Color(0xFF8B6CF0), Color(0xFFE2D4FF))
+val LocalCyclePalette = staticCompositionLocalOf { CycleLight }
+
+@Composable
+fun CycleTheme(content: @Composable () -> Unit) =
+    CompositionLocalProvider(LocalCyclePalette provides if (MikayalaColors.isDark) CycleDark else CycleLight, content = content)
+```
+
+## 4.4 Le cercle : `CycleRing.kt`
+
+```kotlin
+@Composable
+fun CycleRing(today: CycleDay, length: Int, period: Int, modifier: Modifier = Modifier, center: @Composable () -> Unit) {
+    val p = LocalCyclePalette.current
+    val context = LocalContext.current
+    val animated = remember {
+        android.provider.Settings.Global.getFloat(context.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) > 0f
+    }
+    val reveal = remember { Animatable(if (animated) 0f else 1f) }
+    LaunchedEffect(Unit) { reveal.animateTo(1f, tween(700, easing = FastOutSlowInEasing)) }
+    val pulse = if (animated) rememberInfiniteTransition(label = "cycle").animateFloat(
+        1f, 1.18f, infiniteRepeatable(tween(1300, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "pulse"
+    ) else remember { mutableFloatStateOf(1f) }
+
+    fun color(day: Int) = when (CycleMath.phaseOf(day, length, period)) {
+        CyclePhase.PERIOD -> p.period
+        CyclePhase.OVULATION -> p.ovulation
+        CyclePhase.FERTILE -> p.fertile
+        else -> if (p.isDark) p.line else Color(0xFFDDD3F5)
+    }
+
+    Box(modifier.size(236.dp), contentAlignment = Alignment.Center) {
+        // Les animations sont lues dans le dessin seulement : aucune recomposition
+        Canvas(Modifier.fillMaxSize()) {
+            val c = this.center
+            val r = size.minDimension / 2 - 14.dp.toPx()
+            fun at(day: Int): Offset {
+                val a = Math.toRadians(-90.0 + (day - 1) * 360.0 / length)
+                return Offset(c.x + r * kotlin.math.cos(a).toFloat(), c.y + r * kotlin.math.sin(a).toFloat())
+            }
+            val current = today.day.coerceIn(1, length)
+            if (p.isDark) {
+                drawCircle(
+                    Brush.radialGradient(listOf(Color(0xFF5A3AA8), Color(0xFF1F1440)),
+                        center = Offset(c.x - r * .22f, c.y - r * .32f), radius = r * 1.25f),
+                    radius = (r - 18.dp.toPx()) * (0.985f + 0.015f * pulse.value), center = c
+                )
+                val step = 360f / length
+                for (d in 1..(length * reveal.value).toInt()) drawArc(
+                    color(d), -90f + (d - 1) * step - step / 2, step + .6f, false,
+                    topLeft = Offset(c.x - r, c.y - r), size = Size(r * 2, r * 2),
+                    style = Stroke(9.dp.toPx(), cap = StrokeCap.Butt)
+                )
+                drawCircle(p.accent.copy(alpha = .35f), 13.dp.toPx() * pulse.value, at(current))
+                drawCircle(Color.White, 9.dp.toPx(), at(current))
+            } else {
+                for (d in 1..(length * reveal.value).toInt()) if (d != current)
+                    drawCircle(color(d), (if (d == CycleMath.ovulationDay(length)) 8 else 6).dp.toPx(), at(d))
+                drawCircle(p.accent.copy(alpha = .22f), 14.dp.toPx() * pulse.value, at(current))
+                drawCircle(p.accent, 12.dp.toPx(), at(current))
+            }
+        }
+        center()
+    }
+}
+```
+Au centre : la phase, **« Jour 12 »** en 38 sp, « sur 28 jours », puis une pastille « Ovulation dans 2 jours » ou « Règles dans X jours ». Le contenu doit aussi être lisible par TalkBack.
+
+## 4.5 Onglet « Aujourd'hui », dans cet ordre
+
+1. Titre « Mon cycle » et bouton réglages. Semaine en cours (7 jours, aujourd'hui en violet plein, ovulation en pointillés).
+2. Le cercle.
+3. Deux cartes : « Prochaines règles : dans 17 jours » et « Ovulation estimée : 1er janvier ».
+4. « Comment tu te sens ? » : Bien, Crampes, Énergie, Fatigue, Autre, avec des **icônes vectorielles, pas d'emojis**. Un appui enregistre pour aujourd'hui, un second enlève.
+5. Bouton plein **« Noter ma journée »**.
+6. Bouton **« Mes règles ont commencé »** (visible en fin de cycle ou en cas de retard, toujours présent dans les réglages), avec choix de la date et confirmation.
+7. Bouton contour **« J'ai besoin de toi »**.
+8. Conseils du moment, puis l'avertissement actuel, **à garder** : ce sont des estimations, ni un avis médical ni une méthode de contraception.
+
+**« J'ai besoin de toi »** : retire `CycleNotesCard` du haut de l'écran. Le bouton ouvre un `ModalBottomSheet` avec **toute** la liste `CYCLE_NOTE_PRESETS`, un champ pour écrire son propre mot, et le bouton de vibration (il sera ajouté au lot 7 : n'affiche pas de bouton vide avant). L'envoi passe toujours par `repository.sendPartnerNote(text)`. Affiche « Envoyé » et ferme la fenêtre.
+
+**« Noter ma journée »** : `ModalBottomSheet` pour aujourd'hui ou un jour passé : flux (aucun, léger, moyen, abondant), humeur, symptômes, eau, intimité, note. Cibles d'au moins 44 dp, texte d'au moins 13 sp.
+
+## 4.6 Onglet « Calendrier »
+
+- Bandeau violet en haut : petit anneau avec le jour, phase, prochaines dates.
+- Mois avec flèches et glissement, **semaine commençant le lundi**, bouton « Aujourd'hui ».
+- Couleurs avec `CycleMath.phaseForDate` : règles en rose, fenêtre fertile en violet doux, ovulation en contour, aujourd'hui en violet plein. **Les jours futurs sont plus clairs** : ce sont des estimations.
+- Un point sous les jours qui ont une note. Toucher un jour ouvre son résumé, et sa modification si le cycle m'appartient.
+- Légende, puis historique : dates et durées des derniers cycles, durée moyenne.
+
+## 4.7 À nettoyer
+
+- Retire le titre « CYCLE & FERTILITÉ (STYLE FLO) », les mentions de « Flo » et « prédictions exactes » (écris « estimations »).
+- Remplace les emojis qui servent d'icônes (💧 ❤️ 💡 💆) par des icônes vectorielles.
+- Les anciennes humeurs enregistrées avec emoji doivent rester lisibles.
+- Découpe `FloCycleTrackerView.kt` (858 lignes) en petits fichiers dans `ui/screens/couple/cycle/`.
+- Animations légères, désactivées si le téléphone a coupé les animations.
+
+---
+
+# LOT 5 : PHOTOS, VIDÉOS ET CAMÉRA
+
+Modèles : **WhatsApp et Telegram, les deux**, pour la visionneuse, l'éditeur photo, l'éditeur vidéo et la caméra. Moins de boutons, mais tout ce qui reste marche vraiment.
+
+## 5.1 Voir les photos et vidéos reçues (`ui/chat/MediaViewerDialog.kt`)
+
+**Problèmes actuels** : 5 gros boutons en bas et deux bandeaux cachent l'image en permanence ; quand la photo est agrandie, impossible de passer à la suivante ; le zoom ne suit pas les doigts ; la photo suivante se charge seulement une fois affichée.
+
+### L'écran
+- La photo s'ouvre **seule, entière, sur fond noir : aucun bouton par-dessus**.
+- **Un appui** affiche les barres, un autre les cache (fondu de 150 ms). `var chromeVisible by remember { mutableStateOf(false) }`.
+- **En haut** : retour, nom et date, « 3 / 12 », puis **trois points**.
+- **En bas, seulement l'essentiel** : Répondre, ❤️, Partager. Icônes de 24 dp sans gros rond. Au-dessus : la légende (2 lignes, extensible) et une bande de miniatures de 44 dp pour passer vite d'une photo à l'autre.
+- **Trois points** (menu déroulant) : Enregistrer dans la galerie, Mettre dans le coffre, Modifier et renvoyer (photos), Voir dans la discussion, Supprimer (avec la confirmation existante).
+- Garde les fonctions actuelles `requestSave`, `performShare`, `onReply`, `onReactHeart`, `onSaveToVault`. Ajoute `onEdit`, `onShowInChat` et `onDelete`.
+
+### Glisser et zoomer
+```kotlin
+@Stable
+class PhotoZoomState {
+    var scale by mutableFloatStateOf(1f); private set
+    var offset by mutableStateOf(Offset.Zero); private set
+    var box by mutableStateOf(Size.Zero)
+    var image by mutableStateOf(Size.Zero) // taille réelle de l'image
+    val zoomed get() = scale > 1.02f
+
+    private fun clamp(o: Offset, s: Float): Offset {
+        if (box.width <= 0f || image.width <= 0f || image.height <= 0f) return Offset.Zero
+        val fit = minOf(box.width / image.width, box.height / image.height)
+        val mx = ((image.width * fit * s - box.width) / 2f).coerceAtLeast(0f)
+        val my = ((image.height * fit * s - box.height) / 2f).coerceAtLeast(0f)
+        return Offset(o.x.coerceIn(-mx, mx), o.y.coerceIn(-my, my))
+    }
+    /** Le point entre les doigts reste sous les doigts. */
+    fun zoomBy(centroid: Offset, pan: Offset, zoom: Float) {
+        val next = (scale * zoom).coerceIn(1f, 5f)
+        val c = centroid - Offset(box.width / 2f, box.height / 2f)
+        offset = clamp(c - (c - offset) * (next / scale) + pan, next)
+        scale = next
+    }
+    /** false = bord atteint : le geste passe à la photo suivante. */
+    fun panBy(pan: Offset): Boolean {
+        val next = clamp(offset + pan, scale)
+        val moved = next - offset
+        offset = next
+        return kotlin.math.abs(pan.x) <= kotlin.math.abs(pan.y) || kotlin.math.abs(moved.x) >= kotlin.math.abs(pan.x) * 0.5f
+    }
+    fun reset() { scale = 1f; offset = Offset.Zero }
+    suspend fun toggle(tap: Offset) {
+        val s0 = scale; val o0 = offset
+        val s1 = if (zoomed) 1f else 2.5f
+        val c = tap - Offset(box.width / 2f, box.height / 2f)
+        val o1 = if (s1 == 1f) Offset.Zero else clamp(c - (c - o0) * (s1 / s0), s1)
+        animate(0f, 1f, animationSpec = tween(220, easing = FastOutSlowInEasing)) { t, _ ->
+            scale = s0 + (s1 - s0) * t; offset = o0 + (o1 - o0) * t
+        }
+    }
+}
+
+@Composable
+internal fun ZoomablePhoto(
+    model: Any?, isCurrentPage: Boolean, onTap: () -> Unit, onZoomed: (Boolean) -> Unit,
+    onError: () -> Unit, onSuccess: () -> Unit
+) {
+    val z = remember { PhotoZoomState() }
+    val scope = rememberCoroutineScope()
+    val tap by rememberUpdatedState(onTap)
+    LaunchedEffect(isCurrentPage) { if (!isCurrentPage) z.reset() }
+    LaunchedEffect(z.zoomed, isCurrentPage) { if (isCurrentPage) onZoomed(z.zoomed) }
+    AsyncImage(
+        model = model, contentDescription = "Photo", contentScale = ContentScale.Fit,
+        onError = { onError() },
+        onSuccess = { st -> z.image = st.painter.intrinsicSize; onSuccess() },
+        modifier = Modifier.fillMaxSize()
+            .onSizeChanged { z.box = Size(it.width.toFloat(), it.height.toFloat()) }
+            .pointerInput(Unit) {
+                detectTapGestures(onTap = { tap() }, onDoubleTap = { p -> scope.launch { z.toggle(p) } })
+            }
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    do {
+                        val e = awaitPointerEvent()
+                        if (e.changes.count { it.pressed } >= 2) {
+                            z.zoomBy(e.calculateCentroid(useCurrent = false), e.calculatePan(), e.calculateZoom())
+                            e.changes.forEach { it.consume() }
+                        } else if (z.zoomed && z.panBy(e.calculatePan())) {
+                            e.changes.forEach { if (it.positionChanged()) it.consume() }
+                        }
+                    } while (e.changes.any { it.pressed })
+                }
+            }
+            .graphicsLayer {
+                scaleX = z.scale; scaleY = z.scale
+                translationX = z.offset.x; translationY = z.offset.y
+            }
+    )
+}
+```
+Si `calculateCentroid` rend `Offset.Unspecified`, ignore cet événement.
+
+- `HorizontalPager` : `key = { items[it].id }`, `beyondViewportPageCount = 1` (voisines déjà chargées), `pageSpacing = 16.dp`, `userScrollEnabled` toujours vrai.
+- **Jamais d'écran noir pendant le chargement** : affiche d'abord l'image de la bulle avec `placeholderMemoryCacheKey(storagePath)`, puis la grande (`size(2560)`, `memoryCacheKey("$storagePath#full")`, `diskCacheKey(storagePath)`).
+- Glisser vers le bas **ou vers le haut** ferme : l'image suit le doigt, rétrécit un peu et le fond devient transparent. Lâchée avant 120 dp et sans vitesse, elle revient avec un ressort.
+- Ouverture : zoom léger de 0,92 à 1 avec fondu (180 ms). Si les animations du téléphone sont coupées : ouverture directe.
+- Garde les barres hors de l'encoche et de la barre de navigation.
+
+### Vidéos
+- Passe `ViewerVideoPage` en `internal`. Hors de la page affichée, montre la **miniature**, pas du noir.
+- Un seul lecteur actif. Commandes simples : lecture/pause au centre, barre de progression, durée, son. Elles apparaissent et disparaissent **avec** les barres (`chromeVisible`), jamais l'une sur l'autre.
+- Double appui à gauche ou à droite : reculer ou avancer de 10 s. Pause quand l'application passe en arrière-plan. L'écran reste allumé pendant la lecture.
+
+### Dans la discussion
+- Bulles photo et vidéo : garde les proportions de l'image (limites 3:4 à 16:9), coins arrondis, place réservée pendant le chargement pour que la liste ne saute pas. Pour une vidéo : miniature, durée et bouton lecture.
+- Plusieurs photos envoyées ensemble : garde `AlbumMessageItem`. Toucher la 3e photo ouvre **la 3e**, et glisser suit l'ordre de la discussion.
+
+## 5.2 Éditeur photo : trier et réparer
+
+**Problèmes actuels** dans `ui/media/photo/` :
+- il n'y a **aucun cadre de recadrage** : seulement 5 formats, qui changent la taille de l'aperçu, et un découpage automatique au centre ;
+- la gomme efface aussi la photo (elle fait des trous transparents) ;
+- le texte et les emojis ne sont pas envoyés à l'endroit ni à la taille affichés ;
+- le flou n'est pas visible pendant l'édition (seulement des cercles), et un seul geste crée des dizaines d'étapes à annuler ;
+- deux écrans à la suite avant l'envoi.
+
+**Supprime** seulement : Rétablir, Réinitialiser et `PhotoPreviewScreen.kt`. **Garde tous les outils**, mais range-les mieux et répare-les.
+
+**Garde un seul écran**, simple comme WhatsApp et fluide comme Telegram :
+- **en haut** : fermer, annuler la dernière action (visible seulement s'il y en a une), puis **HD, Recadrer, Stickers, Texte, Dessin** ;
+- **au centre** : la photo entière, jamais cachée par les boutons ;
+- **en bas** : un petit bouton **Filtres**, puis légende, vue unique « 1 », envoyer. **Un seul appui envoie.**
+- un seul panneau ouvert à la fois. Pendant le dessin ou le recadrage, la légende et les autres boutons se cachent.
+
+### Le vrai recadrage : nouveau fichier `ui/media/crop/CropScreen.kt` (photo **et** vidéo)
+Un cadre avec 4 coins, 4 côtés, une grille de tiers, et l'extérieur assombri. On tire un coin ou un côté, ou on déplace le cadre avec un doigt à l'intérieur.
+
+```kotlin
+enum class CropHandle(val left: Boolean = false, val top: Boolean = false, val right: Boolean = false, val bottom: Boolean = false) {
+    TL(left = true, top = true), TR(top = true, right = true), BL(left = true, bottom = true), BR(right = true, bottom = true),
+    L(left = true), T(top = true), R(right = true), B(bottom = true), MOVE;
+    val isCorner get() = (left || right) && (top || bottom)
+}
+
+/** Calculs purs, à tester. Rect en fractions de l'image (0 à 1). ratio = largeur/hauteur en fractions. */
+object CropMath {
+    private const val MIN = 0.08f
+    fun full() = Rect(0f, 0f, 1f, 1f)
+    fun centered(ratio: Float): Rect {
+        val w = minOf(1f, ratio); val h = w / ratio
+        return Rect((1 - w) / 2, (1 - h) / 2, (1 + w) / 2, (1 + h) / 2)
+    }
+    fun drag(r: Rect, h: CropHandle, dx: Float, dy: Float, ratio: Float?): Rect {
+        if (h == CropHandle.MOVE) return r.translate(dx.coerceIn(-r.left, 1f - r.right), dy.coerceIn(-r.top, 1f - r.bottom))
+        val l = if (h.left) (r.left + dx).coerceIn(0f, r.right - MIN) else r.left
+        val rr = if (h.right) (r.right + dx).coerceIn(r.left + MIN, 1f) else r.right
+        val t = if (h.top) (r.top + dy).coerceIn(0f, r.bottom - MIN) else r.top
+        val b = if (h.bottom) (r.bottom + dy).coerceIn(r.top + MIN, 1f) else r.bottom
+        if (ratio == null) return Rect(l, t, rr, b)
+        if (!h.isCorner) return r
+        val maxW = minOf(if (h.left) r.right else 1f - r.left, (if (h.top) r.bottom else 1f - r.top) * ratio)
+        val w = (if (h.left) r.right - l else rr - r.left).coerceIn(minOf(MIN, maxW), maxW)
+        val hh = w / ratio
+        return Rect(
+            if (h.left) r.right - w else r.left, if (h.top) r.bottom - hh else r.top,
+            if (h.left) r.right else r.left + w, if (h.top) r.bottom else r.top + hh
+        )
+    }
+}
+
+// Ordre : miroir, puis rotation (sens horaire), puis cadre
+data class CropResult(val rect: Rect, val quarterTurns: Int, val mirrored: Boolean = false)
+
+fun Bitmap.mirror(on: Boolean): Bitmap = if (!on) this else
+    Bitmap.createBitmap(this, 0, 0, width, height, Matrix().apply { postScale(-1f, 1f) }, true)
+
+fun Bitmap.quarterTurn(turns: Int): Bitmap = if (turns % 4 == 0) this else
+    Bitmap.createBitmap(this, 0, 0, width, height, Matrix().apply { postRotate(90f * (turns % 4)) }, true)
+
+fun Bitmap.cropTo(r: Rect): Bitmap {
+    val x = (r.left * width).roundToInt().coerceIn(0, width - 1)
+    val y = (r.top * height).roundToInt().coerceIn(0, height - 1)
+    return Bitmap.createBitmap(this, x, y,
+        (r.width * width).roundToInt().coerceIn(1, width - x), (r.height * height).roundToInt().coerceIn(1, height - y))
+}
+
+@Composable
+fun CropScreen(source: Bitmap, allowMirror: Boolean, onCancel: () -> Unit, onDone: (CropResult) -> Unit) {
+    var turns by remember { mutableIntStateOf(0) }
+    var mirrored by remember { mutableStateOf(false) }
+    val bmp = remember(source, turns, mirrored) { source.mirror(mirrored).quarterTurn(turns) }
+    var crop by remember(bmp) { mutableStateOf(CropMath.full()) }
+    var ratio by remember(bmp) { mutableStateOf<Float?>(null) }
+
+    Column(Modifier.fillMaxSize().background(Color.Black).statusBarsPadding().navigationBarsPadding()) {
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().padding(28.dp), contentAlignment = Alignment.Center) {
+            val d = LocalDensity.current
+            val fit = minOf(constraints.maxWidth / bmp.width.toFloat(), constraints.maxHeight / bmp.height.toFloat())
+            val w = bmp.width * fit; val h = bmp.height * fit
+            Box(Modifier.size(with(d) { w.toDp() }, with(d) { h.toDp() })) {
+                Image(bmp.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds)
+                Canvas(
+                    Modifier.fillMaxSize().pointerInput(bmp, w, h) {
+                        val reach = 32.dp.toPx()
+                        var active: CropHandle? = null
+                        detectDragGestures(
+                            onDragStart = { p ->
+                                val r = Rect(crop.left * w, crop.top * h, crop.right * w, crop.bottom * h)
+                                val points = mapOf(
+                                    CropHandle.TL to r.topLeft, CropHandle.TR to r.topRight,
+                                    CropHandle.BL to r.bottomLeft, CropHandle.BR to r.bottomRight
+                                ) + if (ratio == null) mapOf(
+                                    CropHandle.L to r.centerLeft, CropHandle.R to r.centerRight,
+                                    CropHandle.T to r.topCenter, CropHandle.B to r.bottomCenter
+                                ) else emptyMap()
+                                val near = points.minByOrNull { (_, q) -> (q - p).getDistance() }
+                                active = when {
+                                    near != null && (near.value - p).getDistance() <= reach -> near.key
+                                    r.contains(p) -> CropHandle.MOVE
+                                    else -> null
+                                }
+                            },
+                            onDragEnd = { active = null }, onDragCancel = { active = null }
+                        ) { change, drag ->
+                            active?.let { change.consume(); crop = CropMath.drag(crop, it, drag.x / w, drag.y / h, ratio) }
+                        }
+                    }
+                ) {
+                    val r = Rect(crop.left * size.width, crop.top * size.height, crop.right * size.width, crop.bottom * size.height)
+                    clipRect(r.left, r.top, r.right, r.bottom, ClipOp.Difference) { drawRect(Color.Black.copy(alpha = .6f)) }
+                    for (i in 1..2) {
+                        val x = r.left + r.width * i / 3; val y = r.top + r.height * i / 3
+                        drawLine(Color.White.copy(alpha = .4f), Offset(x, r.top), Offset(x, r.bottom), 1f)
+                        drawLine(Color.White.copy(alpha = .4f), Offset(r.left, y), Offset(r.right, y), 1f)
+                    }
+                    drawRect(Color.White, r.topLeft, r.size, style = Stroke(1.5.dp.toPx()))
+                    val s = 4.dp.toPx(); val len = minOf(22.dp.toPx(), r.width / 3, r.height / 3)
+                    listOf(r.topLeft to Offset(1f, 1f), r.topRight to Offset(-1f, 1f),
+                        r.bottomLeft to Offset(1f, -1f), r.bottomRight to Offset(-1f, -1f)).forEach { (p, k) ->
+                        drawLine(Color.White, p, p + Offset(len * k.x, 0f), s, StrokeCap.Round)
+                        drawLine(Color.White, p, p + Offset(0f, len * k.y), s, StrokeCap.Round)
+                    }
+                }
+            }
+        }
+        // Barre du bas : Annuler | Pivoter | Miroir (si allowMirror) | Format | Terminé
+        // Miroir : mirrored = !mirrored
+        // Pivoter : turns = (turns + 1) % 4
+        // Format (petit menu) : Libre, Original, Carré, 4:5, 9:16, 16:9
+        //   Libre -> ratio = null ; Original -> ratio = 1f ; sinon ratio = format * bmp.height / bmp.width
+        //   puis crop = ratio?.let(CropMath::centered) ?: CropMath.full()
+        // Terminé : onDone(CropResult(crop, turns, mirrored))
+    }
+}
+```
+Écris la barre du bas à la place des commentaires. Ajoute un test : après 1 000 gestes au hasard, le cadre reste dans l'image et garde son format.
+
+« Terminé » remplace la photo de travail par `source.mirror(mirrored).quarterTurn(turns).cropTo(rect)`. L'original reste en mémoire pour pouvoir annuler. Mesure d'abord la mémoire : photo de travail de 2560 px maximum, et pas plus de 2 images gardées dans l'historique.
+
+### Dessin, texte, emoji
+- Enregistre toutes les positions **en fractions de l'image** (0 à 1), l'épaisseur et la taille du texte en fraction de sa largeur. La même formule sert à l'écran et au rendu : **ce que je vois est ce qui part**.
+- Position = **centre** de l'élément. Dans `PhotoRenderer`, centre le texte avec `Paint.fontMetrics` et `measureText`.
+- Si je recadre après avoir dessiné, les éléments restent au bon endroit : `x' = (x - rect.left) / rect.width`, `y' = (y - rect.top) / rect.height`. Avant cela, si l'image est en miroir : `(x, y) -> (1 - x, y)`, puis pour chaque quart de tour : `(x, y) -> (1 - y, x)`.
+- Texte et emojis : un doigt déplace, deux doigts agrandissent et tournent. Une corbeille apparaît en bas pendant le déplacement.
+- Dessin : 8 couleurs, 3 épaisseurs, gomme. Dessine les traits dans un calque séparé (`canvas.saveLayer` … `restore`) : la gomme efface **les traits, pas la photo**.
+- **Entourer quelque chose** : le trait du doigt doit être lisse et précis, sans retard.
+- **Stickers** : les emojis actuels, plus « Mes stickers » de l'application (ceux importés de WhatsApp aussi). Un sticker animé devient fixe sur une photo.
+- Les emojis utilisent `AppleEmoji` (lot 3), à l'écran et au rendu.
+
+### Filtres et réglages
+- Le bouton **Filtres** (ou glisser la photo vers le haut) ouvre une bande de petites images : Normal, Noir et blanc, Chaud, Froid. Chaque vignette montre **ma photo** avec le filtre.
+- Un second onglet **Réglages** : Lumière, Contraste, Couleur. Trois curseurs, double appui pour remettre à zéro.
+- Garde `createAdjustedColorMatrix` pour l'écran **et** pour le rendu : même résultat. Les filtres changent la photo, pas les dessins, les textes ni les stickers.
+
+### Flou (pour cacher un visage ou un numéro)
+Dans l'outil Dessin, le flou est un pinceau à côté des couleurs, comme sur WhatsApp. On voit le vrai flou **pendant** qu'on passe le doigt. Un geste = une étape à annuler. Remplace `BlurArea` par un trait `DrawPathItem` avec `isBlur = true`. L'intensité est fixe et forte : supprime son curseur, garde les 3 épaisseurs.
+
+```kotlin
+/** Copie très floue de la photo, calculée une fois après chaque recadrage. */
+fun strongBlur(src: Bitmap): Bitmap {
+    val k = 28f / maxOf(src.width, src.height)
+    val tiny = Bitmap.createScaledBitmap(src, (src.width * k).toInt().coerceAtLeast(2), (src.height * k).toInt().coerceAtLeast(2), true)
+    return Bitmap.createScaledBitmap(tiny, (src.width / 4).coerceAtLeast(2), (src.height / 4).coerceAtLeast(2), true)
+}
+
+/** Même fonction pour l'aperçu et l'image envoyée. path est déjà à la taille de « area ». */
+fun drawBlurStrokes(canvas: android.graphics.Canvas, area: RectF, blurred: Bitmap, strokes: List<Pair<android.graphics.Path, Float>>, colors: ColorFilter?) {
+    if (strokes.isEmpty()) return
+    val layer = canvas.saveLayer(area, null)
+    val pen = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
+    }
+    strokes.forEach { (path, width) -> pen.strokeWidth = width; canvas.drawPath(path, pen) }
+    canvas.drawBitmap(blurred, null, area, Paint(Paint.FILTER_BITMAP_FLAG).apply {
+        xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN); colorFilter = colors
+    })
+    canvas.restoreToCount(layer)
+}
+```
+Ordre du rendu : photo avec filtre, flou, dessins, puis textes et stickers.
+
+## 5.3 Plusieurs photos ou vidéos
+
+Aujourd'hui, choisir plusieurs éléments les envoie tout de suite, sans aperçu. Ouvre plutôt le même écran :
+- on glisse d'un élément à l'autre, avec une bande de miniatures en bas ;
+- chaque photo peut être modifiée, chaque vidéo coupée, et un élément peut être retiré ;
+- une légende par élément, un seul choix HD, un seul bouton envoyer avec le nombre ;
+- l'ordre choisi est gardé. Un élément non modifié n'est pas recompressé deux fois.
+
+Réutilise `sendMediaBatch` en lui passant une liste `OutgoingDraft(uri, isVideo, editedFile, caption)` et `hd`. L'envoi continue si je quitte l'écran.
+
+## 5.4 Qualité
+
+| Choix | Photo | Vidéo |
+|---|---|---|
+| Économie | 1280 px, qualité 72 | 480p, 1,2 Mbit/s |
+| Standard | 1600 px, qualité 80 | 720p, 2,5 Mbit/s |
+| HD | 2560 px, qualité 88 | 1080p, 6 Mbit/s |
+
+- Le bouton **HD** ouvre ce petit choix, avec le poids estimé pour une vidéo (« environ 12 Mo »).
+- Le choix du départ vient de `photoUploadQuality`. Changer ici ne modifie que cet envoi.
+- Ne jamais agrandir une image ou une vidéo plus petite.
+
+## 5.5 Éditeur vidéo : réparer
+
+**Problème actuel** : l'écran propose recadrer, pivoter et texte, mais `VideoExporter` **les ignore**. Il coupe seulement la vidéo et enlève le son. L'aperçu est aussi forcé en 16:9.
+
+**Supprime** le texte sur la vidéo et `VideoPreviewScreen.kt`. **Un seul écran** : bande d'images en haut avec deux poignées pour couper, lecteur au centre avec les vraies proportions, puis légende, vue unique et envoyer. Boutons du haut : **HD, Recadrer (avec pivoter), Couper le son**. Remplace `VideoView` par ExoPlayer. « Recadrer » ouvre `CropScreen` avec une image de la vidéo et `allowMirror = false`.
+
+`libs.versions.toml` : `androidx-media3-transformer = { module = "androidx.media3:media3-transformer", version.ref = "media3" }` et `androidx-media3-effect = { module = "androidx.media3:media3-effect", version.ref = "media3" }`, puis les deux `implementation`.
+
+```kotlin
+enum class SendQuality(val shortSide: Int, val videoBitrate: Int) { LOW(480, 1_200_000), STANDARD(720, 2_500_000), HD(1080, 6_000_000) }
+
+@androidx.annotation.OptIn(UnstableApi::class)
+object VideoTranscoder {
+    private const val MAX_BYTES = 47L * 1024 * 1024 // le serveur refuse au-delà de 50 Mo
+
+    fun bitrateFor(q: SendQuality, durationMs: Long): Int {
+        val seconds = (durationMs / 1000.0).coerceAtLeast(1.0)
+        return minOf(q.videoBitrate.toDouble(), MAX_BYTES * 8 / seconds - 160_000).toInt()
+    }
+
+    /** width et height : taille affichée de la vidéo d'origine (rotation du téléphone déjà prise en compte). */
+    suspend fun export(
+        context: Context, input: Uri, startMs: Long, endMs: Long, mute: Boolean,
+        crop: CropResult?, width: Int, height: Int, quality: SendQuality, onProgress: (Int) -> Unit
+    ): File? = withContext(Dispatchers.Main) {
+        val bitrate = bitrateFor(quality, endMs - startMs)
+        if (bitrate < 300_000) return@withContext null // trop longue pour 50 Mo : demander de la couper
+        val out = File(context.cacheDir, "video_${UUID.randomUUID()}.mp4")
+        val turns = (crop?.quarterTurns ?: 0) % 4
+        val r = crop?.rect ?: Rect(0f, 0f, 1f, 1f)
+        val rw = (if (turns % 2 == 0) width else height) * r.width
+        val rh = (if (turns % 2 == 0) height else width) * r.height
+        val effects = mutableListOf<Effect>()
+        // Media3 tourne dans le sens inverse des aiguilles d'une montre
+        if (turns != 0) effects += ScaleAndRotateTransformation.Builder().setRotationDegrees((360 - 90 * turns).toFloat()).build()
+        if (r != Rect(0f, 0f, 1f, 1f)) effects += Crop(r.left * 2 - 1, r.right * 2 - 1, 1 - r.bottom * 2, 1 - r.top * 2)
+        val short = minOf(rw, rh)
+        val scale = minOf(1f, quality.shortSide / short)
+        effects += Presentation.createForHeight(((rh * scale).toInt() / 2 * 2).coerceAtLeast(2))
+
+        val item = EditedMediaItem.Builder(
+            MediaItem.Builder().setUri(input).setClippingConfiguration(
+                MediaItem.ClippingConfiguration.Builder().setStartPositionMs(startMs).setEndPositionMs(endMs).build()
+            ).build()
+        ).setRemoveAudio(mute).setEffects(Effects(emptyList(), effects)).build()
+
+        val result = CompletableDeferred<Boolean>()
+        val transformer = Transformer.Builder(context)
+            .setVideoMimeType(MimeTypes.VIDEO_H264).setAudioMimeType(MimeTypes.AUDIO_AAC)
+            .setEncoderFactory(
+                DefaultEncoderFactory.Builder(context)
+                    .setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder().setBitrate(bitrate).build()).build()
+            )
+            .addListener(object : Transformer.Listener {
+                override fun onCompleted(composition: Composition, exportResult: ExportResult) { result.complete(true) }
+                override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
+                    Log.e("VideoTranscoder", "Export : ${exportException.errorCodeName}", exportException)
+                    result.complete(false)
+                }
+            }).build()
+        var ok = false
+        try {
+            transformer.start(item, out.absolutePath)
+            val holder = ProgressHolder()
+            while (!result.isCompleted) {
+                if (transformer.getProgress(holder) == Transformer.PROGRESS_STATE_AVAILABLE) onProgress(holder.progress)
+                delay(200)
+            }
+            ok = result.await() && out.length() in 1..(50L * 1024 * 1024)
+        } finally {
+            if (!result.isCompleted) transformer.cancel()
+            if (!ok) out.delete()
+        }
+        if (ok) out else null
+    }
+}
+```
+- Affiche la progression en pourcentage et un bouton « Annuler ».
+- Si l'export échoue **et** qu'il n'y a ni recadrage ni rotation, utilise l'ancien `VideoExporter` (découpe seule) si le résultat fait moins de 50 Mo. Sinon, dis-le clairement. **N'envoie jamais une vidéo différente de ce que j'ai choisi.**
+- Vidéo non modifiée, HD, MP4 et de moins de 50 Mo : envoie-la telle quelle.
+- Une vidéo choisie de plus de 50 Mo n'est plus refusée d'avance : elle est d'abord compressée. `copyUriToOutgoingFile` ne doit donc recevoir que le résultat.
+- Garde l'image de miniature et la durée actuelles.
+
+## 5.6 Caméra (`InAppCameraCaptureDialog.kt`)
+
+**Bug majeur** : le mode vidéo **n'enregistre rien**. Il affiche un chronomètre, puis crée un fichier vide. Répare-le avec CameraX.
+
+`libs.versions.toml` : `androidx-camera-video = { module = "androidx.camera:camera-video", version.ref = "camerax" }`, puis `implementation`.
+
+```kotlin
+// Liaison selon le mode : certains téléphones refusent aperçu + photo + vidéo ensemble
+val recorder = Recorder.Builder()
+    .setQualitySelector(QualitySelector.fromOrderedList(
+        listOf(Quality.HD, Quality.SD), FallbackStrategy.lowerQualityOrHigherThan(Quality.SD)))
+    .build()
+val videoCapture = VideoCapture.withOutput(recorder)
+provider.unbindAll()
+val camera = if (mode == CameraCaptureMode.VIDEO)
+    provider.bindToLifecycle(lifecycleOwner, selector, preview, videoCapture)
+else provider.bindToLifecycle(lifecycleOwner, selector, preview, imageCapture)
+
+// Enregistrement
+@SuppressLint("MissingPermission")
+fun startRecording() {
+    val file = File(context.cacheDir, "camera_${System.currentTimeMillis()}.mp4")
+    val prepared = videoCapture.output.prepareRecording(context, FileOutputOptions.Builder(file).build())
+    recording = (if (hasAudioPermission) prepared.withAudioEnabled() else prepared)
+        .start(ContextCompat.getMainExecutor(context)) { event ->
+            when (event) {
+                is VideoRecordEvent.Start -> isRecording = true
+                is VideoRecordEvent.Status -> seconds = (event.recordingStats.recordedDurationNanos / 1_000_000_000L).toInt()
+                is VideoRecordEvent.Finalize -> {
+                    isRecording = false; recording = null
+                    if (!closing && file.length() > 0L && !event.hasError()) onVideoCaptured(Uri.fromFile(file))
+                    else { file.delete(); if (!closing) toast("Vidéo non enregistrée") }
+                }
+            }
+        }
+}
+// Arrêt : recording?.stop(). En fermant l'écran : closing = true, recording?.stop(), provider.unbindAll()
+```
+- **Photo** : enregistre directement dans un fichier avec `takePicture(OutputFileOptions, …)` et rends une `Uri`. Aujourd'hui, la photo entière est décodée en mémoire, ce qui peut faire planter un petit téléphone. `ImageDecode.decodeOriented` gère déjà le sens.
+- **Écran simple** : fermer et flash en haut ; en bas, galerie à gauche, déclencheur au centre, changement de caméra à droite, puis « Photo » et « Vidéo ».
+- Le bouton galerie ouvre le sélecteur actuel.
+- **Appui** : photo. **Appui long** en mode photo : filme, et relâcher arrête. En mode vidéo : un appui démarre, un appui arrête.
+- Pincer pour zoomer (`cameraControl.setZoomRatio`, dans les limites de `zoomState`), toucher pour faire la mise au point (`startFocusAndMetering`), double appui pour changer de caméra.
+- Flash photo : arrêt, automatique, activé. Aujourd'hui, « activé » laisse la lampe allumée en continu : n'allume la lampe que pendant une vidéo.
+- Pas de changement de caméra pendant un enregistrement. Sans micro autorisé : vidéo sans son, avec un message.
+- Limite de 3 minutes, avec un compteur.
+- Retire les emojis des boutons et utilise les couleurs du thème, pas `VibrantCyan`.
+- Une vidéo filmée s'ouvre dans l'éditeur vidéo, une photo dans l'éditeur photo.
+
+---
+
+# LOT 6 : LE COFFRE DEVIENT UNE GALERIE
+
+**Aujourd'hui** : le bouton « + » du coffre n'accepte que les photos. Une vidéo du chat peut être mise au coffre, mais on ne voit qu'un dessin 🎬 : impossible de la lire. Les photos s'affichent en clair dès l'ouverture.
+
+**Ce que je veux** : une vraie galerie, où tout est **flouté**. J'appuie sur un élément pour l'ouvrir en clair, et je lis les vidéos directement dans le coffre.
+
+La base Supabase est **déjà prête** (vidéos, miniatures, vocaux et lettres acceptés dans `vault/`) : n'y touche pas. Garde le code du coffre (`VaultLock`, `VaultUnlockScreen`, empreinte) tel quel.
+
+## 6.1 Données
+
+`SupabaseService.insertVaultItem` : ajoute `thumbnailRef: String = ""` et `duration: Int = 0`, envoyés dans les colonnes existantes `thumbnail_url` et `duration` (ajoute-les à `optional`, et passe `repeat(7)` à `repeat(9)`).
+
+Ajoute aussi une copie côté serveur, sans retélécharger le fichier :
+```kotlin
+/** Copie un fichier privé du couple. true aussi si la copie existe déjà. */
+suspend fun copyMessageMedia(from: String, to: String): Boolean = withContext(Dispatchers.IO) {
+    if (!isConfigured() || from.isBlank() || to.isBlank()) return@withContext false
+    try {
+        val conn = URL("$supabaseUrl/storage/v1/object/copy").openConnection() as HttpURLConnection
+        conn.requestMethod = "POST"
+        conn.setRequestProperty("apikey", supabaseKey)
+        conn.setRequestProperty("Authorization", "Bearer ${getAuthToken()}")
+        conn.setRequestProperty("Content-Type", "application/json")
+        conn.connectTimeout = 15000
+        conn.readTimeout = 60000
+        conn.doOutput = true
+        val body = JSONObject().put("bucketId", "messages-media").put("sourceKey", from).put("destinationKey", to)
+        conn.outputStream.use { it.write(body.toString().toByteArray()) }
+        val code = conn.responseCode
+        if (code in 200..299) return@withContext true
+        val err = conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+        code == 409 || err.contains("Duplicate", true) || err.contains("already exists", true)
+    } catch (e: Exception) {
+        Log.e("SupabaseStorage", "copyMessageMedia : ${e.message}")
+        false
+    }
+}
+```
+
+`MikayalaRepository.kt` :
+- `addVaultItem` : ajoute `id: String = UUID.randomUUID().toString()`, `thumbnailRef: String = ""`, `duration: Int = 0`. Remplis `thumbnailUrl` et `duration` dans `VaultItemEntity`.
+- `saveLocalVaultCache`, `loadLocalVaultCache` et `syncVaultFromSupabase` : garde aussi `thumbnail_url` et `duration` (`null` accepté).
+- **Vie privée** : les messages sont chiffrés, mais leur texte est copié en clair dans le coffre. Envoie `E2ECrypto.encrypt(title) ?: title` et `E2ECrypto.encrypt(caption) ?: caption` à `insertVaultItem`, garde le texte lisible sur le téléphone, et lis avec `E2ECrypto.decryptForDisplay(...)` dans `syncVaultFromSupabase`. Les anciens textes non chiffrés restent lisibles.
+- `deleteVaultItem` : supprime aussi la miniature si son chemin contient `/vault/`.
+
+Remplace `saveMessageToVault` :
+```kotlin
+suspend fun saveMessageToVault(message: MessageEntity): Boolean {
+    if (message.isViewOnce || message.isDeletedForEveryone) return false
+    val couple = _coupleSpace.value
+    if (!couple.isPaired || couple.id.isBlank()) return false
+    val type = when (message.type) {
+        "audio", "voice" -> "audio"
+        "image", "photo", "sticker" -> if (message.storagePath.isNullOrBlank()) "note" else "photo"
+        "video" -> "video"
+        else -> "note"
+    }
+    var mediaRef = ""
+    var thumbRef = ""
+    // Identifiants fixes : ajouter deux fois le même message ne crée pas de doublon
+    fun stable(kind: String) = UUID.nameUUIDFromBytes("$kind:${message.id}".toByteArray()).toString()
+    if (type != "note") {
+        val source = message.storagePath?.takeIf { it.isNotBlank() } ?: return false
+        if (message.status == "pending" || message.status == "failed") return false // fichier pas encore envoyé
+        // Copie propre au coffre : elle ne dépend plus du message d'origine
+        val target = "${couple.id}/vault/${stable("vault")}.${source.substringAfterLast('.', "webp").lowercase()}"
+        mediaRef = "msgmedia:" + if (supabaseService.copyMessageMedia(source, target)) target else source
+        if (type == "video") {
+            val from = com.example.mikayala.util.ImageDecode.videoThumbnailPath(couple.id, message.id)
+            val to = "${couple.id}/vault/${stable("thumb")}.webp"
+            if (supabaseService.copyMessageMedia(from, to)) thumbRef = "msgmedia:$to"
+        }
+    }
+    val title = when (type) {
+        "audio" -> "Message vocal"; "photo" -> "Photo du chat"; "video" -> "Vidéo du chat"; else -> "Message du chat"
+    }
+    return addVaultItem(
+        title, type, "sauvegardes", message.content, mediaRef = mediaRef,
+        id = stable("item"), thumbnailRef = thumbRef, duration = message.duration
+    )
+}
+```
+
+Ajout depuis la galerie du téléphone, photos **et vidéos**, plusieurs à la fois :
+```kotlin
+data class VaultUpload(val done: Int, val total: Int, val failed: Int = 0)
+private val _vaultUpload = MutableStateFlow<VaultUpload?>(null)
+val vaultUpload: StateFlow<VaultUpload?> = _vaultUpload.asStateFlow()
+
+/** Dans repositoryScope : l'envoi continue si je quitte l'écran du coffre. */
+fun addVaultMedia(uris: List<Uri>, category: String) {
+    if (uris.isEmpty() || _vaultUpload.value != null) return
+    _vaultUpload.value = VaultUpload(0, uris.size)
+    repositoryScope.launch(Dispatchers.IO) {
+        var failed = 0
+        try {
+            uris.forEachIndexed { i, uri ->
+                val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull().orEmpty()
+                val ok = if (mime.startsWith("video")) addVaultVideo(uri, mime, category) else addVaultPhoto(uri, "", "", category)
+                if (!ok) failed++
+                _vaultUpload.value = VaultUpload(i + 1, uris.size, failed)
+            }
+        } finally { _vaultUpload.value = null }
+        if (failed > 0) _actionErrors.tryEmit("$failed élément(s) non ajouté(s) au coffre")
+    }
+}
+
+private suspend fun addVaultVideo(uri: Uri, mime: String, category: String): Boolean {
+    val couple = _coupleSpace.value
+    if (!couple.isPaired || couple.id.isBlank()) return false
+    val id = UUID.randomUUID().toString()
+    val ext = if (mime.contains("webm")) "webm" else "mp4"
+    var local: File? = null
+    return try {
+        local = copyUriToOutgoingFile(id, uri, ext) ?: return false
+        val path = "${couple.id}/vault/$id.$ext"
+        supabaseService.uploadMessageMedia(couple.id, path, local.readBytes(), if (ext == "webm") "video/webm" else "video/mp4") ?: return false
+        var thumbRef = ""
+        com.example.mikayala.util.ImageDecode.videoThumbnailFromFile(local.absolutePath)?.let { bytes ->
+            val t = "${couple.id}/vault/${UUID.randomUUID()}.webp"
+            if (supabaseService.uploadMessageMedia(couple.id, t, bytes, "image/webp") != null) thumbRef = "msgmedia:$t"
+        }
+        val seconds = runCatching {
+            val r = android.media.MediaMetadataRetriever()
+            try {
+                r.setDataSource(local.absolutePath)
+                (r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L) / 1000
+            } finally { r.release() }
+        }.getOrDefault(0L).toInt()
+        val ok = addVaultItem("Vidéo", "video", category, "", mediaRef = "msgmedia:$path", thumbnailRef = thumbRef, duration = seconds)
+        if (!ok) {
+            supabaseService.deleteMessageMedia(path)
+            if (thumbRef.isNotBlank()) supabaseService.deleteMessageMedia(thumbRef.removePrefix("msgmedia:"))
+        }
+        ok
+    } catch (e: IllegalArgumentException) {
+        _actionErrors.tryEmit("Vidéo trop lourde : limite de 50 Mo."); false
+    } catch (_: OutOfMemoryError) {
+        _actionErrors.tryEmit("Mémoire insuffisante pour cette vidéo."); false
+    } catch (e: CancellationException) { throw e }
+    catch (e: Exception) { Log.e("MikayalaRepository", "addVaultVideo : ${e.message}"); false }
+    finally { local?.delete() }
+}
+```
+
+## 6.2 Mettre au coffre depuis la discussion
+
+- L'appui long propose déjà « Mettre dans le coffre ». Vérifie qu'il marche pour **texte, photo, vidéo, vocal et sticker**, y compris quand j'appuie longtemps **sur la vidéo ou la photo elle-même**.
+- Remonte cette ligne en haut de la liste du menu, avec l'icône cadenas.
+- Sélection multiple : ajoute un bouton cadenas dans la barre « X sélectionné(s) » pour mettre plusieurs messages au coffre d'un coup.
+- Affiche « Ajouté au coffre ». Si le média n'est pas encore envoyé : « Attends que le message soit envoyé. »
+- Les messages à **vue unique** ne peuvent jamais aller au coffre.
+
+## 6.3 La galerie floutée (`VaultScreen.kt`)
+
+### Règle stricte : dans le coffre, tout est masqué tant que je n'ai pas appuyé dessus
+
+Quand j'entre dans le coffre, **aucun contenu n'est visible** : ni photo, ni vidéo, ni sticker, ni texte de message, de note ou de lettre, ni titre, ni légende.
+- Photos, vidéos et stickers : image **très floue**, impossible à reconnaître.
+- Messages, notes, lettres et vocaux : case unie avec une icône et la date. **Jamais un seul mot du texte.**
+- C'est pareil **partout** : filtres, albums et résultats de recherche. La recherche peut trouver un message, mais sa case reste masquée.
+- Pendant le chargement ou en cas d'erreur, affiche la case unie. **Jamais l'image nette, même une fraction de seconde.**
+- Un appui ouvre **cet élément** en clair. Quand je le ferme, il est de nouveau masqué. Rien ne reste « déjà vu ».
+- Aucun réglage ne désactive ce masquage.
+
+Nouveau fichier `util/VaultBlur.kt`. Il marche sur tous les téléphones : `Modifier.blur` n'existe qu'à partir d'Android 12.
+```kotlin
+class VaultBlurTransformation : coil.transform.Transformation {
+    override val cacheKey = "vault_blur_v1"
+    override suspend fun transform(input: Bitmap, size: coil.size.Size): Bitmap {
+        val ratio = input.height.toFloat() / input.width.coerceAtLeast(1)
+        val tiny = Bitmap.createScaledBitmap(input, 10, (10 * ratio).toInt().coerceIn(6, 24), true)
+        val mid = Bitmap.createScaledBitmap(tiny, 48, (48 * ratio).toInt().coerceIn(28, 116), true)
+        return Bitmap.createScaledBitmap(mid, 240, (240 * ratio).toInt().coerceIn(140, 580), true)
+    }
+}
+
+fun vaultThumbRequest(context: Context, url: String, path: String): ImageRequest =
+    ImageRequest.Builder(context).data(url)
+        .memoryCacheKey("vault_blur:$path").diskCacheKey(path) // le lien signé change, pas le chemin
+        .size(360).allowHardware(false)
+        .transformations(VaultBlurTransformation())
+        .crossfade(150).build()
+```
+
+Une case de la grille :
+```kotlin
+@Composable
+private fun VaultTile(item: VaultItemEntity, resolve: suspend (String) -> String?, onOpen: () -> Unit) {
+    val p = MikayalaColors
+    val context = LocalContext.current
+    val ref = when (item.type) {
+        "photo" -> item.mediaUrl
+        "video" -> item.thumbnailUrl.ifBlank {
+            // Vidéos ajoutées avant cette version : miniature du message d'origine
+            val path = item.mediaUrl.substringAfter("msgmedia:", "")
+            if (path.contains("/video/")) "msgmedia:" + path.replace("/video/", "/photos/").substringBeforeLast('.') + ".webp" else ""
+        }
+        else -> ""
+    }
+    var url by remember(ref) { mutableStateOf<String?>(null) }
+    LaunchedEffect(ref) { if (ref.isNotBlank()) url = resolve(ref) }
+    val label = when (item.type) {
+        "photo" -> "Photo"; "video" -> "Vidéo"; "audio" -> "Vocal"; "letter" -> "Lettre"; "sticker" -> "Sticker"; else -> "Message"
+    }
+    Box(
+        Modifier.aspectRatio(1f).clip(RoundedCornerShape(10.dp))
+            .background(Brush.linearGradient(listOf(p.secondarySoft, p.surfaceElevated)))
+            .clickable(onClickLabel = "Ouvrir", onClick = onOpen)
+            .semantics { contentDescription = "$label, contenu masqué" },
+        contentAlignment = Alignment.Center
+    ) {
+        url?.let {
+            AsyncImage(vaultThumbRequest(context, it, ref), contentDescription = null,
+                contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .18f)))
+        }
+        val icon = when (item.type) {
+            "video" -> Icons.Rounded.PlayArrow
+            "audio" -> Icons.Rounded.Mic
+            "photo" -> Icons.Rounded.VisibilityOff
+            "letter" -> Icons.Rounded.Favorite
+            else -> Icons.Rounded.ChatBubbleOutline
+        }
+        Box(Modifier.size(38.dp).background(Color.Black.copy(alpha = .45f), CircleShape), contentAlignment = Alignment.Center) {
+            Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
+        }
+        if (ref.isBlank()) Text(
+            java.text.SimpleDateFormat("d MMM", java.util.Locale.FRENCH).format(java.util.Date(item.dateAdded)),
+            color = p.textSecondary, fontSize = 11.sp, modifier = Modifier.align(Alignment.BottomStart).padding(6.dp)
+        )
+        if (item.duration > 0) Text(
+            "%d:%02d".format(item.duration / 60, item.duration % 60), color = Color.White, fontSize = 11.sp,
+            modifier = Modifier.align(Alignment.BottomEnd).padding(5.dp)
+                .background(Color.Black.copy(alpha = .55f), RoundedCornerShape(6.dp)).padding(horizontal = 5.dp, vertical = 1.dp)
+        )
+    }
+}
+```
+
+L'écran :
+- Grille de **3 colonnes** (`GridCells.Adaptive(108.dp)`), espace de 3 dp, regroupée par mois (« Décembre 2026 ») avec des titres sur toute la largeur (`GridItemSpan(maxLineSpan)`).
+- En haut, des filtres : **Tout, Photos, Vidéos, Messages, Vocaux** (« Messages » = notes, messages et lettres). Garde les catégories actuelles (Intime, Souvenirs, Projets, Sauvegardes) sous le nom « Albums », et garde la recherche.
+- **Ne montre jamais le texte d'un message ni sa légende dans la grille** : seulement l'icône et la date.
+- Un appui ouvre l'élément **en clair, en plein écran**. En revenant, la grille est toujours floutée.
+- Le bouton « + » propose : **« Photos et vidéos »** (`PickMultipleVisualMedia(20)` avec `ImageAndVideo`, puis `repository.addVaultMedia`) et **« Écrire un mot »** (la note ou la lettre actuelle).
+- Pendant l'envoi : une barre « Ajout au coffre 2 / 5 » avec `vaultUpload`. Écris aussi « 50 Mo maximum par vidéo ».
+- Supprime les emojis qui servent d'icônes (🔒 📸 🎬 🎙️ 💌 📝) : icônes vectorielles.
+
+## 6.4 L'ouverture en plein écran
+
+Garde le `HorizontalPager` actuel (glisser d'un élément à l'autre, avec `ZoomablePhoto` et les mêmes gestes qu'au lot 5, date, qui l'a ajouté, suppression avec confirmation) et ajoute :
+- **Vidéo** : réutilise `ViewerVideoPage` du lot 5 (adapte ses paramètres) :
+```kotlin
+"video", "audio" -> ViewerVideoPage(
+    videoUrl = previewUrl,
+    isCurrentPage = pagerState.currentPage == pageIdx,
+    onRetry = { retry++ } // relance la récupération du lien
+)
+```
+- `previewUrl` doit être récupéré avec `resolveVaultMediaUrl` pour **photo, vidéo et vocal** (aujourd'hui : photo seulement). Si le lien est introuvable, affiche « Fichier indisponible » et « Réessayer », pas un chargement sans fin.
+- **Message, note, lettre** : le texte complet, lisible, 18 sp, défilant, sur un fond doux.
+- Comme dans la discussion : rien ne cache l'image, un appui affiche ou masque les barres et la légende.
+- Dans `ViewerVideoPage`, mets la vidéo **en pause quand l'application passe en arrière-plan** (`Lifecycle.Event.ON_STOP`), et libère le lecteur en fermant.
+- Si l'application passe en arrière-plan, ferme l'élément ouvert : au retour, la grille est floutée.
+
+---
+
+# LOT 7
+
+## 7.1 Faire vibrer le téléphone de mon ou ma partenaire
+
+Choix : **2 fois, 3 fois, 4 fois, ou en continu (30 secondes maximum)**. Aucune modification du serveur : on utilise le type `love_bomb` déjà accepté.
+
+`MikayalaRepository.kt` :
+```kotlin
+@Volatile private var lastVibrationAt = 0L
+
+/** pattern : "2", "3", "4" ou "long". Retourne un message d'erreur, ou null si c'est envoyé. */
+suspend fun vibratePartner(pattern: String): String? {
+    if (pattern !in setOf("2", "3", "4", "long")) return "Choix invalide"
+    val wait = (if (pattern == "long") 60_000L else 10_000L) - (System.currentTimeMillis() - lastVibrationAt)
+    if (lastVibrationAt > 0 && wait > 0) return "Attends ${wait / 1000 + 1} s avant de recommencer"
+    val couple = _coupleSpace.value
+    val (me, partner) = resolveCoupleMembers()
+    if (!couple.isPaired || couple.id.isBlank() || partner.isBlank() || me == partner) return "Vous n'êtes pas liés"
+    val name = _userSettings.value.displayName.ifBlank { "Mon Amour" }
+    val text = "Je pense à toi 💜"
+    val ok = supabaseService.sendFcmPush(
+        coupleId = couple.id, recipientId = partner, type = "love_bomb", title = name, body = text,
+        // noteText : une ancienne version de l'application affichera simplement un petit mot
+        extraData = mapOf("partnerName" to name, "noteText" to text, "vibePattern" to pattern)
+    )
+    if (ok) lastVibrationAt = System.currentTimeMillis()
+    return if (ok) null else "Envoi impossible : vérifie Internet"
+}
+```
+
+`MyFirebaseMessagingService.kt`, au début du cas `"love_bomb"` :
+```kotlin
+val vibe = data["vibePattern"].orEmpty()
+if (vibe in setOf("2", "3", "4", "long") && NotificationPrefs.partnerVibrationAllowed(applicationContext)) {
+    NotificationHelper.showPartnerVibration(applicationContext, partnerLabel(applicationContext, data["partnerName"]), vibe)
+    return
+}
+```
+
+`NotificationHelper.kt` : la vibration passe par la notification. Elle marche application fermée, et retirer la notification l'arrête.
+```kotlin
+const val NOTIF_ID_VIBRATION = 3050
+
+fun showPartnerVibration(context: Context, partnerName: String, pattern: String) {
+    val long = pattern == "long"
+    val wave: LongArray =
+        if (long) LongArray(61) { if (it == 0) 0L else if (it % 2 == 1) 700L else 300L } // environ 30 s
+        else LongArray(1 + 2 * pattern.toInt()) { if (it == 0) 0L else if (it % 2 == 1) 350L else 250L }
+    val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    val channelId = "partner_vibration_$pattern"
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && manager.getNotificationChannel(channelId) == null) {
+        manager.createNotificationChannel(NotificationChannel(
+            channelId, if (long) "Vibration continue" else "Vibration $pattern fois", NotificationManager.IMPORTANCE_HIGH
+        ).apply { setSound(null, null); enableVibration(true); vibrationPattern = wave })
+    }
+    val stop = PendingIntent.getBroadcast(
+        context, NOTIF_ID_VIBRATION,
+        Intent(context, DirectReplyReceiver::class.java).setAction(DirectReplyReceiver.ACTION_STOP_VIBRATION),
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+    )
+    val discreet = NotificationPrefs.privacyMode(context) != "romantic"
+    manager.cancel(NOTIF_ID_VIBRATION)
+    manager.notify(NOTIF_ID_VIBRATION, NotificationCompat.Builder(context, channelId)
+        .setSmallIcon(R.drawable.ic_stat_mikayala)
+        .setContentTitle(if (discreet) "Mikayla" else partnerName)
+        .setContentText(if (discreet) "Nouvelle notification" else "pense à toi 💜")
+        .setPriority(NotificationCompat.PRIORITY_HIGH).setVibrate(wave)
+        .setAutoCancel(true).setDeleteIntent(stop)
+        .addAction(0, "Arrêter", stop)
+        .build())
+}
+```
+- `DirectReplyReceiver` : ajoute `ACTION_STOP_VIBRATION`, qui annule `NOTIF_ID_VIBRATION`.
+- `NotificationPrefs.partnerVibrationAllowed(context)` : préférence `partner_vibration_enabled` (vraie par défaut), et `partner_vibration_quiet_night` (vraie par défaut) qui bloque de 23 h à 7 h.
+- Paramètres > Notifications : deux interrupteurs, « Mon ou ma partenaire peut faire vibrer mon téléphone » et « Pas la nuit (23 h à 7 h) ». Si c'est bloqué, le petit mot arrive normalement, sans cette vibration.
+- **Bouton « Faire vibrer »** : dans le menu du haut de la discussion, dans l'onglet « Mots » et dans « J'ai besoin de toi ». Il ouvre 4 choix : 2 fois, 3 fois, 4 fois, En continu.
+- Le mode « Ne pas déranger » et le mode silencieux du téléphone restent respectés.
+
+## 7.2 Appui long sur « Envoyer »
+
+Remplace le `clickable` du bouton d'envoi par `combinedClickable`. L'appui long ouvre un petit menu : **« Envoyer sans son »** et **« Programmer »**. Ne touche pas au micro quand le champ est vide.
+
+**Envoyer sans son** : ajoute `silent: Boolean = false` à `sendMessage()`. Si vrai, appelle `rememberSilentMessage(messageUuid)` avant l'envoi. Côté réception, passe `silent = data["silent"] == "1"` à `showNewMessageNotification`, qui fait alors `builder.setSilent(true)`. Le message arrive et s'affiche normalement, sans son ni vibration.
+
+**Programmer** : choix rapides « Dans 1 heure », « Ce soir à 21 h », « Demain à 8 h », « Choisir la date et l'heure ».
+- Nouveau `util/ScheduledMessages.kt` : `ScheduledMessage(id, text, at, silent)`, liste en JSON dans `mikayala_prefs` (clé `scheduled_messages`), avec `add`, `remove`, `list` et `rescheduleAll`.
+- Alarme : réutilise `CycleAndCalendarScheduler.setAlarm` (rends-la `internal`), avec un `requestCode` unique par message.
+- Nouveau `services/ScheduledMessageReceiver.kt` (non exporté, déclaré dans le manifeste) : retire d'abord le message de la liste, puis `queueTextMessage(text, silent)` et `OutgoingMessageWorker.enqueue(...)`. Si `queueTextMessage` rend `null`, remets-le dans la liste et préviens par une notification. Aucun double envoi.
+- `BootReceiver` : appelle `rescheduleAll()`. Un message en retard part tout de suite.
+- Dans la discussion : une ligne discrète « 1 message programmé » qui ouvre la liste pour modifier, envoyer maintenant ou annuler.
+- Écris dans l'écran : « Ton téléphone doit être allumé et connecté à l'heure prévue. Sinon, le message partira dès que possible. »
+
+---
+
+# LOT 8
+
+## 8.1 Petites corrections
+
+- Aucun texte de moins de 11 sp.
+- Dans `ChatScreen.kt`, `voicePlayerState` est lu en haut de l'écran : pendant un vocal, tout se redessine. Déplace cette lecture dans un petit composant séparé pour le mini-lecteur.
+- Remplace par des icônes vectorielles les emojis qui servent d'**icônes de boutons ou de titres** dans l'interface. Garde les emojis dans les messages, les petits mots et les jeux.
+- Ne refais pas ce qui existe déjà : double appui ❤️, glisser pour répondre, messages éphémères, épingles, favoris.
+
+## 8.2 Version finale « release » (obligatoire, à faire en dernier)
+
+Je veux installer une **version finale**, pas une version `debug`. Passe à `release` avec la **même signature**, pour qu'elle s'installe par-dessus l'application actuelle.
+
+`app/build.gradle.kts` :
+```kotlin
+release {
+    signingConfig = signingConfigs.getByName(if (hasStableSigning) "stable" else "debug")
+    isMinifyEnabled = true
+    isShrinkResources = true
+    proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+}
+```
+Crée `app/proguard-rules.pro` (le fichier n'existe pas aujourd'hui) :
+```proguard
+-keepattributes *Annotation*,InnerClasses,EnclosingMethod,Signature,SourceFile,LineNumberTable
+-keep class com.example.mikayala.data.model.** { *; }
+-keep class com.example.mikayala.BuildConfig { *; }
+# WebRTC est appelé depuis du code natif
+-keep class org.webrtc.** { *; }
+-dontwarn org.webrtc.**
+-dontwarn org.slf4j.**
+-dontwarn java.lang.management.**
+```
+`.github/workflows/android-build.yml` :
+- `clean assembleDebug` devient `clean assembleRelease` ;
+- les **trois** chemins `app/build/outputs/apk/debug/*.apk` deviennent `app/build/outputs/apk/release/*.apk` ;
+- renomme l'étape en « Build release APK » et l'artefact en `mikayala-apk-final` ;
+- si la signature stable est absente (`steps.signing.outputs.stable != 'true'`), **n'envoie pas l'APK** et affiche une erreur claire : il ne pourrait pas s'installer par-dessus ;
+- garde `testDebugUnitTest`, `lintDebug`, le contrôle de l'empreinte et celui des secrets.
+
+L'empreinte SHA-256 du certificat doit être **identique** à celle des APK précédents, sinon l'installation par-dessus échoue. Si l'application plante à cause de l'optimisation, corrige d'abord les règles ProGuard. En dernier recours, mets `isMinifyEnabled = false` et `isShrinkResources = false`, garde `release`, et dis-le-moi.
+
+---
+
+# CONTRÔLE FINAL
+
+Donne-moi cette liste avec « fait », « pas fait » ou « à tester sur téléphone ». N'écris pas « testé » si tu n'as fait que lire le code.
+
+0. Toutes les options d'avant sont toujours là, sauf celles de la liste autorisée.
+1. Réponse depuis la notification, application fermée, puis sans réseau.
+2. Une ancienne icône V1 à V4 choisie, puis mise à jour : l'icône principale revient.
+3. Appel entrant, application ouverte et fermée.
+4. Frappe rapide, message de 6 lignes, majuscule automatique au début du message et après un point, passage clavier ↔ emojis.
+5. Sticker et GIF envoyés depuis Gboard. Sticker animé reçu.
+6. Import WhatsApp lancé deux fois : aucun doublon.
+7. Emojis Apple dans les bulles, avec un lien et une recherche dans le même message.
+8. Cycle en clair et en sombre, retard, partage désactivé : les notes n'arrivent pas chez le ou la partenaire et ne disparaissent pas de mon téléphone.
+9. Vibration 2, 3, 4 et continue, bouton « Arrêter », blocage la nuit.
+10. Message programmé après un redémarrage du téléphone.
+11. Coffre : photo et vidéo ajoutées depuis la galerie du téléphone, puis message, photo et vidéo ajoutés par appui long. À l'entrée, aucune image nette et aucun mot lisible, même dans la recherche et les albums. Un appui ouvre en clair, fermer masque de nouveau, la vidéo se lit, et elle reste au coffre après la suppression du message.
+12. Une « Lettre d'amour » s'enregistre bien dans le coffre.
+13. Photo ouverte : rien ne la cache, un appui montre les boutons, les trois points ouvrent le menu. Photo agrandie : on peut toujours passer à la suivante.
+14. Recadrage libre par les coins et les côtés, photo pivotée, miroir, filtre, réglages, flou, texte, sticker et dessin : l'image reçue est identique à l'aperçu.
+15. Vidéo coupée, recadrée, pivotée, en 480p puis en HD : la vidéo reçue correspond.
+16. Caméra : une vraie vidéo avec du son, caméra avant et arrière.
+17. Application ouverte sans réseau, puis réseau remis : même compte, même couple, aucun nouveau compte.
+18. Installation de la version finale par-dessus l'ancien APK : messages, stickers et réglages toujours là.

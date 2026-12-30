@@ -1,8 +1,8 @@
 package com.example.mikayala.ui.components
 
+import android.net.Uri
 import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -22,8 +22,15 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.content.MediaType
+import androidx.compose.foundation.content.ReceiveContentListener
+import androidx.compose.foundation.content.consume
+import androidx.compose.foundation.content.contentReceiver
+import androidx.compose.foundation.content.hasMediaType
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
@@ -34,30 +41,31 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.material3.minimumInteractiveComponentSize
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
@@ -68,6 +76,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -86,10 +96,11 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.mikayala.theme.MikayalaColors
+import com.example.mikayala.ui.chat.AutoCapitalize
+import com.example.mikayala.ui.chat.ChatInputState
 import com.example.mikayala.ui.icons.AppleSvgIcons
 import com.example.mikayala.util.VoicePlayer
 import com.example.mikayala.utils.VoiceNoteManager
@@ -102,11 +113,13 @@ import java.io.File
  * - Support TextFieldValue pour insertion au curseur et suppression d'émoji entier.
  * - Pause automatique du VoicePlayer au démarrage de l'enregistrement.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun VoiceNoteRecorder(
     manager: VoiceNoteManager,
-    textInput: TextFieldValue,
-    onTextInputChange: (TextFieldValue) -> Unit,
+    input: ChatInputState,
+    onKeyboardMedia: (Uri, String, Any) -> Unit,
+    inputFocusRequester: FocusRequester,
     onSendText: () -> Unit,
     onSendVoiceNote: (File, Int) -> Unit,
     onRequestRecordPermission: () -> Unit,
@@ -117,7 +130,8 @@ fun VoiceNoteRecorder(
     showEmojiBar: Boolean,
     onInputFocused: () -> Unit = {},
     modifier: Modifier = Modifier,
-    enterIsSend: Boolean = false
+    enterIsSend: Boolean = false,
+    onSendTextLongClick: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -149,16 +163,37 @@ fun VoiceNoteRecorder(
         label = "capsule_border"
     )
 
+    val hasText by remember(input) { derivedStateOf { input.field.text.isNotBlank() } }
+
     val currentOnSendVoiceNote by rememberUpdatedState(onSendVoiceNote)
     val currentOnSendText by rememberUpdatedState(onSendText)
+    val currentOnMedia by rememberUpdatedState(onKeyboardMedia)
     val currentHasRecordPermission by rememberUpdatedState(hasRecordPermission)
     val currentOnRequestRecordPermission by rememberUpdatedState(onRequestRecordPermission)
+
+    val receiver = remember {
+        ReceiveContentListener { content ->
+            if (!content.hasMediaType(MediaType.Image)) content
+            else {
+                val desc = content.clipMetadata.clipDescription
+                val mime = if (desc.mimeTypeCount > 0) desc.getMimeType(0) else "image/webp"
+                content.consume { item ->
+                    val uri = item.uri
+                    // « content » est transmis pour garder l'autorisation de lecture pendant la copie
+                    if (uri != null) {
+                        currentOnMedia(uri, mime, content)
+                        true
+                    } else {
+                        false
+                    }
+                }
+            }
+        }
+    }
 
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .imePadding()
-            .navigationBarsPadding()
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.Bottom
     ) {
@@ -187,7 +222,7 @@ fun VoiceNoteRecorder(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 4.dp, vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalAlignment = Alignment.Bottom
                         ) {
                             IconButton(
                                 onClick = onEmojiClick,
@@ -196,38 +231,52 @@ fun VoiceNoteRecorder(
                                     .testTag("chat_emoji_button")
                             ) {
                                 Icon(
-                                    imageVector = AppleSvgIcons.Emoji,
-                                    contentDescription = "Émojis et stickers",
+                                    imageVector = if (showEmojiBar) Icons.Rounded.Keyboard else AppleSvgIcons.Emoji,
+                                    contentDescription = if (showEmojiBar) "Clavier" else "Émojis et stickers",
                                     tint = if (showEmojiBar) c.secondary else c.textSecondary,
                                     modifier = Modifier.size(22.dp)
                                 )
                             }
 
-                            TextField(
-                                value = textInput,
-                                onValueChange = onTextInputChange,
-                                placeholder = { Text("Message", color = c.textMuted, fontSize = 15.sp) },
+                            BasicTextField(
+                                state = input.field,
+                                inputTransformation = AutoCapitalize,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .focusRequester(inputFocusRequester)
+                                    .contentReceiver(receiver)
+                                    .onFocusChanged { if (it.isFocused) onInputFocused() }
+                                    .testTag("chat_message_input"),
+                                textStyle = LocalTextStyle.current.copy(
+                                    fontSize = 16.sp,
+                                    lineHeight = 21.sp,
+                                    color = c.textPrimary
+                                ),
+                                cursorBrush = SolidColor(c.accent),
                                 keyboardOptions = KeyboardOptions(
                                     capitalization = KeyboardCapitalization.Sentences,
                                     imeAction = if (enterIsSend) ImeAction.Send else ImeAction.Default
                                 ),
-                                keyboardActions = KeyboardActions(
-                                    onSend = { if (textInput.text.isNotBlank()) currentOnSendText() }
-                                ),
-                                colors = TextFieldDefaults.colors(
-                                    focusedContainerColor = Color.Transparent,
-                                    unfocusedContainerColor = Color.Transparent,
-                                    focusedIndicatorColor = Color.Transparent,
-                                    unfocusedIndicatorColor = Color.Transparent,
-                                    focusedTextColor = c.textPrimary,
-                                    unfocusedTextColor = c.textPrimary,
-                                    cursorColor = c.accent
-                                ),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .onFocusChanged { if (it.isFocused) onInputFocused() }
-                                    .testTag("chat_message_input"),
-                                maxLines = 6
+                                onKeyboardAction = { default ->
+                                    if (enterIsSend) {
+                                        if (input.text.isNotBlank()) currentOnSendText()
+                                    } else {
+                                        default()
+                                    }
+                                },
+                                lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 1, maxHeightInLines = 6),
+                                decorator = { inner ->
+                                    Box(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
+                                            .padding(horizontal = 4.dp, vertical = 12.dp),
+                                        contentAlignment = Alignment.CenterStart
+                                    ) {
+                                        if (input.field.text.isEmpty()) Text("Message", color = c.textMuted, fontSize = 16.sp)
+                                        inner()
+                                    }
+                                }
                             )
 
                             IconButton(
@@ -404,7 +453,6 @@ fun VoiceNoteRecorder(
                 RecordingMicHalos(smoothMicLevel = smoothMicLevel)
             }
 
-            val hasText = textInput.text.isNotBlank()
             Surface(
                 shape = CircleShape,
                 color = Color.Transparent,
@@ -524,9 +572,21 @@ fun VoiceNoteRecorder(
                                 else -> SolidColor(c.secondary)
                             }
                         )
-                        .clickable(enabled = hasText) {
-                            if (hasText) currentOnSendText()
-                        },
+                        .then(
+                            if (hasText) {
+                                Modifier.combinedClickable(
+                                    onClick = { currentOnSendText() },
+                                    onLongClick = onSendTextLongClick?.let { cb ->
+                                        {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            cb()
+                                        }
+                                    }
+                                )
+                            } else {
+                                Modifier
+                            }
+                        ),
                     contentAlignment = Alignment.Center
                 ) {
                     AnimatedContent(

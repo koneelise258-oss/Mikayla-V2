@@ -469,7 +469,7 @@ fun SettingsScreen(
                                     Spacer(modifier = Modifier.height(6.dp))
                                     Text(
                                         text = icon.label,
-                                        fontSize = 10.sp,
+                                        fontSize = 11.sp,
                                         color = if (selected) TextPrimary else TextSecondary,
                                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
                                         textAlign = TextAlign.Center,
@@ -792,6 +792,8 @@ fun SettingsScreen(
     var notifSound by remember { mutableStateOf(com.example.mikayala.util.NotificationPrefs.sound(context)) }
     var notifVibration by remember { mutableStateOf(com.example.mikayala.util.NotificationPrefs.vibration(context)) }
     var notifCycle by remember { mutableStateOf(com.example.mikayala.util.NotificationPrefs.isEnabled(context, com.example.mikayala.util.NotificationPrefs.Category.CYCLE)) }
+    var partnerVibEnabled by remember { mutableStateOf(com.example.mikayala.util.NotificationPrefs.partnerVibrationEnabled(context)) }
+    var partnerVibQuiet by remember { mutableStateOf(com.example.mikayala.util.NotificationPrefs.partnerVibrationQuietNight(context)) }
     androidx.activity.compose.BackHandler(enabled = section != null) { section = null }
 
     // --- MAIN SETTINGS SCREEN LAYOUT ---
@@ -915,6 +917,26 @@ fun SettingsScreen(
                         onCheckedChange = {
                             notifVibration = it
                             repository.updateNotificationSettings(notifMode, notifSound, it, notifCycle, settings.loveWidgetEnabled)
+                        }
+                    )
+                    SettingsSwitchRow(
+                        title = "Mon ou ma partenaire peut faire vibrer mon téléphone",
+                        subtitle = "Vibration à distance (2, 3, 4 fois ou en continu)",
+                        checked = partnerVibEnabled,
+                        enabled = true,
+                        onCheckedChange = {
+                            partnerVibEnabled = it
+                            com.example.mikayala.util.NotificationPrefs.setPartnerVibrationEnabled(context, it)
+                        }
+                    )
+                    SettingsSwitchRow(
+                        title = "Pas la nuit (23 h à 7 h)",
+                        subtitle = "Si c'est bloqué, le petit mot arrive sans cette vibration",
+                        checked = partnerVibQuiet,
+                        enabled = partnerVibEnabled,
+                        onCheckedChange = {
+                            partnerVibQuiet = it
+                            com.example.mikayala.util.NotificationPrefs.setPartnerVibrationQuietNight(context, it)
                         }
                     )
                     Text(
@@ -1648,7 +1670,7 @@ fun SettingsScreen(
                                         ) {
                                             Text(
                                                 text = "ACTIF",
-                                                fontSize = 9.sp,
+                                                fontSize = 11.sp,
                                                 fontWeight = FontWeight.Black,
                                                 color = OnlinePresenceGreen,
                                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
@@ -1727,7 +1749,7 @@ fun SettingsScreen(
                                         ) {
                                             Text(
                                                 text = "ACTIF",
-                                                fontSize = 9.sp,
+                                                fontSize = 11.sp,
                                                 fontWeight = FontWeight.Black,
                                                 color = AccentRose,
                                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)

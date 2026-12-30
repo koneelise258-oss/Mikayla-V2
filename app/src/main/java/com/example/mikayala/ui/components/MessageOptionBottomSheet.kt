@@ -172,9 +172,9 @@ fun MessageOptionBottomSheet(
                                 }
                                 onDismiss()
                             },
-                            modifier = Modifier.size(44.dp)
+                            modifier = Modifier.size(48.dp)
                         ) {
-                            Text(text = emoji, fontSize = 24.sp)
+                            EmojiGlyph(emoji, 24.dp)
                         }
                     }
                 }
@@ -212,6 +212,10 @@ fun MessageOptionBottomSheet(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
+                    if (!message.isViewOnce) {
+                        OptionItem(Icons.Rounded.Lock, "Mettre dans le coffre", c.textPrimary) { onSaveToVault(); onDismiss() }
+                        HorizontalDivider(color = c.border, thickness = 0.5.dp, modifier = Modifier.padding(start = 48.dp))
+                    }
                     if (isFromMe && message.type == "text") {
                         OptionItem(Icons.Rounded.Edit, "Modifier", c.textPrimary) { onEdit(); onDismiss() }
                         HorizontalDivider(color = c.border, thickness = 0.5.dp, modifier = Modifier.padding(start = 48.dp))
@@ -220,8 +224,6 @@ fun MessageOptionBottomSheet(
                         OptionItem(Icons.Rounded.PushPin, if (message.isPinned) "Détacher" else "Épingler", c.textPrimary) {
                             onTogglePin(); onDismiss()
                         }
-                        HorizontalDivider(color = c.border, thickness = 0.5.dp, modifier = Modifier.padding(start = 48.dp))
-                        OptionItem(Icons.Rounded.Lock, "Mettre dans le coffre", c.textPrimary) { onSaveToVault(); onDismiss() }
                         HorizontalDivider(color = c.border, thickness = 0.5.dp, modifier = Modifier.padding(start = 48.dp))
                     }
                     OptionItem(Icons.Rounded.Checklist, "Sélectionner", c.textPrimary) { onSelect(); onDismiss() }

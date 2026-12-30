@@ -1,35 +1,27 @@
 package com.example.mikayala.ui.media.video
 
+import android.graphics.Bitmap
 import android.net.Uri
-
-enum class VideoCropRatio(val label: String, val ratio: Float?) {
-    ORIGINAL("Original", null),
-    RATIO_1_1("1:1", 1f),
-    RATIO_9_16("9:16", 9f / 16f),
-    RATIO_16_9("16:9", 16f / 9f)
-}
+import com.example.mikayala.ui.media.SendQuality
+import com.example.mikayala.ui.media.crop.CropResult
 
 data class VideoEditorState(
     val videoUri: Uri? = null,
+    val isLoading: Boolean = false,
     val durationMs: Long = 0L,
+    val videoWidth: Int = 1280,
+    val videoHeight: Int = 720,
+    val sourceMime: String = "video/mp4",
+    val sourceSizeBytes: Long = -1L,
+    val previewFrame: Bitmap? = null,
+    val filmstripFrames: List<Bitmap> = emptyList(),
     val isPlaying: Boolean = false,
     val currentPositionMs: Long = 0L,
     val trimStartMs: Long = 0L,
     val trimEndMs: Long = 0L,
-    val rotationDegrees: Int = 0, // 0, 90, 180, 270
     val isMuted: Boolean = false,
-    val cropRatio: VideoCropRatio = VideoCropRatio.ORIGINAL,
+    val crop: CropResult? = null,
+    val quality: SendQuality = SendQuality.HD,
     val caption: String = "",
-    val textOverlay: String = "",
-    val activeTab: VideoEditorTab = VideoEditorTab.NONE,
-    val isExporting: Boolean = false
+    val isViewOnce: Boolean = false
 )
-
-enum class VideoEditorTab {
-    NONE,
-    TRIM,
-    CROP,
-    ROTATION,
-    AUDIO,
-    TEXT
-}

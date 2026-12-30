@@ -131,12 +131,15 @@ data class MenstrualCycleInfo(
     val cycleLengthDays: Int = 28,
     val periodDurationDays: Int = 5,
     val lutealPhaseDays: Int = 14,
-    val currentPhase: String = "Fertilité & Ovulation ✨",
+    val currentPhase: String = "Fenêtre fertile",
     val daysUntilNextPeriod: Int = 14,
-    val partnerCareAdvice: String = "Moment de grande complicité et d'énergie. Parfait pour une sortie romantique imprévue ou un massage relaxant !",
+    val partnerCareAdvice: String = "Moment de grande complicité et d'énergie. Parfait pour une sortie romantique ou un moment détente à deux.",
     val dailyLogs: Map<String, CycleDailyLogEntity> = emptyMap(),
-    /** false tant que la personne n'a pas saisi ses dates : aucune prédiction n'est alors affichée. */
-    val isConfigured: Boolean = false
+    /** false tant que la personne n'a pas saisi ses dates : aucune estimation n'est alors affichée. */
+    val isConfigured: Boolean = false,
+    val ownerId: String = "",
+    val shareMode: String = "phase",
+    val periodStarts: List<Long> = emptyList()
 )
 
 @Immutable

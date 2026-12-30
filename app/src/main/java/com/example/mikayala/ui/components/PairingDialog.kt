@@ -595,7 +595,7 @@ private fun MyCodeSection(
                 Column {
                     Text(
                         text = "CODE UNIQUE DE JUMELAGE",
-                        fontSize = 10.sp,
+                        fontSize = 11.sp,
                         color = palette.secondary,
                         fontWeight = FontWeight.Bold
                     )

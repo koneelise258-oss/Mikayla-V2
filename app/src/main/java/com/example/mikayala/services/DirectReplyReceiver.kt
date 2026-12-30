@@ -1,18 +1,15 @@
 package com.example.mikayala.services
 
-import android.app.NotificationManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.util.Log
-import androidx.core.app.NotificationCompat
 import androidx.core.app.RemoteInput
-import com.example.mikayala.R
 import com.example.mikayala.data.repository.MikayalaRepository
+import com.example.mikayala.util.NotificationHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.flow.first
 
 class DirectReplyReceiver : BroadcastReceiver() {
 
@@ -22,11 +19,12 @@ class DirectReplyReceiver : BroadcastReceiver() {
         const val CHANNEL_NOTIFS_ID = "mikayala_general_notifs"
         const val ACTION_REPLY = "com.example.mikayala.ACTION_REPLY"
         const val ACTION_MARK_READ = "com.example.mikayala.ACTION_MARK_READ"
+        const val ACTION_STOP_VIBRATION = "com.example.mikayala.ACTION_STOP_VIBRATION"
 
         /** Accusé « lu » (deux traits bleus) pour les messages affichés dans la notification. */
         suspend fun markNotificationMessagesRead(context: Context) {
-            val lines = com.example.mikayala.util.NotificationHelper.pendingChatLines(context)
-            com.example.mikayala.util.NotificationHelper.clearChatNotifications(context)
+            val lines = NotificationHelper.pendingChatLines(context)
+            NotificationHelper.clearChatNotifications(context)
             val byCouple = lines.filter { it.coupleId.isNotBlank() && !it.id.startsWith("msg_") }.groupBy { it.coupleId }
             if (byCouple.isEmpty()) return
             val repository = MikayalaRepository.getInstance(context.applicationContext)
@@ -45,6 +43,11 @@ class DirectReplyReceiver : BroadcastReceiver() {
     }
 
     override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == ACTION_STOP_VIBRATION) {
+            (context.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager)
+                .cancel(NotificationHelper.NOTIF_ID_VIBRATION)
+            return
+        }
         if (intent.action == ACTION_MARK_READ) {
             val pending = goAsync()
             CoroutineScope(Dispatchers.IO).launch {
@@ -52,48 +55,34 @@ class DirectReplyReceiver : BroadcastReceiver() {
             }
             return
         }
-        val remoteInput = RemoteInput.getResultsFromIntent(intent)
-        if (remoteInput != null) {
-            val replyText = remoteInput.getCharSequence(KEY_TEXT_REPLY)?.toString()
-            val notifId = intent.getIntExtra(NOTIFICATION_ID_KEY, 2001)
-
-            if (!replyText.isNullOrBlank()) {
-                Log.d("DirectReplyReceiver", "Réponse rapide reçue depuis la notification : $replyText")
-                val pendingResult = goAsync()
-
-                CoroutineScope(Dispatchers.IO).launch {
-                    try {
-                        val repository = MikayalaRepository.getInstance(context.applicationContext)
-                        // App fermée : attendre le rechargement de la session avant d'envoyer
-                        com.example.mikayala.data.SupabaseService.getInstance().awaitSessionReady()
-                        // Répondre = avoir lu (comme WhatsApp)
-                        markNotificationMessagesRead(context)
-                        repository.sendMessage(replyText)
-                        // Attendre la confirmation réelle du serveur (le message reste sinon en attente
-                        // et sera renvoyé automatiquement à la prochaine ouverture)
-                        val confirmed = kotlinx.coroutines.withTimeoutOrNull(15_000L) {
-                            repository.allMessages.first { list ->
-                                val mine = list.lastOrNull { it.content == replyText && repository.isMessageFromMe(it) }
-                                mine != null && mine.status != "pending" && mine.status != "failed"
-                            }
-                        } != null
-
-                        // Mettre à jour la notification pour indiquer que le message a été envoyé
-                        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                        val updatedNotif = NotificationCompat.Builder(context, CHANNEL_NOTIFS_ID)
-                            .setSmallIcon(R.drawable.ic_stat_mikayala)
-                            .setContentTitle(if (confirmed) "Message envoyé" else "Réponse en attente d'envoi")
-                            .setContentText(replyText)
-                            .setTimeoutAfter(3000)
-                            .build()
-
-                        manager.notify(notifId, updatedNotif)
-                    } catch (e: Exception) {
-                        Log.e("DirectReplyReceiver", "Erreur lors de l'envoi de la réponse directe : ${e.message}", e)
-                    } finally {
-                        pendingResult.finish()
-                    }
+        val reply = RemoteInput.getResultsFromIntent(intent)?.getCharSequence(KEY_TEXT_REPLY)?.toString()?.trim()
+        if (reply.isNullOrEmpty()) return
+        val notifId = intent.getIntExtra(NOTIFICATION_ID_KEY, 2001)
+        val app = context.applicationContext
+        val pending = goAsync()
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                val lines = NotificationHelper.pendingChatLines(app)
+                val messageId = MikayalaRepository.getInstance(app).queueTextMessage(reply)
+                NotificationHelper.clearChatNotifications(app)
+                if (messageId == null) {
+                    // Rien n'est perdu : le texte reste visible dans la notification
+                    NotificationHelper.showReplyStatus(app, notifId, "Réponse non envoyée, ouvre Mikayla", reply)
+                } else {
+                    NotificationHelper.showReplyStatus(app, notifId, "Envoi de ta réponse…", reply)
+                    val coupleId = lines.firstOrNull { it.coupleId.isNotBlank() }?.coupleId.orEmpty()
+                    OutgoingMessageWorker.enqueue(
+                        app,
+                        messageId,
+                        coupleId,
+                        lines.filter { it.coupleId == coupleId && !it.id.startsWith("msg_") }.map { it.id },
+                        notifId
+                    )
                 }
+            } catch (e: Exception) {
+                Log.e("DirectReplyReceiver", "Réponse directe : ${e.message}")
+            } finally {
+                pending.finish()
             }
         }
     }

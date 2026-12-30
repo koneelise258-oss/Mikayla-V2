@@ -16,6 +16,8 @@ object NotificationPrefs {
     const val KEY_SOUND = "notification_sound"
     const val KEY_VIBRATION = "heart_haptic_enabled" // clé historique conservée pour ne pas perdre le choix existant
     const val KEY_CYCLE_LEGACY = "cycle_partner_alerts_enabled"
+    const val KEY_PARTNER_VIBRATION = "partner_vibration_enabled"
+    const val KEY_PARTNER_VIBRATION_QUIET = "partner_vibration_quiet_night"
 
     const val SOUND_DEFAULT = "default"
     const val SOUND_SILENT = "silent"
@@ -82,6 +84,29 @@ object NotificationPrefs {
 
     fun setVibration(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_VIBRATION, enabled).apply()
+    }
+
+    fun partnerVibrationEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_PARTNER_VIBRATION, true)
+
+    fun setPartnerVibrationEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_PARTNER_VIBRATION, enabled).apply()
+    }
+
+    fun partnerVibrationQuietNight(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_PARTNER_VIBRATION_QUIET, true)
+
+    fun setPartnerVibrationQuietNight(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_PARTNER_VIBRATION_QUIET, enabled).apply()
+    }
+
+    fun partnerVibrationAllowed(context: Context): Boolean {
+        if (!partnerVibrationEnabled(context)) return false
+        if (partnerVibrationQuietNight(context)) {
+            val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+            if (hour >= 23 || hour < 7) return false
+        }
+        return true
     }
 
     /** Profil d'alerte effectif. Le mode silencieux coupe aussi la vibration. */

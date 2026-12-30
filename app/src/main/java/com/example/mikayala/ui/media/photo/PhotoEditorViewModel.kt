@@ -9,6 +9,12 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.mikayala.ui.media.SendQuality
+import com.example.mikayala.ui.media.crop.CropResult
+import com.example.mikayala.ui.media.crop.cropTo
+import com.example.mikayala.ui.media.crop.mirror
+import com.example.mikayala.ui.media.crop.quarterTurn
+import com.example.mikayala.util.ImageDecode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -16,33 +22,52 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.net.URL
 
 class PhotoEditorViewModel : ViewModel() {
 
     private val _state = MutableStateFlow(PhotoEditorState())
     val state: StateFlow<PhotoEditorState> = _state.asStateFlow()
 
-    fun loadMedia(context: Context, uri: Uri?, bitmap: Bitmap? = null) {
-        _state.update { it.copy(isLoading = true, originalUri = uri) }
+    fun loadMedia(
+        context: Context,
+        uri: Uri? = null,
+        bitmap: Bitmap? = null,
+        url: String? = null,
+        initialQuality: SendQuality = SendQuality.HD
+    ) {
+        _state.update { it.copy(isLoading = true, originalUri = uri, quality = initialQuality) }
         viewModelScope.launch {
             try {
-                val loadedBitmap: Bitmap? = if (bitmap != null) {
-                    bitmap
-                } else if (uri != null) {
-                    withContext(Dispatchers.IO) {
-                        com.example.mikayala.util.ImageDecode.decodeOriented(context, uri, 2560)
+                val loadedBitmap: Bitmap? = withContext(Dispatchers.IO) {
+                    val raw = when {
+                        bitmap != null -> clampBitmapMaxSide(bitmap, 2560)
+                        uri != null -> ImageDecode.decodeOriented(context, uri, 2560)
+                        !url.isNullOrBlank() -> decodeFromUrlOrPath(context, url, 2560)
+                        else -> null
                     }
+                    raw?.let { clampBitmapMaxSide(it, 2560) }
+                }
+
+                val blurred = if (loadedBitmap != null) {
+                    withContext(Dispatchers.Default) { strongBlur(loadedBitmap) }
                 } else null
 
-                if (loadedBitmap != null) {
-                    _state.update {
-                        it.copy(
-                            originalBitmap = loadedBitmap,
-                            isLoading = false
-                        )
-                    }
-                } else {
-                    _state.update { it.copy(isLoading = false) }
+                _state.update {
+                    it.copy(
+                        sourceBitmap = loadedBitmap,
+                        workingBitmap = loadedBitmap,
+                        blurredBitmap = blurred,
+                        adjustments = PhotoAdjustment(),
+                        activeFilter = PhotoFilterType.NORMAL,
+                        drawPaths = emptyList(),
+                        textOverlays = emptyList(),
+                        stickerOverlays = emptyList(),
+                        undoStack = emptyList(),
+                        activeTab = PhotoEditorActiveTab.NONE,
+                        isLoading = false
+                    )
                 }
             } catch (e: Exception) {
                 Log.e("PhotoEditorViewModel", "Failed to load media: ${e.message}", e)
@@ -51,105 +76,154 @@ class PhotoEditorViewModel : ViewModel() {
         }
     }
 
-    private fun saveSnapshot() {
+    private fun clampBitmapMaxSide(src: Bitmap, maxSide: Int): Bitmap {
+        val longest = maxOf(src.width, src.height)
+        if (longest <= maxSide) return src
+        val k = maxSide.toFloat() / longest
+        val w = (src.width * k).toInt().coerceAtLeast(1)
+        val h = (src.height * k).toInt().coerceAtLeast(1)
+        return Bitmap.createScaledBitmap(src, w, h, true)
+    }
+
+    private fun decodeFromUrlOrPath(context: Context, urlOrPath: String, maxSide: Int): Bitmap? {
+        return try {
+            val localFile = File(urlOrPath.removePrefix("file://"))
+            if (localFile.exists()) {
+                return ImageDecode.decodeOriented(context, Uri.fromFile(localFile), maxSide)
+            }
+            if (urlOrPath.startsWith("content://") || urlOrPath.startsWith("file://")) {
+                return ImageDecode.decodeOriented(context, Uri.parse(urlOrPath), maxSide)
+            }
+            val tmp = File(context.cacheDir, "edit_src_${System.currentTimeMillis()}.tmp")
+            try {
+                URL(urlOrPath).openStream().use { input ->
+                    tmp.outputStream().use { out -> input.copyTo(out) }
+                }
+                ImageDecode.decodeOriented(context, Uri.fromFile(tmp), maxSide)
+                    ?: BitmapFactory.decodeFile(tmp.absolutePath)
+            } finally {
+                tmp.delete()
+            }
+        } catch (e: Exception) {
+            Log.e("PhotoEditorViewModel", "decodeFromUrlOrPath failed: ${e.message}")
+            null
+        }
+    }
+
+    private fun pushSnapshot(includeBitmap: Boolean = false) {
         val s = _state.value
         val snapshot = PhotoEditorSnapshot(
-            rotationDegrees = s.rotationDegrees,
-            isFlippedHorizontal = s.isFlippedHorizontal,
+            workingBitmap = if (includeBitmap) s.workingBitmap else null,
             adjustments = s.adjustments,
             activeFilter = s.activeFilter,
             drawPaths = s.drawPaths,
-            blurAreas = s.blurAreas,
             textOverlays = s.textOverlays,
             stickerOverlays = s.stickerOverlays
         )
-        _state.update {
-            it.copy(
-                undoStack = it.undoStack + snapshot,
-                redoStack = emptyList() // clear redo on new action
-            )
+        // Garder au maximum 2 images supplémentaires dans l'historique d'annulation
+        var history = s.undoStack + snapshot
+        val withBmpIndices = history.mapIndexedNotNull { index, snap -> if (snap.workingBitmap != null) index else null }
+        if (withBmpIndices.size > 2) {
+            val dropBefore = withBmpIndices[withBmpIndices.size - 2]
+            history = history.drop(dropBefore)
         }
+        _state.update { it.copy(undoStack = history) }
     }
 
     fun undo() {
         val s = _state.value
         if (s.undoStack.isEmpty()) return
-
-        val lastSnapshot = s.undoStack.last()
-        val currentSnapshot = PhotoEditorSnapshot(
-            rotationDegrees = s.rotationDegrees,
-            isFlippedHorizontal = s.isFlippedHorizontal,
-            adjustments = s.adjustments,
-            activeFilter = s.activeFilter,
-            drawPaths = s.drawPaths,
-            blurAreas = s.blurAreas,
-            textOverlays = s.textOverlays,
-            stickerOverlays = s.stickerOverlays
-        )
-
+        val last = s.undoStack.last()
+        val restoredWorking = last.workingBitmap ?: s.workingBitmap
+        val bitmapChanged = last.workingBitmap != null && last.workingBitmap !== s.workingBitmap
         _state.update {
             it.copy(
-                rotationDegrees = lastSnapshot.rotationDegrees,
-                isFlippedHorizontal = lastSnapshot.isFlippedHorizontal,
-                adjustments = lastSnapshot.adjustments,
-                activeFilter = lastSnapshot.activeFilter,
-                drawPaths = lastSnapshot.drawPaths,
-                blurAreas = lastSnapshot.blurAreas,
-                textOverlays = lastSnapshot.textOverlays,
-                stickerOverlays = lastSnapshot.stickerOverlays,
-                undoStack = it.undoStack.dropLast(1),
-                redoStack = it.redoStack + currentSnapshot
+                workingBitmap = restoredWorking,
+                adjustments = last.adjustments,
+                activeFilter = last.activeFilter,
+                drawPaths = last.drawPaths,
+                textOverlays = last.textOverlays,
+                stickerOverlays = last.stickerOverlays,
+                undoStack = it.undoStack.dropLast(1)
             )
+        }
+        if (bitmapChanged && restoredWorking != null) {
+            viewModelScope.launch(Dispatchers.Default) {
+                val blurred = strongBlur(restoredWorking)
+                _state.update { it.copy(blurredBitmap = blurred) }
+            }
         }
     }
 
-    fun redo() {
+    fun applyCrop(result: CropResult) {
         val s = _state.value
-        if (s.redoStack.isEmpty()) return
+        val current = s.workingBitmap ?: return
+        val identity = !result.mirrored &&
+            result.quarterTurns % 4 == 0 &&
+            result.rect.left <= 0.001f &&
+            result.rect.top <= 0.001f &&
+            result.rect.right >= 0.999f &&
+            result.rect.bottom >= 0.999f
+        if (identity) return
 
-        val nextSnapshot = s.redoStack.last()
-        val currentSnapshot = PhotoEditorSnapshot(
-            rotationDegrees = s.rotationDegrees,
-            isFlippedHorizontal = s.isFlippedHorizontal,
-            adjustments = s.adjustments,
-            activeFilter = s.activeFilter,
-            drawPaths = s.drawPaths,
-            blurAreas = s.blurAreas,
-            textOverlays = s.textOverlays,
-            stickerOverlays = s.stickerOverlays
+        pushSnapshot(includeBitmap = true)
+        val turns = result.quarterTurns % 4
+        val oldW = current.width.toFloat()
+
+        fun remapPoint(p: Offset): Offset {
+            var x = p.x
+            var y = p.y
+            if (result.mirrored) x = 1f - x
+            repeat(turns) {
+                val nx = 1f - y
+                val ny = x
+                x = nx
+                y = ny
+            }
+            val rw = result.rect.width.coerceAtLeast(0.01f)
+            val rh = result.rect.height.coerceAtLeast(0.01f)
+            return Offset((x - result.rect.left) / rw, (y - result.rect.top) / rh)
+        }
+
+        val cropped = clampBitmapMaxSide(
+            current.mirror(result.mirrored).quarterTurn(turns).cropTo(result.rect),
+            2560
         )
+        val widthRatio = oldW / cropped.width.toFloat().coerceAtLeast(1f)
+        val deltaDeg = (turns * 90f)
 
-        _state.update {
-            it.copy(
-                rotationDegrees = nextSnapshot.rotationDegrees,
-                isFlippedHorizontal = nextSnapshot.isFlippedHorizontal,
-                adjustments = nextSnapshot.adjustments,
-                activeFilter = nextSnapshot.activeFilter,
-                drawPaths = nextSnapshot.drawPaths,
-                blurAreas = nextSnapshot.blurAreas,
-                textOverlays = nextSnapshot.textOverlays,
-                stickerOverlays = nextSnapshot.stickerOverlays,
-                undoStack = it.undoStack + currentSnapshot,
-                redoStack = it.redoStack.dropLast(1)
+        val newPaths = s.drawPaths.map { d ->
+            d.copy(
+                points = d.points.map(::remapPoint),
+                strokeFraction = d.strokeFraction * widthRatio
             )
         }
-    }
+        val newTexts = s.textOverlays.map { t ->
+            t.copy(
+                centerFrac = remapPoint(t.centerFrac),
+                sizeFrac = t.sizeFrac * widthRatio,
+                rotationDeg = (t.rotationDeg + deltaDeg) % 360f
+            )
+        }
+        val newStickers = s.stickerOverlays.map { st ->
+            st.copy(
+                centerFrac = remapPoint(st.centerFrac),
+                sizeFrac = st.sizeFrac * widthRatio,
+                rotationDeg = (st.rotationDeg + deltaDeg) % 360f
+            )
+        }
 
-    fun resetAll() {
-        saveSnapshot()
         _state.update {
             it.copy(
-                cropRatio = PhotoCropRatio.FREE,
-                rotationDegrees = 0,
-                isFlippedHorizontal = false,
-                adjustments = PhotoAdjustment(),
-                activeFilter = PhotoFilterType.NORMAL,
-                drawPaths = emptyList(),
-                blurAreas = emptyList(),
-                textOverlays = emptyList(),
-                stickerOverlays = emptyList(),
-                activeTab = PhotoEditorActiveTab.NONE
+                workingBitmap = cropped,
+                drawPaths = newPaths,
+                textOverlays = newTexts,
+                stickerOverlays = newStickers
             )
+        }
+        viewModelScope.launch(Dispatchers.Default) {
+            val blurred = strongBlur(cropped)
+            _state.update { it.copy(blurredBitmap = blurred) }
         }
     }
 
@@ -160,27 +234,18 @@ class PhotoEditorViewModel : ViewModel() {
         }
     }
 
-    // --- Transform / Crop ---
-    fun rotate90() {
-        saveSnapshot()
-        _state.update {
-            it.copy(rotationDegrees = (it.rotationDegrees + 90) % 360)
-        }
+    fun closePanel() {
+        _state.update { it.copy(activeTab = PhotoEditorActiveTab.NONE) }
     }
 
-    fun flipHorizontal() {
-        saveSnapshot()
-        _state.update {
-            it.copy(isFlippedHorizontal = !it.isFlippedHorizontal)
-        }
+    fun setFilterSubTab(sub: Int) {
+        _state.update { it.copy(filterSubTab = sub) }
     }
 
-    fun setCropRatio(ratio: PhotoCropRatio) {
-        saveSnapshot()
-        _state.update { it.copy(cropRatio = ratio) }
+    fun beginAdjustmentEdit() {
+        pushSnapshot(includeBitmap = false)
     }
 
-    // --- Adjustments ---
     fun updateBrightness(value: Float) {
         _state.update { it.copy(adjustments = it.adjustments.copy(brightness = value)) }
     }
@@ -193,120 +258,174 @@ class PhotoEditorViewModel : ViewModel() {
         _state.update { it.copy(adjustments = it.adjustments.copy(saturation = value)) }
     }
 
+    fun resetBrightness() {
+        pushSnapshot()
+        _state.update { it.copy(adjustments = it.adjustments.copy(brightness = 0f)) }
+    }
+
+    fun resetContrast() {
+        pushSnapshot()
+        _state.update { it.copy(adjustments = it.adjustments.copy(contrast = 1f)) }
+    }
+
+    fun resetSaturation() {
+        pushSnapshot()
+        _state.update { it.copy(adjustments = it.adjustments.copy(saturation = 1f)) }
+    }
+
     fun setFilter(filter: PhotoFilterType) {
-        saveSnapshot()
+        if (_state.value.activeFilter == filter) return
+        pushSnapshot()
         _state.update { it.copy(activeFilter = filter) }
     }
 
-    // --- Drawing ---
+    // --- Drawing / Blur / Eraser ---
     fun setBrushColor(color: Color) {
-        _state.update { it.copy(currentBrushColor = color, isEraserActive = false) }
+        _state.update { it.copy(currentBrushColor = color, brushMode = DrawBrushMode.COLOR) }
     }
 
-    fun setBrushWidth(width: Float) {
-        _state.update { it.copy(currentBrushWidth = width) }
+    fun selectBlurBrush() {
+        _state.update { it.copy(brushMode = DrawBrushMode.BLUR) }
     }
 
-    fun toggleEraser() {
-        _state.update { it.copy(isEraserActive = !it.isEraserActive) }
+    fun selectEraser() {
+        _state.update { it.copy(brushMode = DrawBrushMode.ERASER) }
     }
 
-    fun addDrawPath(points: List<Offset>) {
-        if (points.size < 2) return
-        saveSnapshot()
+    fun setBrushSizeIndex(index: Int) {
+        _state.update { it.copy(brushSizeIndex = index.coerceIn(0, 2)) }
+    }
+
+    fun currentStrokeFraction(): Float {
+        val s = _state.value
+        return when (s.brushMode) {
+            DrawBrushMode.BLUR -> when (s.brushSizeIndex) {
+                0 -> 0.032f
+                2 -> 0.088f
+                else -> 0.056f
+            }
+            DrawBrushMode.ERASER -> when (s.brushSizeIndex) {
+                0 -> 0.018f
+                2 -> 0.055f
+                else -> 0.032f
+            }
+            DrawBrushMode.COLOR -> when (s.brushSizeIndex) {
+                0 -> 0.008f
+                2 -> 0.034f
+                else -> 0.018f
+            }
+        }
+    }
+
+    fun addDrawPath(pointsFrac: List<Offset>) {
+        if (pointsFrac.isEmpty()) return
+        pushSnapshot()
         val s = _state.value
         val newPath = DrawPathItem(
-            points = points,
+            points = pointsFrac,
             color = s.currentBrushColor,
-            strokeWidth = s.currentBrushWidth,
-            isEraser = s.isEraserActive
+            strokeFraction = currentStrokeFraction(),
+            isEraser = s.brushMode == DrawBrushMode.ERASER,
+            isBlur = s.brushMode == DrawBrushMode.BLUR
         )
         _state.update { it.copy(drawPaths = it.drawPaths + newPath) }
     }
 
-    // --- Localized Blur ---
-    fun setBlurRadius(radius: Float) {
-        _state.update { it.copy(currentBlurRadius = radius) }
-    }
-
-    fun setBlurIntensity(intensity: Float) {
-        _state.update { it.copy(currentBlurIntensity = intensity) }
-    }
-
-    fun addBlurArea(center: Offset) {
-        saveSnapshot()
-        val s = _state.value
-        val newArea = BlurArea(
-            center = center,
-            radius = s.currentBlurRadius,
-            intensity = s.currentBlurIntensity
-        )
-        _state.update { it.copy(blurAreas = it.blurAreas + newArea) }
-    }
-
     // --- Text Overlays ---
-    fun addTextOverlay(text: String, color: Color = Color.White) {
-        if (text.isBlank()) return
-        saveSnapshot()
+    fun addTextOverlay(text: String, color: Color) {
+        val trimmed = text.trim()
+        if (trimmed.isBlank()) return
+        pushSnapshot()
+        val offsetIndex = _state.value.textOverlays.size % 4
         val newText = TextOverlayItem(
-            text = text,
+            text = trimmed,
             color = color,
-            position = Offset(150f, 300f)
+            centerFrac = Offset(0.5f, 0.42f + offsetIndex * 0.06f)
         )
-        _state.update { it.copy(textOverlays = it.textOverlays + newText) }
-    }
-
-    fun updateTextPosition(id: String, newPosition: Offset) {
         _state.update {
             it.copy(
-                textOverlays = it.textOverlays.map { item ->
-                    if (item.id == id) item.copy(position = newPosition) else item
+                textOverlays = it.textOverlays + newText,
+                activeTab = PhotoEditorActiveTab.NONE
+            )
+        }
+    }
+
+    fun updateTextTransform(id: String, centerFrac: Offset, scale: Float, rotationDeg: Float) {
+        _state.update { s ->
+            s.copy(
+                textOverlays = s.textOverlays.map { item ->
+                    if (item.id == id) item.copy(centerFrac = centerFrac, scale = scale, rotationDeg = rotationDeg)
+                    else item
                 }
             )
         }
     }
 
     fun removeTextOverlay(id: String) {
-        saveSnapshot()
+        pushSnapshot()
+        _state.update { s -> s.copy(textOverlays = s.textOverlays.filterNot { it.id == id }) }
+    }
+
+    // --- Stickers (AppleEmoji + Mes stickers) ---
+    fun addEmojiSticker(emoji: String) {
+        if (emoji.isBlank()) return
+        pushSnapshot()
+        val offsetIndex = _state.value.stickerOverlays.size % 4
+        val item = StickerOverlayItem(
+            emoji = emoji,
+            centerFrac = Offset(0.5f, 0.45f + offsetIndex * 0.05f)
+        )
         _state.update {
-            it.copy(textOverlays = it.textOverlays.filterNot { item -> item.id == id })
+            it.copy(
+                stickerOverlays = it.stickerOverlays + item,
+                activeTab = PhotoEditorActiveTab.NONE
+            )
         }
     }
 
-    // --- Stickers ---
-    fun addSticker(emoji: String) {
-        saveSnapshot()
-        val newSticker = StickerOverlayItem(
-            emoji = emoji,
-            position = Offset(150f, 300f)
+    fun addFileSticker(filePath: String) {
+        if (filePath.isBlank()) return
+        pushSnapshot()
+        val offsetIndex = _state.value.stickerOverlays.size % 4
+        val item = StickerOverlayItem(
+            filePath = filePath,
+            centerFrac = Offset(0.5f, 0.45f + offsetIndex * 0.05f),
+            sizeFrac = 0.24f
         )
-        _state.update { it.copy(stickerOverlays = it.stickerOverlays + newSticker) }
-    }
-
-    fun updateStickerPosition(id: String, newPosition: Offset) {
         _state.update {
             it.copy(
-                stickerOverlays = it.stickerOverlays.map { item ->
-                    if (item.id == id) item.copy(position = newPosition) else item
+                stickerOverlays = it.stickerOverlays + item,
+                activeTab = PhotoEditorActiveTab.NONE
+            )
+        }
+    }
+
+    fun updateStickerTransform(id: String, centerFrac: Offset, scale: Float, rotationDeg: Float) {
+        _state.update { s ->
+            s.copy(
+                stickerOverlays = s.stickerOverlays.map { item ->
+                    if (item.id == id) item.copy(centerFrac = centerFrac, scale = scale, rotationDeg = rotationDeg)
+                    else item
                 }
             )
         }
     }
 
     fun removeSticker(id: String) {
-        saveSnapshot()
-        _state.update {
-            it.copy(stickerOverlays = it.stickerOverlays.filterNot { item -> item.id == id })
-        }
+        pushSnapshot()
+        _state.update { s -> s.copy(stickerOverlays = s.stickerOverlays.filterNot { it.id == id }) }
     }
 
-    // --- Caption & Options ---
     fun updateCaption(caption: String) {
         _state.update { it.copy(caption = caption) }
     }
 
     fun toggleViewOnce() {
         _state.update { it.copy(isViewOnce = !it.isViewOnce) }
+    }
+
+    fun setQuality(quality: SendQuality) {
+        _state.update { it.copy(quality = quality) }
     }
 
     fun updateViewDimensions(width: Float, height: Float) {

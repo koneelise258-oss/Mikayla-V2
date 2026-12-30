@@ -194,7 +194,7 @@ fun MainDashboardScreen(
                         }
                     } catch (_: Exception) {}
                 }
-                kotlinx.coroutines.delay(3000)
+                repository.awaitCallChange()
             }
         }
     }
@@ -212,7 +212,8 @@ fun MainDashboardScreen(
     }
 
     val imeVisible = WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current) > 0
-    val navBarVisible = !imeVisible && (selectedTab != 0 || showNavBarInChat)
+    var chatEmojiPanelOpen by remember { mutableStateOf(false) }
+    val navBarVisible = !imeVisible && !(selectedTab == 0 && chatEmojiPanelOpen) && (selectedTab != 0 || showNavBarInChat)
     val c = MikayalaColors
     val tabStateHolder = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     val partnerDisplayName = userSettings.partnerNickname.ifBlank { "Votre partenaire" }
@@ -329,7 +330,7 @@ fun MainDashboardScreen(
                                             ) {
                                                 Text(
                                                     text = "${loveDays}j",
-                                                    fontSize = 10.sp,
+                                                    fontSize = 11.sp,
                                                     fontWeight = FontWeight.SemiBold,
                                                     color = c.accent,
                                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
@@ -405,8 +406,15 @@ fun MainDashboardScreen(
                                 }
                                 Box {
                                     var menuOpen by remember { mutableStateOf(false) }
+                                    var showVibrateDialog by remember { mutableStateOf(false) }
                                     val disappearingSecs by repository.disappearingSeconds.collectAsState()
                                     var showDisappearingDialog by remember { mutableStateOf(false) }
+                                    if (showVibrateDialog) {
+                                        com.example.mikayala.ui.components.PartnerVibrationDialog(
+                                            repository = repository,
+                                            onDismiss = { showVibrateDialog = false }
+                                        )
+                                    }
                                     if (showDisappearingDialog) {
                                         AlertDialog(
                                             onDismissRequest = { showDisappearingDialog = false },
@@ -467,6 +475,11 @@ fun MainDashboardScreen(
                                             onClick = { menuOpen = false; showPartnerProfileSheet = true }
                                         )
                                         if (selectedTab == 0) {
+                                            DropdownMenuItem(
+                                                text = { Text("Faire vibrer", color = c.textPrimary) },
+                                                leadingIcon = { Icon(Icons.Rounded.Vibration, contentDescription = null, tint = c.accent, modifier = Modifier.size(18.dp)) },
+                                                onClick = { menuOpen = false; showVibrateDialog = true }
+                                            )
                                             DropdownMenuItem(
                                                 text = { Text("Rechercher", color = c.textPrimary) },
                                                 leadingIcon = { Icon(AppleSvgIcons.Search, contentDescription = null, tint = c.secondary, modifier = Modifier.size(18.dp)) },
@@ -573,7 +586,7 @@ fun MainDashboardScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(paddingValues)
-                    .then(if (navBarVisible) Modifier else Modifier.navigationBarsPadding())
+                    .then(if (navBarVisible || selectedTab == 0) Modifier else Modifier.navigationBarsPadding())
             ) {
                 AnimatedContent(
                     targetState = selectedTab,
@@ -595,7 +608,9 @@ fun MainDashboardScreen(
                                 searchMode = chatSearchMode,
                                 onCloseSearch = { chatSearchMode = null },
                                 pendingJumpMessageId = pendingJumpMessageId,
-                                onJumpHandled = { pendingJumpMessageId = null }
+                                onJumpHandled = { pendingJumpMessageId = null },
+                                hasExternalBottomBar = navBarVisible,
+                                onEmojiPanelChanged = { chatEmojiPanelOpen = it }
                             )
                             1 -> CallsScreen(
                                 repository = repository,
